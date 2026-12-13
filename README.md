@@ -6,20 +6,22 @@ One local command line for DevSecOps, for people and AI agents.
 
 ## What it will do
 
-cops drives existing open-source security scanners behind one command. You get one list of findings, one report and one pass or fail, on your own machine, with no account and no upload.
+cops is one scanner written from scratch. It does not wrap or run other scanners. It reads the rule formats and data that security teams already use, so existing rules keep working. You get one list of findings, one report and one pass or fail, on your own machine, with no account and no upload.
 
-| Area | Finds | Engines it drives |
+| Area | Finds | Formats and data it is planned to read |
 |---|---|---|
-| Code and secrets | leaked credentials, insecure code, vulnerable or malicious packages | Gitleaks, TruffleHog, Semgrep, osv-scanner |
-| Infrastructure | CVEs in servers, images and clusters, weak server settings, open ports, misconfiguration | Trivy, Nuclei, Lynis |
-| Web applications | XSS, SQL injection, SSRF and other web weaknesses, TLS problems | OWASP ZAP, Nuclei, Dalfox |
-| Attack surface | subdomains, live hosts, open ports and endpoints of your domain | Subfinder, httpx, Naabu, Katana |
+| Code and secrets | leaked credentials, insecure code, vulnerable or malicious packages | Gitleaks rule files, Semgrep rule syntax, OSV advisories |
+| Infrastructure | CVEs in servers, images and clusters, weak server settings, open ports, misconfiguration | OSV and distribution advisories, Rego checks, Nuclei templates |
+| Web applications | XSS, SQL injection, SSRF and other web weaknesses, TLS problems | Nuclei templates, OpenAPI descriptions |
+| Attack surface | subdomains, live hosts, open ports and endpoints of your domain | certificate transparency and public sources |
+
+Results go out in the formats other tools read: SARIF, CycloneDX, SPDX and VEX. Which rule sets and data cops may ship is decided by their licences and is still being read.
 
 ## Three layers
 
 | Layer | What it is |
 |---|---|
-| Tools | the scanners of the four areas behind one front |
+| Tools | cops's own engines for the four areas behind one front |
 | Agent | guarded commands an AI agent can run. An agent can check and read fixes. It can never waive a finding or loosen the gate |
 | AI | optional, with your own key, off by default: sort findings, explain them, write a patch, write the summary |
 
