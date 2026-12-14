@@ -1,0 +1,197 @@
+// Package dependency is the dependency engine of cops: it reads the
+// lockfiles under a folder, and reports each package whose version a
+// known advisory covers as a dependency finding. It is written for cops.
+// It reads the OSV advisory format, so advisory data in that open format
+// works with it. It never runs a package manager or another scanner: it
+// only reads files.
+//
+// # The lockfiles
+//
+//   - Go: go.mod, read with Go's own parser (golang.org/x/mod/modfile) in
+//     its strict mode, so it reads exactly what the toolchain reads; the
+//     require directives with their versions, // indirect
+//     marked, replace directives applied (a module replaced by a folder is
+//     not from a registry: counted, not matched). For a go.mod whose go
+//     line is older than 1.17, or that has none, every version the go.sum
+//     next to it holds is checked as well as go.mod's: a go.sum line the
+//     build does not use can only add a finding, never hide one.
+//   - npm: package-lock.json and npm-shrinkwrap.json, lockfile version 2
+//     and 3 from "packages", version 1 from "dependencies". Links, folders
+//     and git sources are not from a registry: counted, not matched. A
+//     registry entry without a version does not parse.
+//
+// A lockfile is trusted as written: the engine checks its shape, not
+// that it matches what is installed (npm's "name" field, for one, can
+// replace the name its path gives).
+//
+// A name or version out of shape (a name that looks like a path, a
+// control character, a version that is not a semantic version) is not
+// echoed or cleaned: the lockfile does not parse, and the engine fails.
+// The same package twice in one lockfile is one package.
+//
+// The walk does not follow symbolic links (a scan root that is a link is
+// refused), skips the .git folder at the root and every node_modules
+// folder, and counts lockfiles over the size limit and lockfiles that
+// are not regular files. When no lockfile was read and some were skipped
+// so, the engine fails.
+//
+// Manifests and lockfiles the engine does not read yet (yarn.lock,
+// pnpm-lock.yaml, bun.lock, Cargo.lock, requirements*.txt, poetry.lock,
+// Gemfile.lock, composer.lock, pom.xml, *.csproj and the like, matched
+// without case, and a lockfile it reads named in another case), and each
+// package.json with no npm lockfile in its folder or a folder above it,
+// are counted as unsupported. When no lockfile was read and some are
+// unsupported, the engine fails: zero findings there would look clean.
+//
+// # The advisory data
+//
+// Config.Pack is a local folder of OSV files, one advisory per .json file,
+// in any sub-folder. It is read on every run; nothing is downloaded. A
+// file that does not parse or is over the size limit is counted as
+// unreadable and not used; a link, to a file or a folder, is counted as
+// not regular and not followed. A pack folder that is missing, cannot be
+// read, or holds no advisory that parses fails the engine, and so does a
+// pack with no advisory for the ecosystem of a lockfile that was read. Without a pack the engine would need the network to fetch the
+// data, so its Spec says so: an offline run skips the kind, and any
+// other run fails it, as fetching is not in this engine yet.
+//
+// # The match
+//
+// A package matches an advisory entry of its ecosystem with the same
+// name when a SEMVER or ECOSYSTEM range covers its version, or the
+// entry's version list holds it. Versions compare by semantic versioning
+// (Go pseudo-versions included; build metadata, and so +incompatible, is
+// not part of the order). In a range, introduced "0" is the lowest
+// version, fixed is exclusive and last_affected inclusive.
+//
+// A finding's severity is the highest CVSS 3 base score of the advisory,
+// computed here, or else the severity word of its database_specific, or
+// else unknown (medium). Its CVE is the lowest CVE among the ID and the
+// aliases; its title is the advisory's summary, cleaned of control,
+// bidi and zero-width characters and cut short; its fix names the lowest
+// fixed version above the package's. Text of the advisory data never
+// goes into an error.
+//
+// # Not here
+//
+// Licences, an SBOM in or out, EPSS and the known exploited list, other
+// ecosystems (pip, Maven, Cargo and the rest), the Go standard library
+// and toolchain, downloading or updating the data, reachability, aliases
+// merged across advisories, the check command and the store are later
+// changes. The engine makes no network call and starts no other
+// program; a test reads its imports to keep it so.
+package dependency
+
+import (
+	"context"
+	"errors"
+
+	"github.com/sgnd/cops/internal/engine"
+	"github.com/sgnd/cops/internal/finding"
+)
+
+// Name is the engine's name in a finding and a report.
+const Name = "dependency"
+
+// The limits when Config leaves them zero.
+const (
+	DefaultMaxLockfileSize = 64 << 20 // bytes; a larger lockfile is skipped and counted
+	DefaultMaxAdvisorySize = 4 << 20  // bytes; a larger advisory file is counted unreadable
+)
+
+// Config is how the engine is set up.
+type Config struct {
+	// Pack is the folder of OSV advisory files. Empty means no local data:
+	// the engine then needs the network (see the package doc).
+	Pack string
+	// MaxLockfileSize is the largest lockfile read, in bytes. Zero means
+	// DefaultMaxLockfileSize; a negative size is refused.
+	MaxLockfileSize int64
+	// MaxAdvisorySize is the largest advisory file read, in bytes. Zero
+	// means DefaultMaxAdvisorySize; a negative size is refused.
+	MaxAdvisorySize int64
+}
+
+// Engine is the dependency engine. It is safe for use by several
+// goroutines at once.
+type Engine struct {
+	pack    string
+	maxLock int64
+	maxAdv  int64
+	err     error // a bad setting: every Run fails with it
+}
+
+// New returns the engine. It does not fail: a bad setting makes every Run
+// return the error, so the runner reports the engine failed and never
+// clean.
+func New(cfg Config) *Engine {
+	e := &Engine{pack: cfg.Pack, maxLock: cfg.MaxLockfileSize, maxAdv: cfg.MaxAdvisorySize}
+	switch {
+	case cfg.MaxLockfileSize < 0:
+		e.err = errors.New("dependency engine: the lockfile size limit is negative")
+	case cfg.MaxAdvisorySize < 0:
+		e.err = errors.New("dependency engine: the advisory size limit is negative")
+	}
+	if e.maxLock == 0 {
+		e.maxLock = DefaultMaxLockfileSize
+	}
+	if e.maxAdv == 0 {
+		e.maxAdv = DefaultMaxAdvisorySize
+	}
+	return e
+}
+
+// Spec says the engine checks the dependency kind. Without a pack it
+// needs the network, so an offline run skips it.
+func (e *Engine) Spec() engine.Spec {
+	return engine.Spec{Name: Name, Kinds: []finding.Kind{finding.KindDependency}, Network: e.pack == ""}
+}
+
+// Run scans t.Root and returns the findings and the Summary as counts.
+func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error) {
+	fs, sum, err := e.Scan(ctx, t.Root)
+	if err != nil {
+		return engine.Result{}, err
+	}
+	return engine.Result{Findings: fs, Counts: sum.counts()}, nil
+}
+
+// Package is one package a lockfile names.
+type Package struct {
+	Ecosystem string // "Go" or "npm", as OSV names them
+	Name      string // the module path or the npm name
+	Version   string // as the lockfile gives it
+	PURL      string // the package URL
+	File      string // the lockfile, relative to the scan root, with forward slashes
+	Indirect  bool   // marked // indirect in go.mod; npm lockfiles do not say
+}
+
+// Summary counts what a scan read, skipped and dropped. It holds numbers
+// only.
+type Summary struct {
+	Files       int `json:"files"`        // lockfiles read
+	TooLarge    int `json:"too_large"`    // lockfiles over the size limit, not read
+	NotRegular  int `json:"not_regular"`  // lockfiles, and entries of the pack, that are links, devices and the like
+	Packages    int `json:"packages"`     // packages read, each once per lockfile
+	NotRegistry int `json:"not_registry"` // packages from a folder, a link or git, not matched
+	Advisories  int `json:"advisories"`   // advisories read from the pack
+	Unreadable  int `json:"unreadable"`   // advisory files that did not parse, not used
+	Unsupported int `json:"unsupported"`  // manifests and lockfiles not read yet
+}
+
+// counts are the Summary as the run report's counts; a zero is left out.
+func (s Summary) counts() map[engine.Count]int {
+	all := map[engine.Count]int{
+		engine.CountFiles: s.Files, engine.CountTooLarge: s.TooLarge,
+		engine.CountNotRegular: s.NotRegular, engine.CountPackages: s.Packages,
+		engine.CountNotRegistry: s.NotRegistry, engine.CountAdvisories: s.Advisories,
+		engine.CountUnreadable: s.Unreadable, engine.CountUnsupported: s.Unsupported,
+	}
+	out := map[engine.Count]int{}
+	for c, n := range all {
+		if n > 0 {
+			out[c] = n
+		}
+	}
+	return out
+}

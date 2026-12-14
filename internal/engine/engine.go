@@ -82,11 +82,17 @@ const (
 	CountIgnored     Count = "ignored"      // findings an ignore file dropped
 	CountIgnoreOther Count = "ignore_other" // lines of an ignore file that did not apply
 	CountUnknownKeys Count = "unknown_keys" // keys of a rule file that were ignored
+	CountPackages    Count = "packages"     // packages read from lockfiles
+	CountNotRegistry Count = "not_registry" // packages from a folder, a link or git, not matched
+	CountAdvisories  Count = "advisories"   // advisories read from a data pack
+	CountUnreadable  Count = "unreadable"   // files of a data pack that did not parse, not used
+	CountUnsupported Count = "unsupported"  // manifests and lockfiles no engine reads yet
 )
 
 var counts = []Count{
 	CountFiles, CountTooLarge, CountBinary, CountNotRegular, CountCapped,
 	CountAllowed, CountIgnored, CountIgnoreOther, CountUnknownKeys,
+	CountPackages, CountNotRegistry, CountAdvisories, CountUnreadable, CountUnsupported,
 }
 
 // Status is how a kind, or one engine for a kind, ended.
