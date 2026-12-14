@@ -1,7 +1,7 @@
 # The test gate. CI runs exactly this target.
-.PHONY: gate fmt-check vet test build
+.PHONY: gate fmt-check vet test build notices notices-check
 
-gate: fmt-check vet test build
+gate: fmt-check vet test build notices-check
 
 fmt-check:
 	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
@@ -13,4 +13,13 @@ test:
 	go test -race -count=1 ./...
 
 build:
-	go build -o bin/cops ./cmd/cops
+	go build -mod=readonly -o bin/cops ./cmd/cops
+
+# THIRD_PARTY_NOTICES and the licence check, over every module of the tree.
+notices:
+	go run ./tools/notices
+
+notices-check:
+	go mod download all
+	go mod verify
+	go run ./tools/notices -check

@@ -5,7 +5,7 @@ Rules for AI coding agents working in this repository.
 ## Build and check
 
 - Go module `github.com/sgnd/cops`. Entry point `cmd/cops`.
-- `make gate` runs gofmt check, `go vet`, `go test -race`, and the build. Run it before you say a change is ready.
+- `make gate` runs gofmt check, `go vet`, `go test -race`, the build, and the notices and licence check. Run it before you say a change is ready.
 
 ## Commands
 
@@ -16,7 +16,8 @@ Rules for AI coding agents working in this repository.
 
 - One small change per pull request. Tests first.
 - No legacy code: when you rename a command or flag, update every caller, doc and test in the same change. No aliases, no shims.
-- cops is one scanner written from scratch. Never run another scanner as a program. Only MIT or Apache-2.0 code may be linked as a library.
+- cops is one scanner written from scratch. Never run another scanner as a program. Only code under a licence on the allow list in `tools/notices/allow.go` (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC) may be linked as a library.
+- A change that adds or updates a module runs `make notices` and commits `THIRD_PARTY_NOTICES` in the same change. Never edit that file or the allow list to make the check pass.
 - A secret's value is never printed, stored or sent.
 - A scanner that failed is reported as failed, never as clean.
 - Do not weaken a test, a gate or a policy to make a change pass.
