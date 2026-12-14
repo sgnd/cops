@@ -1,0 +1,455 @@
+package dependency
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sgnd/cops/internal/engine"
+	"github.com/sgnd/cops/internal/finding"
+)
+
+// write puts content at root/rel, making the folders.
+func write(t *testing.T, root, rel, content string) {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sparse makes a file of size bytes at root/rel without writing them.
+func sparse(t *testing.T, root, rel string, size int64) {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := f.Truncate(size); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const (
+	advNPM = `{"id": "GHSA-fake-fake-aaaa", "aliases": ["CVE-2099-0001"],
+	  "summary": "Fake flaw in fake-a",
+	  "database_specific": {"severity": "HIGH"},
+	  "affected": [{"package": {"ecosystem": "npm", "name": "fake-a"},
+	    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.2.4"}]}]}]}`
+	advGo = `{"id": "GO-2099-0001", "aliases": ["CVE-2099-0002", "GHSA-fake-fake-bbbb"],
+	  "summary": "Fake flaw in a fake module",
+	  "affected": [{"package": {"ecosystem": "Go", "name": "example.invalid/fake/mod"},
+	    "ranges": [{"type": "SEMVER", "events": [{"introduced": "1.0.0"}, {"fixed": "1.5.0"}, {"introduced": "2.0.0"}, {"fixed": "2.0.1"}]}]}]}`
+	advOther = `{"id": "GHSA-fake-fake-cccc",
+	  "affected": [{"package": {"ecosystem": "npm", "name": "fake-a"}, "versions": ["9.9.9"]},
+	               {"package": {"ecosystem": "PyPI", "name": "fake-a"}, "versions": ["1.2.3"]}]}`
+	lockWeb = `{"lockfileVersion": 3, "packages": {
+	  "": {"name": "fake-web"},
+	  "node_modules/fake-a": {"version": "1.2.3"},
+	  "node_modules/fake-b/node_modules/fake-a": {"version": "1.2.3"},
+	  "node_modules/fake-b": {"version": "1.0.0"}}}`
+	modApp = "module example.invalid/fake/app\n\ngo 1.22\n\nrequire example.invalid/fake/mod v1.4.0\n"
+)
+
+// fixture is a scan root and a pack, laid out for the tests.
+func fixture(t *testing.T) (root, pack string) {
+	t.Helper()
+	root, pack = t.TempDir(), t.TempDir()
+	write(t, pack, "npm/GHSA-fake-fake-aaaa.json", advNPM)
+	write(t, pack, "go/GO-2099-0001.json", advGo)
+	write(t, pack, "GHSA-fake-fake-cccc.json", advOther)
+	write(t, pack, "README.md", "not an advisory")
+	write(t, root, "web/package-lock.json", lockWeb)
+	write(t, root, "go.mod", modApp)
+	// Not read: installed packages and the root's .git folder.
+	write(t, root, "web/node_modules/fake-a/package-lock.json", `not json`)
+	write(t, root, ".git/go.mod", `not a go.mod (`)
+	return root, pack
+}
+
+func scan(t *testing.T, e *Engine, root string) ([]finding.Finding, Summary) {
+	t.Helper()
+	fs, sum, err := e.Scan(context.Background(), root)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	return fs, sum
+}
+
+func TestScanFindsCoveredPackages(t *testing.T) {
+	root, pack := fixture(t)
+	e := New(Config{Pack: pack})
+	fs, sum := scan(t, e, root)
+	if len(fs) != 2 {
+		t.Fatalf("%d findings, want 2: %v", len(fs), fs)
+	}
+	byRule := map[string]finding.Finding{}
+	for _, f := range fs {
+		if err := f.Validate(); err != nil {
+			t.Errorf("finding not valid: %v", err)
+		}
+		byRule[f.Rule] = f
+	}
+	n := byRule["GHSA-fake-fake-aaaa"]
+	if n.Kind != finding.KindDependency || n.CVE != "CVE-2099-0001" || n.Severity != finding.SeverityHigh ||
+		n.Title != "Fake flaw in fake-a" || n.Fix != "upgrade to 1.2.4 or later" ||
+		!slices.Equal(n.Engines, []string{Name}) || n.Status != finding.StatusNew {
+		t.Errorf("npm finding = %v", n)
+	}
+	if want := []finding.Location{{File: "web/package-lock.json", Package: "fake-a", Version: "1.2.3"}}; !slices.Equal(n.Locations, want) {
+		t.Errorf("npm locations = %v, want one, the package once", n.Locations)
+	}
+	wantID, _ := finding.ID(finding.KindDependency, "GHSA-fake-fake-aaaa", "web/package-lock.json", "npm\x00fake-a\x001.2.3\x00GHSA-fake-fake-aaaa")
+	if n.ID != wantID {
+		t.Errorf("npm id = %s, want %s", n.ID, wantID)
+	}
+	g := byRule["GO-2099-0001"]
+	if g.CVE != "CVE-2099-0002" || g.Severity != finding.SeverityMedium || g.Fix != "upgrade to v1.5.0 or later" ||
+		!slices.Equal(g.Locations, []finding.Location{{File: "go.mod", Package: "example.invalid/fake/mod", Version: "v1.4.0"}}) {
+		t.Errorf("go finding = %v", g)
+	}
+	want := Summary{Files: 2, Packages: 3, Advisories: 3}
+	if sum != want {
+		t.Errorf("summary = %+v, want %+v", sum, want)
+	}
+	// The same input gives the same output.
+	again, _ := scan(t, e, root)
+	a, _ := json.Marshal(fs)
+	b, _ := json.Marshal(again)
+	if string(a) != string(b) {
+		t.Error("two scans of the same input differ")
+	}
+}
+
+func TestNotCoveredGivesNoFinding(t *testing.T) {
+	root, pack := t.TempDir(), t.TempDir()
+	write(t, pack, "a.json", advNPM)
+	write(t, pack, "b.json", advGo)
+	write(t, root, "package-lock.json", `{"lockfileVersion": 3, "packages": {"node_modules/fake-a": {"version": "1.2.4"}}}`)
+	write(t, root, "go.mod", "go 1.22\nrequire example.invalid/fake/mod v2.0.1+incompatible\n")
+	if fs, _ := scan(t, New(Config{Pack: pack}), root); len(fs) != 0 {
+		t.Errorf("findings for fixed versions: %v", fs)
+	}
+}
+
+// A lockfile that does not parse fails the engine, with fixed text that
+// holds nothing of the file.
+func TestBadLockfileFailsTheEngine(t *testing.T) {
+	for name, c := range map[string]struct{ file, content string }{
+		"npm not json":        {"package-lock.json", `{"lockfileVersion": 3, "packages": {"node_modules/fake-hostile-name": `},
+		"npm path-like name":  {"package-lock.json", `{"lockfileVersion": 3, "packages": {"node_modules/../../fake-hostile-name": {"version": "1.0.0"}}}`},
+		"npm control in name": {"package-lock.json", `{"lockfileVersion": 3, "packages": {"node_modules/fake-hostile-name\u001b]0;x\u0007": {"version": "1.0.0"}}}`},
+		"go bad require":      {"go.mod", "require fake-hostile-name\x1b[31m v1.0.0\n"},
+		"go block not closed": {"go.mod", "require (\nfake-hostile-name v1.0.0\n"},
+		"shrinkwrap not json": {"npm-shrinkwrap.json", `fake-hostile-name`},
+		"go.sum bad, old go":  {"go.mod", "go 1.16\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, pack := fixture(t)
+			write(t, root, "sub/"+c.file, c.content)
+			if name == "go.sum bad, old go" {
+				write(t, root, "sub/go.sum", "fake-hostile-name v1.0.0\n")
+			}
+			fs, _, err := New(Config{Pack: pack}).Scan(context.Background(), root)
+			if err == nil || fs != nil {
+				t.Fatalf("Scan = %d findings, %v; want an error", len(fs), err)
+			}
+			if strings.Contains(err.Error(), "hostile") || strings.Contains(err.Error(), "sub") {
+				t.Errorf("the error echoes input: %q", err)
+			}
+		})
+	}
+}
+
+func TestPackProblems(t *testing.T) {
+	root, _ := fixture(t)
+	empty := t.TempDir()
+	bad := t.TempDir()
+	write(t, bad, "a.json", `{"id": "GHSA-fake hostile"}`)
+	write(t, bad, "b.json", `not json`)
+	file := filepath.Join(t.TempDir(), "pack.json")
+	write(t, filepath.Dir(file), "pack.json", advNPM)
+	for name, c := range map[string]struct {
+		pack string
+		want error
+	}{
+		"no pack":         {"", errNoPack},
+		"missing folder":  {filepath.Join(empty, "missing"), errPackRoot},
+		"a file":          {file, errPackRoot},
+		"empty folder":    {empty, errPackNone},
+		"only unreadable": {bad, errPackNone},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fs, _, err := New(Config{Pack: c.pack}).Scan(context.Background(), root)
+			if err != c.want || fs != nil {
+				t.Errorf("Scan = %v, %v; want %v", fs, err, c.want)
+			}
+		})
+	}
+}
+
+func TestUnreadableAdvisoriesAreCounted(t *testing.T) {
+	root, pack := fixture(t)
+	write(t, pack, "bad/not-json.json", `{"id": `)
+	write(t, pack, "bad/bad-event.json", adv("GHSA-fake-fake-dddd", `"ranges": [{"type": "SEMVER", "events": [{"introduced": "x"}]}]`))
+	sparse(t, pack, "bad/huge.json", 100<<20)
+	if err := os.Symlink(filepath.Join(pack, "npm", "GHSA-fake-fake-aaaa.json"), filepath.Join(pack, "bad", "link.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(pack, "linked-folder")); err != nil {
+		t.Fatal(err)
+	}
+	fs, sum := scan(t, New(Config{Pack: pack}), root)
+	if sum.Unreadable != 3 || sum.NotRegular != 2 || sum.Advisories != 3 || len(fs) != 2 {
+		t.Errorf("summary %+v, %d findings; want 3 unreadable, 2 not regular, 3 advisories, 2 findings", sum, len(fs))
+	}
+}
+
+func TestLockfileLimitsAndLinks(t *testing.T) {
+	root, pack := fixture(t)
+	sparse(t, root, "big/package-lock.json", 100<<20)
+	write(t, root, "linked-lock/keep", "")
+	if err := os.Symlink(filepath.Join(root, "web", "package-lock.json"), filepath.Join(root, "linked-lock", "package-lock.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "web"), filepath.Join(root, "linked-folder")); err != nil {
+		t.Fatal(err)
+	}
+	fs, sum := scan(t, New(Config{Pack: pack}), root)
+	if sum.TooLarge != 1 || sum.NotRegular != 1 || sum.Files != 2 || len(fs) != 2 {
+		t.Errorf("summary %+v, %d findings", sum, len(fs))
+	}
+	// A small limit skips the real lockfiles too: nothing was read, so
+	// the engine fails.
+	if _, _, err := New(Config{Pack: pack, MaxLockfileSize: 10}).Scan(context.Background(), root); err != errSkipped {
+		t.Errorf("every lockfile skipped = %v, want %v", err, errSkipped)
+	}
+	// A scan root that is a link is refused.
+	link := filepath.Join(t.TempDir(), "root")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := New(Config{Pack: pack}).Scan(context.Background(), link); err != errRoot {
+		t.Errorf("a linked root = %v, want %v", err, errRoot)
+	}
+}
+
+func TestBadConfigFailsEveryRun(t *testing.T) {
+	root, pack := fixture(t)
+	for _, cfg := range []Config{{Pack: pack, MaxLockfileSize: -1}, {Pack: pack, MaxAdvisorySize: -1}} {
+		if _, _, err := New(cfg).Scan(context.Background(), root); err == nil {
+			t.Errorf("config %+v ran", cfg)
+		}
+	}
+}
+
+func TestCanceledScanFails(t *testing.T) {
+	root, pack := fixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if fs, _, err := New(Config{Pack: pack}).Scan(ctx, root); err == nil || fs != nil {
+		t.Errorf("a canceled scan = %v, %v", fs, err)
+	}
+}
+
+// Through the runner: the findings are valid for the engine, the counts
+// are in the list, and a missing pack is skipped only offline.
+func TestThroughTheRunner(t *testing.T) {
+	root, pack := fixture(t)
+	runOnce := func(e *Engine, offline bool) engine.KindReport {
+		t.Helper()
+		r, err := engine.New(1, e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rep, err := r.Run(context.Background(), engine.Options{Root: root, Only: []finding.Kind{finding.KindDependency}, Offline: offline})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range rep.Kinds {
+			if k.Kind == finding.KindDependency {
+				return k
+			}
+		}
+		t.Fatal("no dependency kind in the report")
+		return engine.KindReport{}
+	}
+	kr := runOnce(New(Config{Pack: pack}), true)
+	want := map[engine.Count]int{engine.CountFiles: 2, engine.CountPackages: 3, engine.CountAdvisories: 3}
+	if kr.Status != engine.StatusOK || !maps.Equal(kr.Counts, want) {
+		t.Errorf("with a pack = %s %q %v", kr.Status, kr.Reason, kr.Counts)
+	}
+	if kr := runOnce(New(Config{}), true); kr.Status != engine.StatusSkipped || kr.Reason != engine.ReasonOffline {
+		t.Errorf("no pack, offline = %s %q; want skipped", kr.Status, kr.Reason)
+	}
+	if kr := runOnce(New(Config{}), false); kr.Status != engine.StatusFailed {
+		t.Errorf("no pack, online = %s %q; want failed", kr.Status, kr.Reason)
+	}
+	if kr := runOnce(New(Config{Pack: filepath.Join(pack, "missing")}), true); kr.Status != engine.StatusFailed {
+		t.Errorf("a missing pack folder, offline = %s %q; want failed", kr.Status, kr.Reason)
+	}
+}
+
+// Manifests and lockfiles cops cannot read yet, and a package.json with
+// no lockfile in its folder or above, are counted, so a gate can tell
+// them from clean.
+func TestUnsupportedFilesAreCounted(t *testing.T) {
+	root, pack := fixture(t)
+	write(t, root, "web/package.json", `{}`)                  // its lockfile is beside it
+	write(t, root, "web/packages/fake-ws/package.json", `{}`) // its lockfile is above it
+	write(t, root, "other/yarn.lock", "")                     // +1
+	write(t, root, "other/package.json", `{}`)                // yarn.lock is its lockfile
+	write(t, root, "rust/Cargo.lock", "")                     // +1
+	write(t, root, "py/requirements.txt", "")                 // +1
+	write(t, root, "lone/package.json", `{}`)                 // +1: no lockfile
+	write(t, root, "web/node_modules/fake-a/package.json", `{}`)
+	fs, sum := scan(t, New(Config{Pack: pack}), root)
+	if sum.Unsupported != 4 || len(fs) != 2 {
+		t.Errorf("summary %+v, %d findings; want 4 unsupported, 2 findings", sum, len(fs))
+	}
+	res, err := New(Config{Pack: pack}).Run(context.Background(), engine.Target{Root: root})
+	if err != nil || res.Counts[engine.CountUnsupported] != 4 {
+		t.Errorf("run counts = %v, %v; want unsupported 4", res.Counts, err)
+	}
+}
+
+// When nothing was read and such files exist, the engine fails: a gate
+// cannot tell zero findings from clean.
+func TestOnlyUnsupportedFails(t *testing.T) {
+	_, pack := fixture(t)
+	for name, files := range map[string][]string{
+		"yarn only":         {"yarn.lock", "package.json"},
+		"package.json only": {"package.json"},
+		"pnpm deep":         {"a/b/pnpm-lock.yaml"},
+		"other ecosystems":  {"Cargo.lock", "poetry.lock", "Gemfile.lock", "composer.lock", "pom.xml"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			for _, f := range files {
+				write(t, root, f, "fake-hostile-name")
+			}
+			fs, _, err := New(Config{Pack: pack}).Scan(context.Background(), root)
+			if err != errUnsupported || fs != nil {
+				t.Errorf("Scan = %v, %v; want %v", fs, err, errUnsupported)
+			}
+		})
+	}
+	// A tree with nothing to check at all is not a failure.
+	root := t.TempDir()
+	write(t, root, "README.md", "fake")
+	if fs, _ := scan(t, New(Config{Pack: pack}), root); len(fs) != 0 {
+		t.Errorf("findings in an empty tree: %v", fs)
+	}
+}
+
+// A pack with no advisory for the ecosystem of a lockfile that was read
+// fails the engine: the match could not find anything there.
+func TestPackWithoutTheEcosystemFails(t *testing.T) {
+	root, _ := fixture(t)
+	npmOnly := t.TempDir()
+	write(t, npmOnly, "a.json", advNPM)
+	if _, _, err := New(Config{Pack: npmOnly}).Scan(context.Background(), root); err != errPackEcosystem {
+		t.Errorf("go.mod with an npm-only pack = %v, want %v", err, errPackEcosystem)
+	}
+	webOnly := t.TempDir()
+	write(t, webOnly, "package-lock.json", lockWeb)
+	if fs, sum := scan(t, New(Config{Pack: npmOnly}), webOnly); len(fs) != 1 || sum.Files != 1 {
+		t.Errorf("npm lockfile with an npm-only pack: %d findings, %+v", len(fs), sum)
+	}
+}
+
+// When every lockfile found was skipped (over the size limit, or a link)
+// and none was read, the engine fails: zero findings would look clean.
+func TestOnlySkippedLockfilesFail(t *testing.T) {
+	_, pack := fixture(t)
+	for name, setup := range map[string]func(t *testing.T, root string){
+		"too large": func(t *testing.T, root string) { sparse(t, root, "package-lock.json", 100<<20) },
+		"a link": func(t *testing.T, root string) {
+			target := filepath.Join(t.TempDir(), "go.mod")
+			write(t, filepath.Dir(target), "go.mod", modApp)
+			if err := os.Symlink(target, filepath.Join(root, "go.mod")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			setup(t, root)
+			fs, _, err := New(Config{Pack: pack}).Scan(context.Background(), root)
+			if err != errSkipped || fs != nil {
+				t.Errorf("Scan = %v, %v; want %v", fs, err, errSkipped)
+			}
+		})
+	}
+}
+
+// Before Go 1.17 a go.sum line the build does not use (a decoy, or one
+// left after a downgrade) must not hide the version go.mod builds.
+func TestGoSumDecoyDoesNotHideTheBuiltVersion(t *testing.T) {
+	root, pack := t.TempDir(), t.TempDir()
+	write(t, pack, "go.json", advGo)
+	write(t, root, "go.mod", "module example.invalid/fake/app\ngo 1.16\nrequire example.invalid/fake/mod v1.2.0\n")
+	write(t, root, "go.sum", "example.invalid/fake/mod v1.2.0 h1:fake=\nexample.invalid/fake/mod v9.9.9 h1:fake=\n")
+	fs, _ := scan(t, New(Config{Pack: pack}), root)
+	if len(fs) != 1 || fs[0].Locations[0].Version != "v1.2.0" {
+		t.Errorf("findings = %v, want one for v1.2.0", fs)
+	}
+}
+
+// Manifests and lockfiles the engine does not read are matched without
+// case, and by pattern where a project names them freely.
+func TestUnsupportedFileNames(t *testing.T) {
+	names := []string{
+		"yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "deno.lock",
+		"Cargo.toml", "Cargo.lock",
+		"requirements.txt", "requirements-dev.txt", "requirements_prod.txt", "requirements/prod.txt", "deps/requirements/base.txt",
+		"Pipfile", "Pipfile.lock", "poetry.lock", "pyproject.toml", "uv.lock", "pdm.lock", "setup.py", "setup.cfg",
+		"Gemfile", "Gemfile.lock", "gems.rb", "gems.locked",
+		"composer.json", "composer.lock",
+		"pom.xml", "build.gradle", "build.gradle.kts", "gradle.lockfile",
+		"app.csproj", "app.fsproj", "app.vbproj", "packages.config", "packages.lock.json", "paket.lock", "paket.dependencies",
+		"mix.exs", "mix.lock", "pubspec.yaml", "pubspec.lock",
+		"Package.swift", "Package.resolved", "Podfile", "Podfile.lock",
+		"conanfile.txt", "conanfile.py", "conan.lock", "vcpkg.json",
+		"go.work", "Gopkg.lock", "glide.lock", "Directory.Packages.props", "build.sbt", "deps.edn",
+		"fake.gemspec", "environment.yml",
+	}
+	for _, n := range names {
+		for _, v := range []string{n, strings.ToUpper(n), strings.ToLower(n)} {
+			if !unsupportedFile(filepath.FromSlash("sub/" + v)) {
+				t.Errorf("%s is not counted as unsupported", v)
+			}
+		}
+	}
+	// Supported lockfiles in another case are not read, so they count.
+	for _, n := range []string{"GO.MOD", "Package-Lock.json", "NPM-SHRINKWRAP.JSON"} {
+		if !unsupportedFile(filepath.FromSlash("sub/" + n)) {
+			t.Errorf("%s is not counted as unsupported", n)
+		}
+	}
+	for _, n := range []string{"go.mod", "package-lock.json", "package.json", "notes.txt", "requirements.md", "docs/readme.txt", "my-requirements.txt.bak"} {
+		if unsupportedFile(filepath.FromSlash(n)) {
+			t.Errorf("%s is counted as unsupported", n)
+		}
+	}
+	// A Python tree with only a requirements folder fails, not ok.
+	_, pack := fixture(t)
+	root := t.TempDir()
+	write(t, root, "requirements/prod.txt", "fake-hostile-name==1.0.0")
+	if _, _, err := New(Config{Pack: pack}).Scan(context.Background(), root); err != errUnsupported {
+		t.Errorf("a requirements folder alone = %v, want %v", err, errUnsupported)
+	}
+}

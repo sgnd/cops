@@ -1,0 +1,229 @@
+package dependency
+
+import (
+	"bytes"
+	"errors"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
+	"golang.org/x/mod/semver"
+)
+
+var errGoMod = errors.New("dependency engine: a go.mod or go.sum file does not parse")
+
+// modulePathRe is the shape of a module path the engine takes: ASCII
+// letters, digits and "-._~+", in elements split by single slashes. A
+// path with "." or ".." as an element is refused in goPath.
+var modulePathRe = regexp.MustCompile(`^[A-Za-z0-9._~+-]+(/[A-Za-z0-9._~+-]+)*$`)
+
+const maxModulePath = 500
+
+// goPath checks a module path: Go's own check, and the shape above.
+func goPath(p string) bool {
+	if len(p) > maxModulePath || !modulePathRe.MatchString(p) || module.CheckPath(p) != nil {
+		return false
+	}
+	for _, e := range strings.Split(p, "/") {
+		if e == "." || e == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// goVersion checks a module version: a valid, canonical semantic version
+// with its "v", as Go writes it, that the engine's comparison reads too.
+func goVersion(v string) bool {
+	if !semver.IsValid(v) || semver.Canonical(v) != strings.TrimSuffix(v, "+incompatible") {
+		return false
+	}
+	_, err := parseVersion(v)
+	return err == nil
+}
+
+// goRequire is one module a go.mod file needs.
+type goRequire struct {
+	path, version string
+	indirect      bool
+}
+
+// goReplace is one replace directive. An empty newVersion means the new
+// module is a folder on disk.
+type goReplace struct {
+	oldPath, oldVersion string
+	newPath, newVersion string
+}
+
+// goModFile is what the engine reads from a go.mod file.
+type goModFile struct {
+	goLine   string // the version on the go line, "" without one
+	requires []goRequire
+	replaces []goReplace
+}
+
+// parseGoMod reads a go.mod file with Go's own parser, in its strict
+// mode, so the engine reads exactly what the toolchain reads: an error
+// there (a byte order mark, a second module line, an unknown directive)
+// is an error here. Of what it parsed, the engine takes the go line, the
+// require directives and the replace directives, and checks each path
+// and version again. Every error is the one fixed text: Go's message
+// quotes the file.
+func parseGoMod(src []byte) (goModFile, error) {
+	f, err := modfile.Parse("go.mod", src, nil)
+	if err != nil {
+		return goModFile{}, errGoMod
+	}
+	var mf goModFile
+	if f.Go != nil {
+		mf.goLine = f.Go.Version
+	}
+	for _, r := range f.Require {
+		if !goPath(r.Mod.Path) || !goVersion(r.Mod.Version) {
+			return goModFile{}, errGoMod
+		}
+		mf.requires = append(mf.requires, goRequire{r.Mod.Path, r.Mod.Version, r.Indirect})
+	}
+	for _, r := range f.Replace {
+		rep := goReplace{oldPath: r.Old.Path, oldVersion: r.Old.Version, newPath: r.New.Path, newVersion: r.New.Version}
+		if !goPath(rep.oldPath) || (rep.oldVersion != "" && !goVersion(rep.oldVersion)) {
+			return goModFile{}, errGoMod
+		}
+		// A new module without a version is a folder; its path is never used.
+		if rep.newVersion != "" && (!goPath(rep.newPath) || !goVersion(rep.newVersion)) {
+			return goModFile{}, errGoMod
+		}
+		mf.replaces = append(mf.replaces, rep)
+	}
+	return mf, nil
+}
+
+// parseGoSum reads the modules of a go.sum file whose code was
+// downloaded: lines "path version h1:hash", without the lines for a
+// go.mod file alone. It gives every version of each module, once, in
+// version order.
+func parseGoSum(src []byte) (map[string][]string, error) {
+	out := map[string][]string{}
+	for _, raw := range bytes.Split(src, []byte("\n")) {
+		f := strings.Fields(string(bytes.TrimSuffix(raw, []byte("\r"))))
+		if len(f) == 0 {
+			continue
+		}
+		if len(f) != 3 || !goPath(f[0]) || !strings.HasPrefix(f[2], "h1:") {
+			return nil, errGoMod
+		}
+		if strings.HasSuffix(f[1], "/go.mod") {
+			if !goVersion(strings.TrimSuffix(f[1], "/go.mod")) {
+				return nil, errGoMod
+			}
+			continue
+		}
+		if !goVersion(f[1]) {
+			return nil, errGoMod
+		}
+		if !slices.Contains(out[f[0]], f[1]) {
+			out[f[0]] = append(out[f[0]], f[1])
+		}
+	}
+	for _, vs := range out {
+		slices.SortFunc(vs, func(a, b string) int { return compareVersion(mustParse(a), mustParse(b)) })
+	}
+	return out, nil
+}
+
+// prunedGraph says whether a go line is 1.17 or later: from then on
+// go.mod lists every module the build needs, so go.sum is not read.
+func prunedGraph(goLine string) bool {
+	parts := strings.SplitN(goLine, ".", 3)
+	if len(parts) < 2 {
+		return false
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	digits := strings.IndexFunc(parts[1], func(r rune) bool { return r < '0' || r > '9' })
+	if digits < 0 {
+		digits = len(parts[1])
+	}
+	minor, err2 := strconv.Atoi(parts[1][:digits])
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return major > 1 || major == 1 && minor >= 17
+}
+
+// goPackages turns a go.mod file, and its go.sum file when the go line is
+// older than 1.17, into the modules to check. Before 1.17 go.mod's
+// version is kept, and every version go.sum holds is checked too, for the
+// modules go.mod lists and those it does not. Go does not use a go.sum
+// line the build does not need, so such a line (left after a downgrade,
+// or a decoy) can only add a finding, never hide the version that is
+// built. A replace with a
+// version swaps the module; a replace with a folder makes it a module
+// that is not from a registry, counted and not matched.
+func goPackages(mf goModFile, sum map[string][]string, file string, s *Summary) []Package {
+	var reqs []goRequire
+	old := !prunedGraph(mf.goLine)
+	listed := map[string]bool{}
+	for _, r := range mf.requires {
+		listed[r.path] = true
+		reqs = append(reqs, r)
+		if !old {
+			continue
+		}
+		for _, v := range sum[r.path] {
+			if v != r.version {
+				reqs = append(reqs, goRequire{r.path, v, true})
+			}
+		}
+	}
+	if old {
+		for _, p := range sortedKeys(sum) {
+			if !listed[p] {
+				for _, v := range sum[p] {
+					reqs = append(reqs, goRequire{p, v, true})
+				}
+			}
+		}
+	}
+	var out []Package
+	for _, r := range reqs {
+		path, ver, local := goReplaced(mf.replaces, r.path, r.version)
+		if local {
+			s.NotRegistry++
+			continue
+		}
+		out = append(out, Package{
+			Ecosystem: ecosystemGo, Name: path, Version: ver,
+			PURL: purlOf(ecosystemGo, path, ver), File: file, Indirect: r.indirect,
+		})
+	}
+	return out
+}
+
+// goReplaced applies the replace directives, as Go does: one for this
+// exact version wins over one for every version.
+func goReplaced(rs []goReplace, path, ver string) (string, string, bool) {
+	var hit *goReplace
+	for i := range rs {
+		r := &rs[i]
+		if r.oldPath != path {
+			continue
+		}
+		if r.oldVersion == ver {
+			hit = r
+			break
+		}
+		if r.oldVersion == "" {
+			hit = r
+		}
+	}
+	switch {
+	case hit == nil:
+		return path, ver, false
+	case hit.newVersion == "":
+		return "", "", true
+	}
+	return hit.newPath, hit.newVersion, false
+}

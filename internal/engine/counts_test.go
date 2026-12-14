@@ -80,3 +80,18 @@ func TestFailedEngineCountsAreDropped(t *testing.T) {
 		t.Errorf("counts of a failed engine were kept: %v", kr.Counts)
 	}
 }
+
+// The counts of the dependency engine are in the closed list, so an
+// engine may report them.
+func TestDependencyCountsAreInTheList(t *testing.T) {
+	e := newFake("x", finding.KindDependency)
+	e.counts = map[Count]int{
+		CountPackages: 3, CountNotRegistry: 1, CountAdvisories: 2, CountUnreadable: 1,
+		CountUnsupported: 2,
+	}
+	rep := run(t, mustNew(t, 1, e), only(finding.KindDependency))
+	kr := kindOf(t, rep, finding.KindDependency)
+	if kr.Status != StatusOK || !maps.Equal(kr.Counts, e.counts) {
+		t.Errorf("dependency = %s %q %v, want ok with %v", kr.Status, kr.Reason, kr.Counts, e.counts)
+	}
+}

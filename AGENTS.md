@@ -22,6 +22,7 @@ Rules for AI coding agents working in this repository.
 - A scanner that failed is reported as failed, never as clean.
 - Do not weaken a test, a gate or a policy to make a change pass.
 - Do not change repository settings, CI permissions or release files unless the task says so.
+- The CI job in .github/workflows/ci.yml is named `gate`; the main ruleset requires that check, so never rename the job.
 - Public repository: no private details, personal data or internal paths in code, commits or pull request text.
 - Commit author is the repository owner's configured identity. Stage files by path.
 - Plain words. Names of files and folders follow their neighbours.
