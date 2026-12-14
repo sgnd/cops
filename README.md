@@ -34,4 +34,4 @@ Results go out in the formats other tools read: SARIF, CycloneDX, SPDX and VEX. 
 
 ## Licence
 
-Planned: AGPL-3.0, with a commercial licence on request. The licence file comes with the first code.
+AGPL-3.0 (see `LICENSE`), with a commercial licence on request (see `COMMERCIAL-LICENSE.md`).
