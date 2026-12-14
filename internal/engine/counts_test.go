@@ -95,3 +95,14 @@ func TestDependencyCountsAreInTheList(t *testing.T) {
 		t.Errorf("dependency = %s %q %v, want ok with %v", kr.Status, kr.Reason, kr.Counts, e.counts)
 	}
 }
+
+// The counts of the iac and workflow engines are in the closed list.
+func TestConfigCountsAreInTheList(t *testing.T) {
+	e := newFake("x", finding.KindIaC)
+	e.counts = map[Count]int{CountFiles: 1, CountUnsupported: 2, CountCapped: 3, CountNotFound: 1}
+	rep := run(t, mustNew(t, 1, e), only(finding.KindIaC))
+	kr := kindOf(t, rep, finding.KindIaC)
+	if kr.Status != StatusOK || !maps.Equal(kr.Counts, e.counts) {
+		t.Errorf("iac = %s %q %v, want ok with %v", kr.Status, kr.Reason, kr.Counts, e.counts)
+	}
+}
