@@ -18,6 +18,7 @@ import (
 type fake struct {
 	spec     Spec
 	findings []finding.Finding
+	counts   map[Count]int
 	err      error
 	panics   bool
 	goexit   bool
@@ -64,7 +65,7 @@ func (f *fake) Run(ctx context.Context, t Target) (Result, error) {
 			return Result{}, ctx.Err()
 		}
 	}
-	return Result{Findings: f.findings}, f.err
+	return Result{Findings: f.findings, Counts: f.counts}, f.err
 }
 
 func newFake(name string, kinds ...finding.Kind) *fake {
@@ -632,10 +633,10 @@ func TestReportJSONShape(t *testing.T) {
 	if got.Failed || len(got.Kinds) != len(finding.Kinds()) || got.Findings == nil || len(got.Skipped) != len(finding.Kinds())-1 {
 		t.Errorf("shape = %s", b)
 	}
-	if !strings.Contains(string(b), `{"kind":"secret","status":"ok","reason":"","engines":[{"name":"x","status":"ok","reason":""}]}`) {
+	if !strings.Contains(string(b), `{"kind":"secret","status":"ok","reason":"","counts":{},"engines":[{"name":"x","status":"ok","reason":"","counts":{}}]}`) {
 		t.Errorf("secret row = %s", b)
 	}
-	if !strings.Contains(string(b), `{"kind":"code","status":"skipped","reason":"not asked for in this run","engines":[]}`) {
+	if !strings.Contains(string(b), `{"kind":"code","status":"skipped","reason":"not asked for in this run","counts":{},"engines":[]}`) {
 		t.Errorf("code row = %s", b)
 	}
 }

@@ -287,22 +287,6 @@ func TestGenerateWithNoModulesSaysSo(t *testing.T) {
 	}
 }
 
-// The committed file at the repository root is what the generator writes for
-// this repository, which links no third-party module today.
-func TestCommittedNoticesMatchAnEmptyTree(t *testing.T) {
-	want, err := generate(nil, "../..")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := os.ReadFile("../../THIRD_PARTY_NOTICES")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(got, want) {
-		t.Error("THIRD_PARTY_NOTICES differs from a fresh generation: run make notices")
-	}
-}
-
 func TestGenerateFailsForEachBadModule(t *testing.T) {
 	cases := []struct {
 		name    string

@@ -14,16 +14,22 @@ import (
 //	  "skipped": ["code", "tls"],
 //	  "kinds": [
 //	    {"kind": "secret", "status": "ok", "reason": "",
-//	     "engines": [{"name": "secret", "status": "ok", "reason": ""}]},
+//	     "counts": {"binary": 1, "files": 40},
+//	     "engines": [{"name": "secret", "status": "ok", "reason": "",
+//	                  "counts": {"binary": 1, "files": 40}}]},
 //	    {"kind": "code", "status": "failed", "reason": "no engine covers this kind",
-//	     "engines": []}
+//	     "counts": {}, "engines": []}
 //	  ],
 //	  "findings": [ ... ]
 //	}
 //
 // "kinds" has every kind of the closed list, in its fixed order. "engines"
 // lists the engines of that kind by name; it is empty for a kind not asked
-// for or with no engine. "reason" is empty for ok and one of the fixed
+// for or with no engine. "counts" are what an engine read, skipped or
+// dropped (see Count), when it returned in time with valid findings and
+// counts, and for a kind the sum over its engines;
+// an engine that covers two kinds counts in each. It is {} when there is
+// nothing to count. "reason" is empty for ok and one of the fixed
 // reasons otherwise. "findings" are the merged findings of the engines that
 // ended ok, and the findings that merged of an engine failed for a merge
 // conflict, the most severe first. "failed" is Failed() and "skipped" is
@@ -44,14 +50,16 @@ type KindReport struct {
 	Kind    finding.Kind   `json:"kind"`
 	Status  Status         `json:"status"`
 	Reason  Reason         `json:"reason"`
+	Counts  map[Count]int  `json:"counts"`
 	Engines []EngineReport `json:"engines"`
 }
 
 // EngineReport is how one engine ended for a kind.
 type EngineReport struct {
-	Name   string `json:"name"`
-	Status Status `json:"status"`
-	Reason Reason `json:"reason"`
+	Name   string        `json:"name"`
+	Status Status        `json:"status"`
+	Reason Reason        `json:"reason"`
+	Counts map[Count]int `json:"counts"`
 }
 
 // Failed is true when the gate must not pass: a kind failed, or no kind was
@@ -87,9 +95,17 @@ func (r Report) Skipped() []finding.Kind {
 func (r Report) MarshalJSON() ([]byte, error) {
 	kinds := make([]KindReport, len(r.Kinds))
 	for i, k := range r.Kinds {
-		if k.Engines == nil {
-			k.Engines = []EngineReport{}
+		if k.Counts == nil {
+			k.Counts = map[Count]int{}
 		}
+		engines := make([]EngineReport, len(k.Engines))
+		for j, e := range k.Engines {
+			if e.Counts == nil {
+				e.Counts = map[Count]int{}
+			}
+			engines[j] = e
+		}
+		k.Engines = engines
 		kinds[i] = k
 	}
 	findings := r.Findings

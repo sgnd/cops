@@ -411,3 +411,64 @@ func TestLicenceFilesAreLimitedPerModule(t *testing.T) {
 		}
 	}
 }
+
+// A comma between the words of a holder's name only stands before Inc, Ltd,
+// LLC or "and"; any other comma could start a clause.
+func TestStrictCopyrightComma(t *testing.T) {
+	good := []string{
+		"Copyright (c) 2014- GitHub, Inc. and Git LFS contributors",
+		"Copyright 2020 Example, Ltd.",
+		"Copyright 2020 Example Holdings, LLC",
+		"Copyright 2020 Example, and contributors",
+		"Copyright (c) 2015, Example",
+	}
+	bad := []string{
+		"Copyright 2020 Example, Others Welcome",
+		"Copyright 2020 Example, Paid Edition",
+		"Copyright 2020 Example Inc., Paid Edition",
+		"Copyright 2020 Example <a@example.com>, Paid Edition",
+		"Copyright 2020 Example (Paid), Edition",
+	}
+	for _, l := range good {
+		if !isStrictCopyright(l) {
+			t.Errorf("%q rejected", l)
+		}
+	}
+	for _, l := range bad {
+		if isStrictCopyright(l) {
+			t.Errorf("%q accepted", l)
+		}
+	}
+}
+
+// Words that restrict use never stand in a holder's name.
+func TestStrictCopyrightRefusesRestrictingWords(t *testing.T) {
+	for _, w := range []string{"Noncommercial", "Forbidden", "Sell", "Resale", "Personal", "Evaluation"} {
+		l := "Copyright 2020 Example " + w + " Edition"
+		if isStrictCopyright(l) {
+			t.Errorf("%q accepted", l)
+		}
+	}
+}
+
+// A NOTICE file that names a denied licence fails the module, as a licence
+// file does.
+func TestNoticeFileNamingADeniedLicenceFails(t *testing.T) {
+	dir := t.TempDir()
+	mit, err := os.ReadFile("testdata/modcache/example.com/mit@v1.0.0/LICENSE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "LICENSE"), mit, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	notice := "Example Library\nParts of it are under the GNU General Public License.\n"
+	if err := os.WriteFile(filepath.Join(dir, "NOTICE"), []byte(notice), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = generate([]Module{{Path: "example.com/noticegpl", Version: "v1.0.0", Dir: dir}}, "testdata/pass")
+	want := `module "example.com/noticegpl" v1.0.0: licence GPL is not on the allow list`
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %v, want %q", err, want)
+	}
+}

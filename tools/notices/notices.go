@@ -261,6 +261,7 @@ func readModule(m Module) (entry, error) {
 	}
 	e := entry{path: m.Path, version: m.Version}
 	var problem string
+	var noticeIDs []string // denied licences a NOTICE file names
 	files, total := 0, 0
 	err := filepath.WalkDir(m.Dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -312,6 +313,9 @@ func readModule(m Module) (entry, error) {
 		f := licenceFile{name: rel, text: text}
 		if kind == kindNotice {
 			e.notices = append(e.notices, f)
+			if id := deniedIn([]byte(raw)); id != "" {
+				noticeIDs = append(noticeIDs, id)
+			}
 		} else {
 			e.licences = append(e.licences, f)
 			if id := detect([]byte(raw)); !slices.Contains(e.ids, id) {
@@ -333,6 +337,11 @@ func readModule(m Module) (entry, error) {
 	}
 	if len(e.licences) == 0 {
 		e.ids = []string{idNone}
+	}
+	for _, id := range noticeIDs {
+		if !slices.Contains(e.ids, id) {
+			e.ids = append(e.ids, id)
+		}
 	}
 	slices.Sort(e.ids)
 	for _, id := range e.ids {
