@@ -57,8 +57,36 @@ type Target struct {
 // skipped. Every finding must be valid, of a kind in Target.Kinds, name
 // this engine, and only it, in Engines, have status new and leave the
 // first-seen and last-seen times zero; else the engine is failed.
+//
+// Counts say what the engine read, skipped or dropped, so a scan that left
+// something out says so. Every name is one of the Count constants and
+// every number is zero or more; else the engine is failed. They reach the
+// report only for an engine that returned in time with valid findings.
 type Result struct {
 	Findings []finding.Finding
+	Counts   map[Count]int
+}
+
+// Count names a number an engine reports about its scan. The list is
+// closed, so a count name never carries text from a scan.
+type Count string
+
+// The counts. An engine reports those that apply to it.
+const (
+	CountFiles       Count = "files"        // files read and checked
+	CountTooLarge    Count = "too_large"    // files over the size limit, not read
+	CountBinary      Count = "binary"       // binary files, not checked
+	CountNotRegular  Count = "not_regular"  // links, devices and the like, not read
+	CountCapped      Count = "capped"       // findings over a cap, not reported
+	CountAllowed     Count = "allowed"      // matches, or files, an allowlist let through
+	CountIgnored     Count = "ignored"      // findings an ignore file dropped
+	CountIgnoreOther Count = "ignore_other" // lines of an ignore file that did not apply
+	CountUnknownKeys Count = "unknown_keys" // keys of a rule file that were ignored
+)
+
+var counts = []Count{
+	CountFiles, CountTooLarge, CountBinary, CountNotRegular, CountCapped,
+	CountAllowed, CountIgnored, CountIgnoreOther, CountUnknownKeys,
 }
 
 // Status is how a kind, or one engine for a kind, ended.
@@ -83,6 +111,7 @@ const (
 	ReasonTimeout    Reason = "the engine ran past its timeout"
 	ReasonCanceled   Reason = "the run was canceled"
 	ReasonBadFinding Reason = "the engine returned a finding that is not valid for it"
+	ReasonBadCount   Reason = "the engine returned a count that is not in the list or below zero"
 	ReasonMerge      Reason = "a finding of the engine conflicts with another engine's"
 	ReasonOffline    Reason = "the engine needs the network and the run is offline"
 	ReasonNotAsked   Reason = "not asked for in this run"

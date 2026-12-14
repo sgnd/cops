@@ -1,0 +1,177 @@
+// Package secret is the secret engine of cops: it scans the files of a
+// folder for keys, tokens and passwords, and reports each as a secret
+// finding. It is written for cops and reads the Gitleaks rule file format,
+// so an existing rule file and .gitleaksignore file work with it.
+//
+// # The rule file
+//
+// A rule file is TOML. Without one the engine uses its built-in rules
+// (default.toml), written for cops. Supported:
+//
+//   - [[rules]]: id, description, regex, path, keywords, entropy,
+//     secretGroup, tags;
+//   - per rule: [rules.allowlist] and [[rules.allowlists]];
+//   - global: [allowlist] and [[allowlists]], with targetRules;
+//   - in an allowlist: description, condition (OR, the default, or AND),
+//     paths, regexes, regexTarget (secret, the default, match or line),
+//     stopwords, and commits (a folder scan has no commit, so a commit
+//     never matches).
+//
+// Not supported, and the load fails: [extend], requiredRules and
+// skipReport. A rule whose id is not a rule name (lowercase letters,
+// digits, dots, dashes and underscores, at most 64), whose regex or path
+// does not compile in Go's regexp (RE2, no look-around or back
+// references), or that has neither a regex nor a path, fails the load too.
+// Any other key is ignored and counted. Load errors are fixed text that
+// names at most the rule id, never a pattern or a line of the file.
+//
+// # The scan
+//
+// The engine walks the folder without following symbolic links (a scan
+// root that is a link is refused) and skips the .git folder at the root,
+// files that are not regular, binary files (a NUL byte in the first 8000
+// bytes) and files over the size limit. For every rule a file goes
+// through the keywords (case-insensitive, any one), then the path and the
+// regex, then the entropy, then the allowlists. Line numbers start at 1; a
+// rule with only a path reports line 1. The findings of one rule in one
+// file are capped after those filters, so dropped matches cannot use up
+// the cap; a file with more than 100,000 matches of one rule fails the
+// scan.
+//
+// The .gitleaksignore file is read only when Config.UseIgnoreFile is set:
+// whoever wrote the change being scanned also wrote that file. A line of
+// the form file:rule-id:line drops that finding; a line with a commit in
+// front is for a git history scan and is counted only.
+//
+// Every skip and every dropped finding is counted in the Summary, which
+// Run hands to the run report as counts.
+//
+// # The value
+//
+// A found value is never stored, printed, logged or put in an error. It
+// lives in the loop that checks one match, and leaves it only as the
+// fingerprint finding.NewSecret makes (a plain content hash for now).
+//
+// # Not here
+//
+// Git history is not scanned; that is a later change. A found secret is
+// never checked against its service, so the engine makes no network call
+// and starts no other program; a test reads its imports to keep it so.
+package secret
+
+import (
+	"context"
+	"errors"
+
+	"github.com/sgnd/cops/internal/engine"
+	"github.com/sgnd/cops/internal/finding"
+)
+
+// Name is the engine's name in a finding and a report.
+const Name = "secret"
+
+// The limits when Config leaves them zero.
+const (
+	DefaultMaxFileSize = 4 << 20 // bytes; a larger file is skipped and counted
+	DefaultMaxPerRule  = 20      // findings of one rule in one file
+)
+
+// Config is how the engine is set up.
+type Config struct {
+	// Rules is the text of a rule file. Empty means the built-in rules.
+	Rules []byte
+	// MaxFileSize is the largest file read, in bytes. Zero means
+	// DefaultMaxFileSize; a negative size is refused.
+	MaxFileSize int64
+	// MaxPerRule caps the findings of one rule in one file. Zero means
+	// DefaultMaxPerRule; a negative cap is refused.
+	MaxPerRule int
+	// UseIgnoreFile reads the .gitleaksignore file at the scan root and
+	// drops the findings it names. It is off by default: whoever wrote the
+	// change being scanned also wrote that file.
+	UseIgnoreFile bool
+}
+
+// Engine is the secret engine. It is safe for use by several goroutines
+// at once.
+type Engine struct {
+	rules     *Rules
+	err       error // a failed load or a bad setting: every Run fails with it
+	maxSize   int64
+	maxRule   int
+	useIgnore bool
+}
+
+// New loads the rules and returns the engine. It does not fail: a rule
+// file that does not load, or a bad setting, makes every Run return the
+// error, so the runner reports the engine failed and never clean.
+func New(cfg Config) *Engine {
+	e := &Engine{maxSize: cfg.MaxFileSize, maxRule: cfg.MaxPerRule, useIgnore: cfg.UseIgnoreFile}
+	switch {
+	case cfg.MaxFileSize < 0:
+		e.err = errors.New("secret engine: the file size limit is negative")
+		return e
+	case cfg.MaxPerRule < 0:
+		e.err = errors.New("secret engine: the finding cap is negative")
+		return e
+	}
+	if e.maxSize == 0 {
+		e.maxSize = DefaultMaxFileSize
+	}
+	if e.maxRule == 0 {
+		e.maxRule = DefaultMaxPerRule
+	}
+	src := cfg.Rules
+	if len(src) == 0 {
+		src = defaultRules
+	}
+	e.rules, e.err = Load(src)
+	return e
+}
+
+// Spec says the engine checks the secret kind, offline.
+func (e *Engine) Spec() engine.Spec {
+	return engine.Spec{Name: Name, Kinds: []finding.Kind{finding.KindSecret}}
+}
+
+// Run scans t.Root and returns the findings and the Summary as counts, so
+// every skip and every dropped finding is in the run report.
+func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error) {
+	fs, sum, err := e.Scan(ctx, t.Root)
+	if err != nil {
+		return engine.Result{}, err
+	}
+	return engine.Result{Findings: fs, Counts: sum.counts()}, nil
+}
+
+// Summary counts what a scan read, skipped and dropped. It holds numbers
+// only.
+type Summary struct {
+	Files       int `json:"files"`        // files read and checked
+	TooLarge    int `json:"too_large"`    // files over the size limit, not read
+	Binary      int `json:"binary"`       // binary files, not checked
+	NotRegular  int `json:"not_regular"`  // symbolic links, devices and the like
+	Capped      int `json:"capped"`       // findings over the cap of a rule in a file
+	Allowed     int `json:"allowed"`      // matches, and files by path, an allowlist let through
+	Ignored     int `json:"ignored"`      // findings .gitleaksignore dropped
+	IgnoreOther int `json:"ignore_other"` // .gitleaksignore lines for history or not understood
+	UnknownKeys int `json:"unknown_keys"` // keys of the rule file that were ignored
+}
+
+// counts are the Summary as the run report's counts; a zero is left out.
+func (s Summary) counts() map[engine.Count]int {
+	all := map[engine.Count]int{
+		engine.CountFiles: s.Files, engine.CountTooLarge: s.TooLarge,
+		engine.CountBinary: s.Binary, engine.CountNotRegular: s.NotRegular,
+		engine.CountCapped: s.Capped, engine.CountAllowed: s.Allowed,
+		engine.CountIgnored: s.Ignored, engine.CountIgnoreOther: s.IgnoreOther,
+		engine.CountUnknownKeys: s.UnknownKeys,
+	}
+	out := map[engine.Count]int{}
+	for c, n := range all {
+		if n > 0 {
+			out[c] = n
+		}
+	}
+	return out
+}

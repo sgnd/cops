@@ -1,0 +1,379 @@
+package secret
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+var testCfg = Config{Rules: []byte(testRules)}
+
+func TestFindingsHaveRelativePathsAndLines(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"sub/dir/a.txt": "one\ntwo\nx " + tok("0001") + "\nfour\n" + tok("0002") + "\n",
+		"b.txt":         tok("0003"),
+	})
+	fs, sum := scan(t, testCfg, root)
+	want := []string{"test-token@b.txt:1", "test-token@sub/dir/a.txt:3", "test-token@sub/dir/a.txt:5"}
+	if got := where(fs); !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+	if sum.Files != 2 {
+		t.Errorf("files = %d, want 2", sum.Files)
+	}
+	for _, f := range fs {
+		if f.Status != "new" || len(f.Engines) != 1 || f.Engines[0] != Name || f.Kind != "secret" {
+			t.Errorf("finding %s: status %s engines %v kind %s", f.Rule, f.Status, f.Engines, f.Kind)
+		}
+	}
+}
+
+// The same value twice in a file is one finding with two places.
+func TestSameValueTwiceIsOneFinding(t *testing.T) {
+	root := writeTree(t, map[string]string{"a.txt": tok("0001") + "\n\n" + tok("0001") + "\n"})
+	fs, _ := scan(t, testCfg, root)
+	if len(fs) != 1 || len(fs[0].Locations) != 2 {
+		t.Fatalf("found %v, want one finding at two places", where(fs))
+	}
+	if !slices.Equal(where(fs), []string{"test-token@a.txt:1", "test-token@a.txt:3"}) {
+		t.Errorf("places = %v", where(fs))
+	}
+}
+
+func TestWalkSkips(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		".git/config":       tok("0001"),
+		"sub/.git/x":        tok("0002"),
+		"bin.dat":           "abc\x00" + tok("0003"),
+		"big.txt":           strings.Repeat("a", 200) + tok("0004"),
+		"ok.txt":            tok("0005"),
+		"late-nul.txt":      strings.Repeat("a", binaryWindow) + "\x00" + tok("0006"),
+		"dir.git/ok.txt":    tok("0007"),
+		"outside/other.txt": tok("0008"),
+	})
+	if err := os.Symlink(filepath.Join(root, "outside"), filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "ok.txt"), filepath.Join(root, "file-link")); err != nil {
+		t.Fatal(err)
+	}
+	fs, sum := scan(t, Config{Rules: []byte(testRules), MaxFileSize: 100 + int64(binaryWindow)}, root)
+	want := []string{"test-token@big.txt:1", "test-token@dir.git/ok.txt:1", "test-token@late-nul.txt:1", "test-token@ok.txt:1", "test-token@outside/other.txt:1", "test-token@sub/.git/x:1"}
+	if got := where(fs); !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+	if sum.Binary != 1 || sum.TooLarge != 0 || sum.NotRegular != 2 || sum.Files != 6 {
+		t.Errorf("summary = %+v", sum)
+	}
+	_, sum = scan(t, Config{Rules: []byte(testRules), MaxFileSize: 100}, root)
+	if sum.TooLarge != 2 { // big.txt and late-nul.txt
+		t.Errorf("too large = %d, want 2", sum.TooLarge)
+	}
+}
+
+func TestFindingsPerRulePerFileAreCapped(t *testing.T) {
+	var b strings.Builder
+	for _, n := range []string{"0001", "0002", "0003", "0004", "0005"} {
+		b.WriteString(tok(n) + "\n")
+	}
+	root := writeTree(t, map[string]string{"a.txt": b.String(), "b.txt": b.String()})
+	fs, sum := scan(t, Config{Rules: []byte(testRules), MaxPerRule: 2}, root)
+	want := []string{"test-token@a.txt:1", "test-token@a.txt:2", "test-token@b.txt:1", "test-token@b.txt:2"}
+	if got := where(fs); !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+	if sum.Capped != 6 {
+		t.Errorf("capped = %d, want 6", sum.Capped)
+	}
+}
+
+func TestKeywordsEntropyAndSecretGroup(t *testing.T) {
+	rules := `
+[[rules]]
+id = "kw"
+regex = '''kw_[a-z0-9]{12}'''
+keywords = ["NEEDED"]
+
+[[rules]]
+id = "random"
+regex = '''rnd_([a-z0-9]{12})'''
+entropy = 3.0
+
+[[rules]]
+id = "second"
+regex = '''sg_([a-z]+)_([a-z0-9]+)'''
+secretGroup = 2
+
+[[rules]]
+id = "first-set"
+regex = '''fs_(?:([a-z]+)|([0-9]+))_end'''
+`
+	root := writeTree(t, map[string]string{
+		"no-keyword.txt": "kw_" + "fakefakefake\n",
+		"keyword.txt":    "needed kw_" + "fakefakefake\n",
+		"low.txt":        "rnd_" + "aaaaaaaaaaaa\n",
+		"high.txt":       "rnd_" + "fake1q2w3e4r\n",
+		"group.txt":      "sg_" + "label_fakevalue01\n",
+		"first.txt":      "fs_" + "123456_end\n",
+	})
+	fs, _ := scan(t, Config{Rules: []byte(rules)}, root)
+	want := []string{"first-set@first.txt:1", "kw@keyword.txt:1", "random@high.txt:1", "second@group.txt:1"}
+	if got := where(fs); !slices.Equal(got, want) {
+		t.Fatalf("found %v, want %v", got, want)
+	}
+	ids := map[string]string{}
+	for _, f := range fs {
+		ids[f.Rule] = f.ID
+	}
+	// The value is the named group, else the first group that matched.
+	if ids["second"] != idOf(t, "second", "group.txt", "fakevalue01") {
+		t.Error("secretGroup 2 did not take the second group as the value")
+	}
+	if ids["first-set"] != idOf(t, "first-set", "first.txt", "123456") {
+		t.Error("the first group that matched was not taken as the value")
+	}
+	if ids["kw"] != idOf(t, "kw", "keyword.txt", "kw_"+"fakefakefake") {
+		t.Error("the whole match was not taken as the value of a rule with no group")
+	}
+}
+
+func TestEntropy(t *testing.T) {
+	cases := []struct {
+		in   string
+		want float64
+	}{
+		{"aaaa", 0}, {"ab", 1}, {"abcd", 2}, {"abcdefgh", 3},
+	}
+	for _, c := range cases {
+		if got := entropy([]byte(c.in)); got != c.want {
+			t.Errorf("entropy(%q) = %v, want %v", c.in, got, c.want)
+		}
+	}
+}
+
+func TestPathRules(t *testing.T) {
+	rules := `
+[[rules]]
+id = "cert-file"
+path = '''\.p12$'''
+
+[[rules]]
+id = "env-only"
+regex = '''tok_([a-z0-9]{12,})'''
+path = '''\.env$'''
+`
+	root := writeTree(t, map[string]string{
+		"keys/store.p12": "binary-ish but text",
+		"a.env":          tok("0001"),
+		"a.txt":          tok("0002"),
+	})
+	fs, _ := scan(t, Config{Rules: []byte(rules)}, root)
+	want := []string{"cert-file@keys/store.p12:1", "env-only@a.env:1"}
+	if got := where(fs); !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+}
+
+func TestAllowlists(t *testing.T) {
+	base := `
+[[rules]]
+id = "test-token"
+regex = '''tok_([a-z0-9]{12,})'''
+
+[[rules]]
+id = "other"
+regex = '''oth_([a-z0-9]{12,})'''
+`
+	files := map[string]string{
+		"a.txt":      tok("0001") + " keepme\n" + tok("skip0002") + "\n" + "oth_" + "fakevalue0003\n",
+		"test/b.txt": tok("0004") + "\n" + tok("dummy0005") + "\n",
+	}
+	cases := []struct {
+		name, allow string
+		want        []string
+	}{
+		{"none", "", []string{"other@a.txt:3", "test-token@a.txt:1", "test-token@a.txt:2", "test-token@test/b.txt:1", "test-token@test/b.txt:2"}},
+		{"regex on the secret", "[[rules.allowlists]]\nregexes = ['^fakevalueskip']",
+			[]string{"other@a.txt:3", "test-token@a.txt:1", "test-token@test/b.txt:1", "test-token@test/b.txt:2"}},
+		{"regex on the match", "[[rules.allowlists]]\nregexTarget = 'match'\nregexes = ['^tok_fakevalue0001$']",
+			[]string{"other@a.txt:3", "test-token@a.txt:2", "test-token@test/b.txt:1", "test-token@test/b.txt:2"}},
+		{"regex on the line", "[[rules.allowlists]]\nregexTarget = 'line'\nregexes = ['keepme']",
+			[]string{"other@a.txt:3", "test-token@a.txt:2", "test-token@test/b.txt:1", "test-token@test/b.txt:2"}},
+		{"stopword", "[[rules.allowlists]]\nstopwords = ['DUMMY']",
+			[]string{"other@a.txt:3", "test-token@a.txt:1", "test-token@a.txt:2", "test-token@test/b.txt:1"}},
+		{"path", "[[rules.allowlists]]\npaths = ['^test/']",
+			[]string{"other@a.txt:3", "test-token@a.txt:1", "test-token@a.txt:2"}},
+		{"and needs every check", "[[rules.allowlists]]\ncondition = 'AND'\npaths = ['^test/']\nstopwords = ['dummy']",
+			[]string{"other@a.txt:3", "test-token@a.txt:1", "test-token@a.txt:2", "test-token@test/b.txt:1"}},
+		{"commit never holds", "[[rules.allowlists]]\ncommits = ['abc']",
+			[]string{"other@a.txt:3", "test-token@a.txt:1", "test-token@a.txt:2", "test-token@test/b.txt:1", "test-token@test/b.txt:2"}},
+		{"commit in and never holds", "[[rules.allowlists]]\ncondition = 'AND'\ncommits = ['abc']\npaths = ['^test/']",
+			[]string{"other@a.txt:3", "test-token@a.txt:1", "test-token@a.txt:2", "test-token@test/b.txt:1", "test-token@test/b.txt:2"}},
+		{"commit or path", "[[rules.allowlists]]\ncommits = ['abc']\npaths = ['^test/']",
+			[]string{"other@a.txt:3", "test-token@a.txt:1", "test-token@a.txt:2"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// The allowlist belongs to the rule that comes before it.
+			rules := strings.Replace(base, "\n[[rules]]\nid = \"other\"", "\n"+c.allow+"\n[[rules]]\nid = \"other\"", 1)
+			fs, _ := scan(t, Config{Rules: []byte(rules)}, writeTree(t, files))
+			if got := where(fs); !slices.Equal(got, c.want) {
+				t.Errorf("found %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestGlobalAllowlists(t *testing.T) {
+	files := map[string]string{
+		"vendor/x.txt": tok("0001"),
+		"a.txt":        tok("dummy0002") + "\n" + "oth_" + "fakedummy0003\n",
+	}
+	rules := `
+[allowlist]
+paths = ['''^vendor/''']
+
+[[allowlists]]
+targetRules = ["other"]
+stopwords = ["dummy"]
+
+[[rules]]
+id = "test-token"
+regex = '''tok_([a-z0-9]{12,})'''
+
+[[rules]]
+id = "other"
+regex = '''oth_([a-z0-9]{12,})'''
+`
+	fs, sum := scan(t, Config{Rules: []byte(rules)}, writeTree(t, files))
+	want := []string{"test-token@a.txt:1"}
+	if got := where(fs); !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+	if sum.Allowed != 2 {
+		t.Errorf("allowed = %d, want 2", sum.Allowed)
+	}
+}
+
+func TestGitleaksIgnore(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"a.txt":     tok("0001") + "\n" + tok("0002") + "\n",
+		"sub/b.txt": tok("0003"),
+		".gitleaksignore": "# dropped by hand\n" +
+			"a.txt:test-token:2\n" +
+			"./sub/b.txt:test-token:1\n" +
+			"0123abc:a.txt:test-token:1\n" +
+			"not a fingerprint\n\n",
+	})
+	fs, sum := scan(t, Config{Rules: []byte(testRules), UseIgnoreFile: true}, root)
+	if got, want := where(fs), []string{"test-token@a.txt:1"}; !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+	if sum.Ignored != 2 || sum.IgnoreOther != 2 {
+		t.Errorf("ignored = %d, other lines = %d, want 2 and 2", sum.Ignored, sum.IgnoreOther)
+	}
+}
+
+func TestGitleaksIgnoreThatIsNotAFileFails(t *testing.T) {
+	root := writeTree(t, map[string]string{"a.txt": tok("0001"), "elsewhere": "a.txt:test-token:1\n"})
+	if err := os.Symlink(filepath.Join(root, "elsewhere"), filepath.Join(root, ignoreFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := New(Config{Rules: []byte(testRules), UseIgnoreFile: true}).Scan(context.Background(), root); err == nil {
+		t.Error("a .gitleaksignore link was followed or skipped without an error")
+	}
+}
+
+func TestScanErrors(t *testing.T) {
+	file := writeTree(t, map[string]string{"a.txt": "x"})
+	if _, _, err := New(testCfg).Scan(context.Background(), filepath.Join(file, "a.txt")); err != errRoot {
+		t.Errorf("a file as root: error = %v, want %v", err, errRoot)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(file, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := New(testCfg).Scan(context.Background(), link); err != errRoot {
+		t.Errorf("a link as root: error = %v, want %v", err, errRoot)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	fs, _, err := New(testCfg).Scan(ctx, writeTree(t, map[string]string{"a.txt": tok("0001")}))
+	if err == nil || fs != nil {
+		t.Errorf("a canceled scan: error = %v, %d findings", err, len(fs))
+	}
+}
+
+// A file that cannot be read fails the scan: skipping it could hide a
+// secret.
+func TestUnreadableFileFails(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("file modes do not stop this user from reading")
+	}
+	root := writeTree(t, map[string]string{"a.txt": tok("0001"), "b.txt": "x"})
+	if err := os.Chmod(filepath.Join(root, "b.txt"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	fs, _, err := New(testCfg).Scan(context.Background(), root)
+	if err != errRead || fs != nil {
+		t.Errorf("error = %v, %d findings, want %v and none", err, len(fs), errRead)
+	}
+}
+
+func TestZeroEngineFails(t *testing.T) {
+	var e Engine
+	if _, _, err := e.Scan(context.Background(), t.TempDir()); err == nil {
+		t.Error("an engine not made by New scanned")
+	}
+}
+
+// The .gitleaksignore file is written by whoever wrote the change being
+// scanned, so it is read only when the caller asks for it.
+func TestIgnoreFileIsOffByDefault(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"a.txt":           tok("0001"),
+		".gitleaksignore": "a.txt:test-token:1\n",
+	})
+	fs, sum := scan(t, testCfg, root)
+	if got, want := where(fs), []string{"test-token@a.txt:1"}; !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+	if sum.Ignored != 0 {
+		t.Errorf("ignored = %d, want 0", sum.Ignored)
+	}
+}
+
+// Matches that the entropy or an allowlist drops do not use up the cap:
+// many decoys in front of a real value do not hide it.
+func TestDecoysDoNotHideASecret(t *testing.T) {
+	rules := `
+[[rules]]
+id = "random"
+regex = '''rnd_([a-z0-9]{12})'''
+entropy = 3.0
+`
+	var b strings.Builder
+	for range 1500 {
+		b.WriteString("rnd_" + "aaaaaaaaaaaa\n")
+	}
+	b.WriteString("rnd_" + "fake1q2w3e4r\n")
+	fs, _ := scan(t, Config{Rules: []byte(rules)}, writeTree(t, map[string]string{"a.txt": b.String()}))
+	if got, want := where(fs), []string{"random@a.txt:1501"}; !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+}
+
+// A file with more matches of one rule than the engine looks at fails the
+// scan: what it did not look at may hold a secret.
+func TestTooManyMatchesFailTheScan(t *testing.T) {
+	rules := "[[rules]]\nid = \"d\"\nregex = 'dq'\n"
+	root := writeTree(t, map[string]string{"a.txt": strings.Repeat("dq ", maxMatches+1)})
+	fs, _, err := New(Config{Rules: []byte(rules)}).Scan(context.Background(), root)
+	if err != errMatches || fs != nil {
+		t.Errorf("error = %v, %d findings, want %v and none", err, len(fs), errMatches)
+	}
+}

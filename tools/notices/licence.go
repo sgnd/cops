@@ -143,12 +143,17 @@ var titles = []string{
 // A plain copyright line has one allowed shape: "Copyright", "(c)" or the
 // sign, years, a holder of at most eight words in Latin letters, and an
 // optional "All rights reserved.". A full stop may only end an initial, a
-// known abbreviation or the name itself, so no sentence can follow it.
-const holderWord = `(?:[\p{Latin}0-9&'+/-]+,?|\([\p{Latin}0-9 ]*\),?|<[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+>,?|\p{Lu}\.|(?:Inc|Ltd|Co|Corp|LLC|GmbH|AG|SA|BV|Jr|Sr|Pty|PLC)\.,?)`
+// known abbreviation or the name itself, so no sentence can follow it. A
+// comma may only stand between the words of the name before Inc, Ltd, LLC
+// or "and", so no clause can follow it either.
+const (
+	holderWord = `(?:[\p{Latin}0-9&'+/-]+|\([\p{Latin}0-9 ]*\)|<[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+>|\p{Lu}\.|(?:Inc|Ltd|Co|Corp|LLC|GmbH|AG|SA|BV|Jr|Sr|Pty|PLC)\.)`
+	holderNext = `(?:\s+` + holderWord + `|,\s+(?:Inc|Ltd|LLC)\.?|,\s+and)`
+)
 
 var strictCopyright = regexp.MustCompile(`^(?:[Cc]opyright|COPYRIGHT|\([Cc]\)|©)(?:\s*(?:\([Cc]\)|©))?` +
 	`\s+[0-9]{4}(?:\s*[-,]\s*(?:[0-9]{4})?)*,?` +
-	`\s+(` + holderWord + `(?:\s+` + holderWord + `){0,7})\.?` +
+	`\s+(` + holderWord + holderNext + `{0,7})\.?` +
 	`(?:\s+All rights reserved\.?)?$`)
 
 // Words that never stand in a template slot or a holder's name, on top of
@@ -159,6 +164,7 @@ var termWords = []string{
 	"permission", "permitted", "commercial", "commercially",
 	"use", "used", "not", "only", "except", "unless", "terms", "conditions",
 	"may", "must", "restricted", "restriction", "prohibited",
+	"noncommercial", "forbidden", "sell", "resale", "personal", "evaluation",
 }
 
 func hasTermWord(s string) bool {
@@ -208,11 +214,8 @@ var denied = []struct{ phrase, id string }{
 // the text names one anywhere, else one of the known templates when the whole
 // text matches it, and idUnknown otherwise. It never guesses from part of a text.
 func detect(text []byte) string {
-	all := normalise(string(text))
-	for _, d := range denied {
-		if strings.Contains(all, d.phrase) {
-			return d.id
-		}
+	if id := deniedIn(text); id != "" {
+		return id
 	}
 	b := normalise(body(string(text)))
 	if b == "" {
@@ -225,4 +228,16 @@ func detect(text []byte) string {
 		}
 	}
 	return idUnknown
+}
+
+// deniedIn returns the id of the first denied licence the text names
+// anywhere, or "" when it names none. It reads licence and NOTICE files.
+func deniedIn(text []byte) string {
+	all := normalise(string(text))
+	for _, d := range denied {
+		if strings.Contains(all, d.phrase) {
+			return d.id
+		}
+	}
+	return ""
 }

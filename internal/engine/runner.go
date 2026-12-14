@@ -129,6 +129,7 @@ type job struct {
 	status   Status
 	reason   Reason
 	findings []finding.Finding
+	counts   map[Count]int // set for an engine that returned valid counts
 }
 
 // Run runs the engines that cover the kinds asked for and reports every
@@ -265,7 +266,12 @@ func (ru *job) runEngine(parent context.Context) {
 			ru.status, ru.reason = StatusFailed, ReasonBadFinding
 			return
 		}
-		ru.status, ru.findings = StatusOK, fs
+		cs, ok := ownCounts(o.res.Counts)
+		if !ok {
+			ru.status, ru.reason = StatusFailed, ReasonBadCount
+			return
+		}
+		ru.status, ru.findings, ru.counts = StatusOK, fs, cs
 	}
 }
 
@@ -287,6 +293,19 @@ func ownFindings(in []finding.Finding, name string, kinds []finding.Kind) ([]fin
 		fs[i] = f
 	}
 	return fs, true
+}
+
+// ownCounts copies an engine's counts and says whether each name is in
+// the closed list and each number is zero or more.
+func ownCounts(in map[Count]int) (map[Count]int, bool) {
+	out := make(map[Count]int, len(in))
+	for c, n := range in {
+		if !slices.Contains(counts, c) || n < 0 {
+			return nil, false
+		}
+		out[c] = n
+	}
+	return out, true
 }
 
 // mergeAll merges the findings of the ok jobs into one set, engine by
@@ -319,7 +338,7 @@ func mergeAll(runs []*job) *finding.Set {
 func report(want map[finding.Kind]bool, runs []*job, set *finding.Set) Report {
 	rep := Report{Findings: set.List()}
 	for _, k := range finding.Kinds() {
-		kr := KindReport{Kind: k, Engines: []EngineReport{}}
+		kr := KindReport{Kind: k, Counts: map[Count]int{}, Engines: []EngineReport{}}
 		if !want[k] {
 			kr.Status, kr.Reason = StatusSkipped, ReasonNotAsked
 			rep.Kinds = append(rep.Kinds, kr)
@@ -327,7 +346,12 @@ func report(want map[finding.Kind]bool, runs []*job, set *finding.Set) Report {
 		}
 		for _, ru := range runs {
 			if slices.Contains(ru.target.Kinds, k) {
-				kr.Engines = append(kr.Engines, EngineReport{Name: ru.reg.spec.Name, Status: ru.status, Reason: ru.reason})
+				er := EngineReport{Name: ru.reg.spec.Name, Status: ru.status, Reason: ru.reason, Counts: map[Count]int{}}
+				for c, n := range ru.counts {
+					er.Counts[c] = n
+					kr.Counts[c] += n
+				}
+				kr.Engines = append(kr.Engines, er)
 			}
 		}
 		kr.Status, kr.Reason = worst(kr.Engines)
