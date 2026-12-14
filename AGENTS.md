@@ -7,6 +7,11 @@ Rules for AI coding agents working in this repository.
 - Go module `github.com/sgnd/cops`. Entry point `cmd/cops`.
 - `make gate` runs gofmt check, `go vet`, `go test -race`, and the build. Run it before you say a change is ready.
 
+## Commands
+
+- The command table is `internal/cli/table.go`; the tier of each command is `internal/cli/tiers.go`. Add a command by adding a row to the table and its tier in the same change: a test fails for a command without a tier.
+- Use only verbs the table has. The docs test fails when a Markdown file names a command that is not in the table.
+
 ## Rules
 
 - One small change per pull request. Tests first.

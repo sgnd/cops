@@ -2,7 +2,7 @@
 
 One local command line for DevSecOps, for people and AI agents.
 
-> **Status: design stage.** There is no code and no release yet. The planned work is in the [issues](https://github.com/sgnd/cops/issues). This repository was named `oops` until 2026-12-14.
+> **Status: design stage.** There is no release yet, and no check is built. The planned work is in the [issues](https://github.com/sgnd/cops/issues). This repository was named `oops` until 2026-12-14.
 
 ## What it will do
 
@@ -16,6 +16,20 @@ cops is one scanner written from scratch. It does not wrap or run other scanners
 | Attack surface | subdomains, live hosts, open ports and endpoints of your domain | certificate transparency and public sources |
 
 Results go out in the formats other tools read: SARIF, CycloneDX, SPDX and VEX. Which rule sets and data cops may ship is decided by their licences and is still being read.
+
+## Commands
+
+The command table is in place. Only `cops version` and `cops schema` run today. Every other command answers `NOT_BUILT` (exit 1) until its work lands. `cops schema` lists every command with its safety tier.
+
+| Group | Names |
+|---|---|
+| Built-in | `check` `list` `test` `config` `update` `version` `schema` |
+| Types | `project` `image` `site` `cloud` `cluster` |
+| cops's own | `credential` `group` `policy` `engine` `finding` `waiver` `report` |
+| Across types | `export` `import` `status` |
+| About cops | `agent` `audit` `doctor` |
+
+Ask any level for its next words with `--help`, for example `cops project --help`. Plain synonyms: `scan` for `check`, `ls` for `list`, `rm` for `remove`.
 
 ## Three layers
 
