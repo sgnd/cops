@@ -1,13 +1,12 @@
-// Command cops is the entry point of the cops command line.
-//
-// This is the bootstrap: the command table, the JSON envelope and the
-// engines arrive in later changes.
+// Command cops is the entry point of the cops command line. It hands the
+// arguments to the command table in internal/cli.
 package main
 
 import (
-	"fmt"
 	"io"
 	"os"
+
+	"github.com/sgnd/cops/internal/cli"
 )
 
 // version is set at release time with -ldflags "-X main.version=...".
@@ -18,10 +17,24 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 1 && args[0] == "--version" {
-		fmt.Fprintf(stdout, "cops %s\n", version)
-		return 0
+	return cli.Run(args, cli.Env{
+		Stdout:  stdout,
+		Stderr:  stderr,
+		Version: version,
+		Agent:   isAgent(stdout, os.Getenv("COPS_AGENT")),
+	})
+}
+
+// isAgent: COPS_AGENT=1, or stdout is not a terminal, means the caller is a
+// program and wants the JSON envelope.
+func isAgent(stdout io.Writer, env string) bool {
+	if env == "1" {
+		return true
 	}
-	fmt.Fprintln(stderr, "cops: nothing is built yet; try --version")
-	return 2
+	f, ok := stdout.(*os.File)
+	if !ok {
+		return true
+	}
+	fi, err := f.Stat()
+	return err != nil || fi.Mode()&os.ModeCharDevice == 0
 }
