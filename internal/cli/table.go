@@ -73,7 +73,7 @@ var nouns = []nounDef{
 	{name: "credential", kinds: []string{"password", "token", "access-key"}, verbs: []string{"add", "edit", "list", "remove", "rename", "show"}},
 	{name: "group", verbs: []string{"create", "edit", "list", "show", "rename", "remove"}},
 	{name: "policy", verbs: []string{"check", "create", "edit", "list", "show", "remove"}},
-	{name: "engine", verbs: []string{"list", "show", "install", "uninstall", "add", "edit", "test"}},
+	{name: "engine", verbs: []string{"list", "show", "test"}},
 	{name: "finding", verbs: []string{"list", "show", "add"}},
 	{name: "waiver", kinds: []string{"finding", "baseline", "path"}, verbs: []string{"create", "edit", "list", "show", "remove"}},
 	{name: "report", kinds: []string{"findings", "sbom"}, verbs: []string{"create", "list", "show", "remove"}},

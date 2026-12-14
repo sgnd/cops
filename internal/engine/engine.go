@@ -1,0 +1,89 @@
+// Package engine is the core every scan engine of cops plugs into: the
+// Engine interface, the runner that runs the engines for the kinds asked
+// for, and the report of what each kind's engines did.
+//
+// The rule this package keeps: a kind is ok only when every engine of it
+// returned without an error, in time, with findings that are valid. An
+// error, a panic, a timeout, a bad finding, a merge conflict or a kind with
+// no engine is failed, never clean. Only the runner decides a skip, and only
+// for a kind not asked for or an engine that needs the network in an
+// offline run.
+//
+// The core makes no network call and starts no other program; a test reads
+// its imports to keep it so.
+package engine
+
+import (
+	"context"
+	"time"
+
+	"github.com/sgnd/cops/internal/finding"
+)
+
+// Engine is one scanner inside cops.
+type Engine interface {
+	// Spec says what the engine is. The runner reads it once, in New.
+	Spec() Spec
+	// Run scans t.Root for t.Kinds and returns its findings. It must stop
+	// when ctx is done. An error means the scan did not finish: none of
+	// its findings are used. An engine that does not return soon after
+	// ctx is done is reported failed, but its goroutine runs on until it
+	// returns; one that never returns leaks it, once per run.
+	Run(ctx context.Context, t Target) (Result, error)
+}
+
+// Spec is the name of an engine and what it covers.
+type Spec struct {
+	// Name is lowercase letters, digits, dots, dashes and underscores, as a
+	// finding's engine name is. It is unique among the engines of a run.
+	Name string
+	// Kinds are the kinds the engine checks, at least one, each once.
+	Kinds []finding.Kind
+	// Network is true for an engine that needs the network. In an offline
+	// run it does not run, and its kinds say so.
+	Network bool
+}
+
+// Target is what one engine scans.
+type Target struct {
+	Root    string         // the scan root
+	Kinds   []finding.Kind // the kinds asked for that this engine covers
+	Offline bool           // the run makes no network call
+	Timeout time.Duration  // the time this engine has; ctx carries it too
+}
+
+// Result is what an engine found. It carries no status: the runner decides
+// the status from how Run returned, so an engine cannot call itself ok or
+// skipped. Every finding must be valid, of a kind in Target.Kinds, name
+// this engine, and only it, in Engines, have status new and leave the
+// first-seen and last-seen times zero; else the engine is failed.
+type Result struct {
+	Findings []finding.Finding
+}
+
+// Status is how a kind, or one engine for a kind, ended.
+type Status string
+
+// The three statuses.
+const (
+	StatusOK      Status = "ok"
+	StatusFailed  Status = "failed"
+	StatusSkipped Status = "skipped"
+)
+
+// Reason says why a kind or an engine was failed or skipped. It is always
+// one of the fixed texts below, never text from an engine or a caller.
+type Reason string
+
+// The reasons. An ok status has the empty reason.
+const (
+	ReasonNoEngine   Reason = "no engine covers this kind"
+	ReasonError      Reason = "the engine returned an error"
+	ReasonPanic      Reason = "the engine stopped without returning"
+	ReasonTimeout    Reason = "the engine ran past its timeout"
+	ReasonCanceled   Reason = "the run was canceled"
+	ReasonBadFinding Reason = "the engine returned a finding that is not valid for it"
+	ReasonMerge      Reason = "a finding of the engine conflicts with another engine's"
+	ReasonOffline    Reason = "the engine needs the network and the run is offline"
+	ReasonNotAsked   Reason = "not asked for in this run"
+)

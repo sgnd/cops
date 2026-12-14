@@ -189,7 +189,7 @@ func TestTierNames(t *testing.T) {
 	}
 }
 
-// Taking a check off (a git hook, a skill's guard, an engine and its rules)
+// Taking a check off (a git hook, a skill's guard)
 // weakens cops's own checks, so it is never below safety.
 func TestRemovingACheckIsAtLeastSafety(t *testing.T) {
 	n := 0
@@ -202,7 +202,7 @@ func TestRemovingACheckIsAtLeastSafety(t *testing.T) {
 			t.Errorf("%q takes a check off but is %v tier, want safety or stricter", l.Command(), got)
 		}
 	}
-	if n < 3 {
+	if n < 2 {
 		t.Fatalf("only %d uninstall leaves found; the rule matches too little", n)
 	}
 }
