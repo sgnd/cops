@@ -54,7 +54,7 @@ var areaTier = map[Key]Tier{
 
 // nounTier is the tier of each (noun, verb) and (noun, area, verb).
 //
-// A write on what makes up the gate (policies, waivers, groups, engines,
+// A write on what makes up the gate (policies, waivers, groups,
 // configuration, agent doors) can loosen it, so it is safety tier or
 // stricter. A later row may lower some of them at run time, for example
 // `policy edit` that does not loosen, or `config set` on a key outside the
@@ -83,13 +83,9 @@ var nounTier = map[Key]Tier{
 	{"policy", "", "edit"}:   TierSafety, // it can loosen the gate
 	{"policy", "", "remove"}: TierSafety, // removing a policy drops its rules
 
-	{"engine", "", "list"}:      TierRead,
-	{"engine", "", "show"}:      TierRead,
-	{"engine", "", "install"}:   TierSafety, // it fetches code that cops then runs
-	{"engine", "", "test"}:      TierChange,
-	{"engine", "", "edit"}:      TierSafety, // it can turn off rules or checks
-	{"engine", "", "uninstall"}: TierSafety, // it takes a whole rule set off the gate
-	{"engine", "", "add"}:       TierSafety,
+	{"engine", "", "list"}: TierRead,
+	{"engine", "", "show"}: TierRead,
+	{"engine", "", "test"}: TierChange,
 
 	{"finding", "", "list"}: TierRead,
 	{"finding", "", "show"}: TierRead,

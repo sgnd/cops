@@ -46,7 +46,7 @@ func TestKeyLeavesExist(t *testing.T) {
 		"image oci signature check", "image docker check",
 		"site http check", "cloud aws test", "cluster kubernetes show",
 		"credential password add", "credential access-key remove", "credential list",
-		"group create", "policy check", "engine install", "engine add",
+		"group create", "policy check", "engine list", "engine show", "engine test",
 		"finding show", "finding add", "waiver finding create", "waiver baseline remove", "waiver list",
 		"report sbom create", "report list", "config get", "agent skill uninstall", "agent mcp start",
 		"audit export", "doctor", "export", "import",
@@ -59,7 +59,11 @@ func TestKeyLeavesExist(t *testing.T) {
 
 func TestWordsThatAreNotInTheTable(t *testing.T) {
 	// Verbs cops does not use, and retired spellings.
-	for _, path := range []string{"project git delete", "project git scan", "finding remove", "finding create", "oops"} {
+	for _, path := range []string{
+		"project git delete", "project git scan", "finding remove", "finding create", "oops",
+		// cops installs nothing: its engines are built in.
+		"engine install", "engine uninstall", "engine add", "engine edit",
+	} {
 		if _, ok := leafByCommand(path); ok {
 			t.Errorf("leaf %q must not exist", path)
 		}
@@ -86,7 +90,7 @@ func TestResolve(t *testing.T) {
 		{"type provider verb", []string{"project", "git", "check", "api"}, "project git check", []string{"api"}},
 		{"area", []string{"project", "git", "hook", "install", "api"}, "project git hook install", []string{"api"}},
 		{"own noun with kind", []string{"waiver", "finding", "create", "7f3a", "--reason", "x"}, "waiver finding create", []string{"7f3a", "--reason", "x"}},
-		{"noun without kind", []string{"engine", "install", "gitleaks"}, "engine install", []string{"gitleaks"}},
+		{"noun without kind", []string{"engine", "show", "secret"}, "engine show", []string{"secret"}},
 		{"ls is list", []string{"ls"}, "list", nil},
 		{"ls inside a provider", []string{"project", "git", "ls"}, "project git list", nil},
 		{"rm is remove", []string{"credential", "token", "rm", "gh"}, "credential token remove", []string{"gh"}},
