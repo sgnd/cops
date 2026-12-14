@@ -1,0 +1,12 @@
+Third-party notices for cops
+
+cops is licensed under the AGPL-3.0, with a commercial licence on request.
+This file lists the code of others that is linked into cops and the
+licence of each part. It is written by "make notices" from the Go module
+dependency tree. Do not edit it by hand.
+
+Go standard library and runtime
+Licence: BSD-3-Clause
+Licence text: https://go.dev/LICENSE
+
+Third-party modules: none. cops currently links no third-party code.
