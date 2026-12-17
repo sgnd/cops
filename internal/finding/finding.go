@@ -44,7 +44,7 @@ type Finding struct {
 type Location struct {
 	File    string `json:"file,omitempty"`
 	Line    int    `json:"line,omitempty"`
-	Commit  string `json:"commit,omitempty"` // the git commit that has the file so; empty for the folder as it is
+	Commit  string `json:"commit,omitempty"` // the git commit that has the file so, or the object when only a tag names it; empty for the folder as it is
 	Package string `json:"package,omitempty"`
 	Version string `json:"version,omitempty"`
 	URL     string `json:"url,omitempty"`

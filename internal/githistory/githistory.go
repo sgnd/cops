@@ -5,11 +5,11 @@
 // Read are loose objects and pack files (index version 2) with SHA-1 names.
 // The history is every commit that a branch, a remote branch, a tag, the
 // stash, or the HEAD or a ref of any worktree reaches. A repository with
-// SHA-256 names or reftable refs is refused.
+// SHA-256 names, or with refs kept in another form or folder, is refused.
 //
 // Not read, so a secret there is not seen: commits that only the reflog or a
 // file such as ORIG_HEAD still knows, the text of commits and tags,
-// submodules, and links.
+// submodules, and what a link points at (its own text is read).
 //
 // The repository may be hostile. Everything is opened under the .git folder
 // and no link leads out of it; a list of other object folders (alternates)
@@ -56,7 +56,7 @@ var maxHeld = 128 << 20
 var (
 	ErrNone     = errors.New("git history: the folder has no .git")
 	ErrFormat   = errors.New("git history: the repository uses a format that is not read yet")
-	ErrPlace    = errors.New("git history: the .git file does not lead to a worktree of this folder")
+	ErrPlace    = errors.New("git history: .git does not lead to a worktree of this folder; a submodule and a separate git folder are not read yet")
 	ErrDamaged  = errors.New("git history: the repository is damaged")
 	ErrTooLarge = errors.New("git history: the repository is larger than cops reads")
 
@@ -80,9 +80,9 @@ type Version struct {
 
 // Stats say what was read and what could not be.
 type Stats struct {
-	Commits int
-	Missing int // objects that are not here, as in a shallow or partial clone
-	Links   int // links and submodules, not read
+	Commits    int
+	Missing    int // objects that are not here, as in a shallow or partial clone
+	Submodules int // not read
 }
 
 // Repo is an open repository.
@@ -131,6 +131,18 @@ func Open(root string) (*Repo, error) {
 		if _, err := readHead(o); err != nil {
 			r.Close()
 			return nil, err
+		}
+		// A setting can keep the refs in another form or folder. Git writes
+		// none for refs in files, so the name alone is enough to refuse.
+		for _, name := range []string{"config", "config.worktree"} {
+			b, err := small(o, name)
+			if err == nil && bytes.Contains(bytes.ToLower(b), []byte("refstorage")) {
+				err = ErrFormat
+			}
+			if err != nil {
+				r.Close()
+				return nil, err
+			}
 		}
 	}
 	return r, nil
@@ -605,13 +617,23 @@ func (w *walk) tree(e entry, dir, commit string, depth int) error {
 			if err := w.tree(child, dir+string(name)+"/", commit, depth+1); err != nil {
 				return err
 			}
-		case "120000", "160000":
-			if ok, err := w.first(child); err != nil {
-				return err
-			} else if ok {
-				w.st.Links++
+		case "160000":
+			// A submodule: a commit of another repository, so it is not
+			// here. A file under this mode is a file all the same.
+			kind, _, _, err := w.repo.read(w.ctx, child.id, 0, 0)
+			if kind != kindBlob && !errors.Is(err, ErrTooLarge) {
+				if err != nil && !errors.Is(err, errMissing) {
+					return err
+				}
+				if ok, err := w.first(child); err != nil {
+					return err
+				} else if ok {
+					w.st.Submodules++
+				}
+				continue
 			}
-		default:
+			fallthrough
+		default: // files, and links, whose text is where they point
 			if err := w.file(child, dir+string(name), commit); err != nil {
 				return err
 			}

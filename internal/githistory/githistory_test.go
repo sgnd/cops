@@ -109,6 +109,10 @@ func busy(t *testing.T) string {
 	write(t, dir, "remote.txt", "only at the remote")
 	git(t, dir, "update-ref", "refs/remotes/origin/x", save(t, dir, "remote"))
 	git(t, dir, "checkout", "-q", "main")
+	git(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat("12", 20)+",module")
+	git(t, dir, "commit", "-q", "-m", "a submodule")
+	git(t, dir, "rm", "-q", "--cached", "module")
+	git(t, dir, "commit", "-q", "-m", "no submodule")
 	// Two entries of the stash.
 	write(t, dir, "empty", "stashed one")
 	git(t, dir, "stash", "-q")
@@ -165,7 +169,7 @@ func oracle(t testing.TB, dir string) (map[string][]string, int) {
 	for _, c := range commits {
 		for l := range strings.SplitSeq(git(t, dir, "ls-tree", "-r", "-z", c), "\x00") {
 			meta, path, ok := strings.Cut(l, "\t")
-			if !ok || strings.HasPrefix(meta, "120000") {
+			if !ok || strings.HasPrefix(meta, "160000") {
 				continue
 			}
 			id := strings.Fields(meta)[2]
@@ -202,7 +206,7 @@ func same(a, b map[string][]string) bool {
 func TestEachGivesWhatGitHas(t *testing.T) {
 	dir := busy(t)
 	want, commits := oracle(t, dir)
-	if len(want["a/big.txt"]) < 13 || want["tagged.txt"] == nil || want["remote.txt"] == nil || want["elsewhere.txt"] == nil || want["bisect.txt"] == nil || len(want["empty"]) != 3 {
+	if len(want["a/big.txt"]) < 13 || want["tagged.txt"] == nil || want["remote.txt"] == nil || want["elsewhere.txt"] == nil || want["bisect.txt"] == nil || len(want["empty"]) != 3 || want["link"] == nil {
 		t.Fatal("the fixture does not hold what the test is for")
 	}
 	checks := func(name string) {
@@ -211,8 +215,8 @@ func TestEachGivesWhatGitHas(t *testing.T) {
 		if !same(got, want) {
 			t.Errorf("%s: the history differs from what git has", name)
 		}
-		if st.Commits != commits || st.Missing != 0 || st.Links != 1 {
-			t.Errorf("%s: %+v, want %d commits and one link", name, st, commits)
+		if st.Commits != commits || st.Missing != 0 || st.Submodules != 1 {
+			t.Errorf("%s: %+v, want %d commits and one submodule", name, st, commits)
 		}
 	}
 	checks("loose")
@@ -345,6 +349,19 @@ func TestReadKeepsToTheSizeAsked(t *testing.T) {
 			t.Errorf("%s: %d versions, %v", how, n, err)
 		}
 		r.Close()
+	}
+}
+
+// Refs that a setting keeps elsewhere are not the ones in .git.
+func TestASettingThatMovesTheRefsIsRefused(t *testing.T) {
+	for _, name := range []string{"config", "config.worktree"} {
+		dir := newRepo(t)
+		write(t, dir, "f", "x")
+		save(t, dir, "one")
+		write(t, dir, ".git/"+name, "[Extensions] RefStorage = files:///elsewhere\n")
+		if _, err := Open(dir); !errors.Is(err, ErrFormat) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

@@ -140,7 +140,7 @@ func (e *Engine) scanHistory(ctx context.Context, root string, s *tally) error {
 	}
 	s.sum.Commits = st.Commits
 	s.sum.Missing = st.Missing
-	s.sum.NotRegular += st.Links
+	s.sum.NotRegular += st.Submodules
 	return nil
 }
 

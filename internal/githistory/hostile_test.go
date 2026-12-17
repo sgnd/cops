@@ -323,6 +323,25 @@ func fileIn(t testing.TB, dir string, h hash) {
 	point(t, dir, put(t, dir, "commit", commitOf(put(t, dir, "tree", entryOf("100644", "f", h)))))
 }
 
+// A file is read under every mode that can hide it.
+func TestTheModeDoesNotHideAFile(t *testing.T) {
+	for _, mode := range []string{"120000", "160000", "100600", "0", "0160000"} {
+		dir := made(t)
+		h := put(t, dir, "blob", []byte("x"))
+		point(t, dir, put(t, dir, "commit", commitOf(put(t, dir, "tree", entryOf(mode, "f", h)))))
+		if got, _ := each(t, dir); len(got["f"]) != 1 {
+			t.Errorf("mode %s: %v", mode, got)
+		}
+	}
+	// A commit of this repository under that mode is a submodule.
+	dir := made(t)
+	c := put(t, dir, "commit", commitOf(put(t, dir, "tree", nil)))
+	point(t, dir, put(t, dir, "commit", commitOf(put(t, dir, "tree", entryOf("160000", "m", c)))))
+	if got, st := each(t, dir); len(got) != 0 || st.Submodules != 1 {
+		t.Errorf("%v %+v", got, st)
+	}
+}
+
 // Deltas that stand on each other in a circle.
 func TestDeltasInACircleEnd(t *testing.T) {
 	a, b := hash{1}, hash{2}
