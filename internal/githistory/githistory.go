@@ -599,6 +599,9 @@ func (w *walk) tree(e entry, dir, commit string, depth int) error {
 	}
 	defer func(n int) { w.held -= n }(len(data))
 	for len(data) > 0 {
+		if err := w.ctx.Err(); err != nil {
+			return err
+		}
 		mode, rest, ok1 := bytes.Cut(data, []byte(" "))
 		name, rest, ok2 := bytes.Cut(rest, []byte{0})
 		if !ok1 || !ok2 || len(rest) < len(hash{}) || !goodName(name) {
@@ -620,6 +623,9 @@ func (w *walk) tree(e entry, dir, commit string, depth int) error {
 		case "160000":
 			// A submodule: a commit of another repository, so it is not
 			// here. A file under this mode is a file all the same.
+			if w.seen[child] {
+				continue
+			}
 			kind, _, _, err := w.repo.read(w.ctx, child.id, 0, 0)
 			if kind != kindBlob && !errors.Is(err, ErrTooLarge) {
 				if err != nil && !errors.Is(err, errMissing) {

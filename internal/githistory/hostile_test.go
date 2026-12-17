@@ -342,6 +342,55 @@ func TestTheModeDoesNotHideAFile(t *testing.T) {
 	}
 }
 
+// An entry that stays, as a submodule does, is looked up once.
+func TestASubmoduleIsLookedUpOnce(t *testing.T) {
+	dir := made(t)
+	big := bytes.Repeat(entryOf("160000", "m", hash{1}), 200_000)
+	point(t, dir, put(t, dir, "commit", commitOf(put(t, dir, "tree", big))))
+	start := time.Now()
+	if _, st := each(t, dir); st.Submodules != 1 {
+		t.Errorf("%+v", st)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("took %v", d)
+	}
+}
+
+// What cannot be read under the mode of a submodule is not taken for one.
+func TestAnObjectThatIsNoSubmoduleIsNotQuiet(t *testing.T) {
+	dir := made(t)
+	h := put(t, dir, "blob", []byte("x"))
+	point(t, dir, put(t, dir, "commit", commitOf(put(t, dir, "tree", entryOf("160000", "f", h)))))
+	s := hex.EncodeToString(h[:])
+	write(t, dir, ".git/objects/"+s[:2]+"/"+s[2:], "broken")
+	if _, err := tryEach(dir, ignore); !errors.Is(err, ErrDamaged) {
+		t.Errorf("damaged: %v", err)
+	}
+
+	// Too large to build: given, and not read.
+	dir = made(t)
+	base := nameOf("blob", []byte("x"))
+	writePack(t, dir, []packed{{name: base, kind: kindBlob, data: []byte("x")}, {name: hash{1}, kind: kindRefDelta, base: base, data: append(vint(1), vint(maxObject+1)...)}})
+	point(t, dir, put(t, dir, "commit", commitOf(put(t, dir, "tree", entryOf("160000", "f", hash{1})))))
+	r, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	given := 0
+	st, err := r.Each(context.Background(), func(v Version) error {
+		given++
+		_, ok, err := v.Read(100, 10)
+		if ok {
+			t.Error("read")
+		}
+		return err
+	})
+	if err != nil || given != 1 || st.Submodules != 0 {
+		t.Errorf("too large: %d given, %+v, %v", given, st, err)
+	}
+}
+
 // Deltas that stand on each other in a circle.
 func TestDeltasInACircleEnd(t *testing.T) {
 	a, b := hash{1}, hash{2}
