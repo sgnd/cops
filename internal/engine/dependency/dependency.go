@@ -19,6 +19,15 @@
 //     and 3 from "packages", version 1 from "dependencies". Links, folders
 //     and git sources are not from a registry: counted, not matched. A
 //     registry entry without a version does not parse.
+//   - pnpm: pnpm-lock.yaml of version 5, 6 and 9, from the keys of
+//     "packages" and "snapshots". Both are read, so a package that is in one
+//     of them only is seen.
+//   - Yarn: yarn.lock of Yarn 1, and of Yarn 2 and later from "resolution".
+//     A patched package counts as the package it is made from. A file that is
+//     empty is counted as unsupported.
+//
+// The last two are read line by line, in the form their package manager
+// writes. Another form does not parse, so it cannot hide a package.
 //
 // A lockfile is trusted as written: the engine checks its shape, not
 // that it matches what is installed (npm's "name" field, for one, can
@@ -35,8 +44,7 @@
 // are not regular files. When no lockfile was read and some were skipped
 // so, the engine fails.
 //
-// Manifests and lockfiles the engine does not read yet (yarn.lock,
-// pnpm-lock.yaml, bun.lock, Cargo.lock, requirements*.txt, poetry.lock,
+// Manifests and lockfiles the engine does not read yet (bun.lock, Cargo.lock, requirements*.txt, poetry.lock,
 // Gemfile.lock, composer.lock, pom.xml, *.csproj and the like, matched
 // without case, and a lockfile it reads named in another case), and each
 // package.json with no npm lockfile in its folder or a folder above it,

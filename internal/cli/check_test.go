@@ -117,8 +117,8 @@ func TestBlueCheckFailsOnASecretAndNeverPrintsIt(t *testing.T) {
 func TestBlueCheckFailsWhenItLeftSomethingOut(t *testing.T) {
 	pack := tree(t, map[string]string{"a.json": `{"id":"GO-1","modified":"2026-01-01T00:00:00Z","affected":[{"package":{"ecosystem":"Go","name":"example.com/x"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"1.0.0"}]}]}]}`})
 	root := tree(t, map[string]string{
-		"go.mod":             "module example.com/m\n\ngo 1.27\n",
-		"web/pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+		"go.mod":       "module example.com/m\n\ngo 1.27\n",
+		"web/bun.lock": "{}\n",
 	})
 	code, a, _ := check(t, "blue", "check", root, "--only", "dependency", "--advisories", pack)
 	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) {
