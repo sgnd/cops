@@ -68,6 +68,7 @@ func compareLocation(a, b Location) int {
 	return cmp.Or(
 		cmp.Compare(a.File, b.File),
 		cmp.Compare(a.Line, b.Line),
+		cmp.Compare(a.Commit, b.Commit),
 		cmp.Compare(a.Package, b.Package),
 		cmp.Compare(a.Version, b.Version),
 		cmp.Compare(a.URL, b.URL),

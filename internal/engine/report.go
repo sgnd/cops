@@ -79,9 +79,9 @@ func (r Report) Failed() bool {
 	return !checked
 }
 
-// leftOut are the counts that mean a file or a port that should have been
-// checked was not, or a finding was not reported.
-var leftOut = []Count{CountTooLarge, CountCapped, CountUnreadable, CountUnsupported, CountNotRegular, CountNotSeen}
+// leftOut are the counts that mean a file, a port or a part of the history
+// that should have been checked was not, or a finding was not reported.
+var leftOut = []Count{CountTooLarge, CountCapped, CountUnreadable, CountUnsupported, CountNotRegular, CountNotSeen, CountMissing}
 
 // Incomplete returns the kinds that ended ok and still left something out,
 // in the fixed order. Their findings are real, but no findings is not

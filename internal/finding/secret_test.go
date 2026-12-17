@@ -79,6 +79,7 @@ func TestHandBuiltSecretFindingIsRefused(t *testing.T) {
 		"package":  func(f *Finding) { f.Locations[0].Package = value },
 		"version":  func(f *Finding) { f.Locations[0].Version = value },
 		"location": func(f *Finding) { f.Locations = append(f.Locations, Location{File: "a.env", URL: value}) },
+		"commit":   func(f *Finding) { f.Locations = append(f.Locations, Location{File: "a.env", Commit: value}) },
 	}
 	for name, change := range put {
 		t.Run(name, func(t *testing.T) {

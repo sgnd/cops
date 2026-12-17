@@ -92,6 +92,9 @@ const (
 	CountRequests    Count = "requests"     // requests and connections made to the target
 	CountNoAnswer    Count = "no_answer"    // of those, the ones nothing answered at all
 	CountNotSeen     Count = "not_seen"     // ports that could not be judged: no way there, or a host that is silent
+	CountCommits     Count = "commits"      // commits of the git history that were read
+	CountVersions    Count = "versions"     // versions of files in the git history read and checked
+	CountMissing     Count = "missing"      // parts of the git history that are not here, as in a shallow clone
 	CountNotFound    Count = "not_found"    // 1 when the scan root has no file the engine reads, and none it could not
 )
 
@@ -99,7 +102,7 @@ var counts = []Count{
 	CountFiles, CountTooLarge, CountBinary, CountNotRegular, CountCapped,
 	CountAllowed, CountIgnored, CountIgnoreOther, CountUnknownKeys,
 	CountPackages, CountNotRegistry, CountAdvisories, CountUnreadable, CountUnsupported,
-	CountRequests, CountNoAnswer, CountNotSeen, CountNotFound,
+	CountRequests, CountNoAnswer, CountNotSeen, CountCommits, CountVersions, CountMissing, CountNotFound,
 }
 
 // Counts returns the closed list of counts, in their fixed order. The slice

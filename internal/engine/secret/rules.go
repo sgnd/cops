@@ -51,6 +51,7 @@ type rule struct {
 	secretGroup int
 	allowlists  []*allowlist
 	needLine    bool // an allowlist of the rule reads the line of a match
+	byLine      bool // a match stays in one line, see staysInLine
 }
 
 type target int
@@ -63,7 +64,7 @@ const (
 
 type allowlist struct {
 	and       bool
-	commits   bool // a commit check is set; it never matches in a folder scan
+	commits   []string // lower case; none of them is a file of the folder
 	paths     []*regexp.Regexp
 	regexes   []*regexp.Regexp
 	target    target
@@ -203,6 +204,7 @@ func compileRule(rt ruleTOML) (*rule, error) {
 		if r.regex, err = compile(rt.Regex); err != nil {
 			return nil, errors.New("the regex does not compile")
 		}
+		r.byLine = staysInLine(rt.Regex)
 		if r.secretGroup > r.regex.NumSubexp() {
 			return nil, errors.New("secretGroup is past the groups of the regex")
 		}
@@ -237,7 +239,10 @@ func compileRule(rt ruleTOML) (*rule, error) {
 }
 
 func compileAllowlist(at allowTOML) (*allowlist, error) {
-	a := &allowlist{commits: len(at.Commits) > 0}
+	a := &allowlist{}
+	for _, c := range at.Commits {
+		a.commits = append(a.commits, strings.ToLower(c))
+	}
 	switch strings.ToUpper(at.Condition) {
 	case "", "OR":
 	case "AND":
@@ -274,7 +279,7 @@ func compileAllowlist(at allowTOML) (*allowlist, error) {
 			a.stopwords = append(a.stopwords, w)
 		}
 	}
-	if !a.commits && len(a.paths) == 0 && len(a.regexes) == 0 && len(a.stopwords) == 0 {
+	if len(a.commits) == 0 && len(a.paths) == 0 && len(a.regexes) == 0 && len(a.stopwords) == 0 {
 		return nil, errors.New("it has no check")
 	}
 	return a, nil

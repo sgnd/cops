@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/sgnd/cops/internal/finding"
+	"github.com/sgnd/cops/internal/githistory"
 )
 
 // binaryWindow is how many leading bytes are read for a NUL byte, as git
@@ -50,13 +51,12 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 	if err != nil || !info.IsDir() {
 		return nil, Summary{}, errRoot
 	}
-	var ign map[string]bool
+	s := &tally{sum: &sum, set: &finding.Set{}}
 	if e.useIgnore {
-		if ign, err = readIgnore(root, &sum); err != nil {
+		if s.ign, err = readIgnore(root, e.history, &sum); err != nil {
 			return nil, Summary{}, err
 		}
 	}
-	var set finding.Set
 	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
@@ -80,7 +80,7 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 		if err != nil {
 			return errPath
 		}
-		return e.scanFile(ctx, p, filepath.ToSlash(rel), d, ign, &set, &sum)
+		return e.scanFile(ctx, p, filepath.ToSlash(rel), d, s)
 	})
 	if walkErr != nil {
 		if cerr := ctx.Err(); cerr != nil {
@@ -88,13 +88,80 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 		}
 		return nil, Summary{}, walkErr
 	}
-	return set.List(), sum, nil
+	if e.history {
+		if err := e.scanHistory(ctx, root, s); err != nil {
+			return nil, Summary{}, err
+		}
+	}
+	return s.set.List(), sum, nil
+}
+
+// tally is what one Scan gathers.
+type tally struct {
+	ign  map[string]bool
+	set  *finding.Set
+	sum  *Summary
+	past map[string]bool // the findings that have a place in the history
+	dull dullLines
+}
+
+// place is where a text is: a path, and the commit for one from the history.
+type place struct {
+	file, commit string
+}
+
+// scanHistory checks every version of every file the history holds. A
+// secret that stays in a file through many versions has one place there:
+// the first version that held it.
+func (e *Engine) scanHistory(ctx context.Context, root string, s *tally) error {
+	repo, err := githistory.Open(root)
+	if err != nil {
+		return err
+	}
+	defer repo.Close()
+	s.past = map[string]bool{}
+	st, err := repo.Each(ctx, func(v githistory.Version) error {
+		if e.rules.skipsFile(v.Path) {
+			s.sum.Allowed++
+			return nil
+		}
+		content, ok, err := v.Read(e.maxSize, binaryWindow)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			s.sum.notRead(content)
+			return nil
+		}
+		return e.checkContent(ctx, place{v.Path, v.Commit}, content, &s.sum.Versions, s)
+	})
+	if err != nil {
+		return err
+	}
+	s.sum.Commits = st.Commits
+	s.sum.Missing = st.Missing
+	s.sum.NotRegular += st.Submodules
+	return nil
+}
+
+// notRead counts a file over the size limit by its first bytes. A large
+// picture or archive is binary, as a small one is; only a large text file is
+// a file that should have been checked.
+func (sum *Summary) notRead(head []byte) {
+	switch {
+	case isUTF16(head):
+		sum.Unsupported++
+	case bytes.IndexByte(head, 0) >= 0:
+		sum.Binary++
+	default:
+		sum.TooLarge++
+	}
 }
 
 // scanFile reads one file and adds its findings to set.
-func (e *Engine) scanFile(ctx context.Context, p, rel string, d fs.DirEntry, ign map[string]bool, set *finding.Set, sum *Summary) error {
+func (e *Engine) scanFile(ctx context.Context, p, rel string, d fs.DirEntry, s *tally) error {
 	if e.rules.skipsFile(rel) {
-		sum.Allowed++
+		s.sum.Allowed++
 		return nil
 	}
 	info, err := d.Info()
@@ -102,19 +169,11 @@ func (e *Engine) scanFile(ctx context.Context, p, rel string, d fs.DirEntry, ign
 		return errRead
 	}
 	if info.Size() > e.maxSize {
-		// A large picture or archive is binary, as a small one is; only a
-		// large text file is a file that should have been checked.
 		head, _, err := readRegular(p, info, binaryWindow)
 		if err != nil {
 			return err
 		}
-		if isUTF16(head) {
-			sum.Unsupported++
-		} else if bytes.IndexByte(head, 0) >= 0 {
-			sum.Binary++
-		} else {
-			sum.TooLarge++
-		}
+		s.sum.notRead(head)
 		return nil
 	}
 	content, ok, err := readRegular(p, info, e.maxSize)
@@ -122,24 +181,29 @@ func (e *Engine) scanFile(ctx context.Context, p, rel string, d fs.DirEntry, ign
 		return err
 	}
 	if !ok {
-		sum.TooLarge++
+		s.sum.TooLarge++
 		return nil
 	}
+	return e.checkContent(ctx, place{file: rel}, content, &s.sum.Files, s)
+}
+
+// checkContent runs the rules over one text and counts it in read.
+func (e *Engine) checkContent(ctx context.Context, at place, content []byte, read *int, s *tally) error {
 	if isUTF16(content) {
-		sum.Unsupported++
+		s.sum.Unsupported++
 		return nil
 	}
 	if bytes.IndexByte(content[:min(len(content), binaryWindow)], 0) >= 0 {
-		sum.Binary++
+		s.sum.Binary++
 		return nil
 	}
-	sum.Files++
+	*read++
 	lower := bytes.ToLower(content)
 	for _, r := range e.rules.rules {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := e.checkRule(r, rel, content, lower, ign, set, sum); err != nil {
+		if err := e.checkRule(r, at, content, lower, s); err != nil {
 			return err
 		}
 	}
@@ -183,22 +247,22 @@ func readRegular(p string, info fs.FileInfo, max int64) ([]byte, bool, error) {
 
 // checkRule runs one rule over one file. The matched value is a local of
 // the loop below and leaves it only as finding.NewSecret's fingerprint.
-func (e *Engine) checkRule(r *rule, rel string, content, lower []byte, ign map[string]bool, set *finding.Set, sum *Summary) error {
-	if r.path != nil && !r.path.MatchString(rel) {
+func (e *Engine) checkRule(r *rule, at place, content, lower []byte, s *tally) error {
+	if r.path != nil && !r.path.MatchString(at.file) {
 		return nil
 	}
 	if r.regex == nil {
 		// A rule with a path only: the file is the finding.
-		if e.rules.allows(r, rel, nil, nil, nil) {
-			sum.Allowed++
+		if e.rules.allows(r, at, nil, nil, nil) {
+			s.sum.Allowed++
 			return nil
 		}
-		return e.add(r, rel, 1, nil, ign, set, sum)
+		return e.add(r, at, 1, nil, new(int), s)
 	}
 	if len(r.keywords) > 0 && !slices.ContainsFunc(r.keywords, func(k string) bool { return bytes.Contains(lower, []byte(k)) }) {
 		return nil
 	}
-	matches := r.regex.FindAllSubmatchIndex(content, maxMatches+1)
+	matches := s.find(r, content)
 	if len(matches) > maxMatches {
 		return errMatches
 	}
@@ -219,38 +283,49 @@ func (e *Engine) checkRule(r *rule, rel string, content, lower []byte, ign map[s
 		if r.needLine {
 			lineText = lineOf(content, start, end)
 		}
-		if e.rules.allows(r, rel, value, content[start:end], lineText) {
-			sum.Allowed++
+		if e.rules.allows(r, at, value, content[start:end], lineText) {
+			s.sum.Allowed++
 			continue
 		}
 		line += bytes.Count(content[lineAt:start], []byte{'\n'})
 		lineAt = start
-		if reported == e.maxRule {
-			sum.Capped++
-			continue
-		}
-		reported++
-		if err := e.add(r, rel, line, value, ign, set, sum); err != nil {
+		if err := e.add(r, at, line, value, &reported, s); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// add makes the finding, unless .gitleaksignore drops it.
-func (e *Engine) add(r *rule, rel string, line int, value []byte, ign map[string]bool, set *finding.Set, sum *Summary) error {
-	if ign[rel+":"+r.id+":"+strconv.Itoa(line)] {
-		sum.Ignored++
+// add makes the finding, unless .gitleaksignore drops it, the history has it
+// already, or the rule has reported as many as it may in this file.
+func (e *Engine) add(r *rule, at place, line int, value []byte, reported *int, s *tally) error {
+	key := at.file + ":" + r.id + ":" + strconv.Itoa(line)
+	if s.ign[key] || at.commit != "" && s.ign[at.commit+":"+key] {
+		s.sum.Ignored++
 		return nil
 	}
-	f, err := finding.NewSecret(e.key, r.id, rel, line, value)
+	f, err := finding.NewSecret(e.key, r.id, at.file, line, value)
 	if err != nil {
 		return errPath
+	}
+	if at.commit != "" {
+		if s.past[f.ID] {
+			return nil
+		}
+		f.Locations[0].Commit = at.commit
+	}
+	if *reported == e.maxRule {
+		s.sum.Capped++
+		return nil
+	}
+	*reported++
+	if at.commit != "" {
+		s.past[f.ID] = true
 	}
 	f.Severity = finding.SeverityHigh
 	f.Confidence = finding.ConfidenceMedium
 	f.Engines = []string{Name}
-	if err := set.Add(f); err != nil {
+	if err := s.set.Add(f); err != nil {
 		return errors.New("secret engine: two findings with one ID do not merge")
 	}
 	return nil
@@ -317,14 +392,14 @@ func (rs *Rules) skipsFile(rel string) bool {
 // allows says whether an allowlist of the rule, or a global one for it,
 // lets a match through. value, match and line are nil for a rule with a
 // path only.
-func (rs *Rules) allows(r *rule, rel string, value, match, line []byte) bool {
+func (rs *Rules) allows(r *rule, at place, value, match, line []byte) bool {
 	for _, a := range r.allowlists {
-		if a.allows(rel, value, match, line) {
+		if a.allows(at, value, match, line) {
 			return true
 		}
 	}
 	for _, a := range rs.global {
-		if (len(a.only) == 0 || slices.Contains(a.only, r.id)) && a.allows(rel, value, match, line) {
+		if (len(a.only) == 0 || slices.Contains(a.only, r.id)) && a.allows(at, value, match, line) {
 			return true
 		}
 	}
@@ -332,14 +407,15 @@ func (rs *Rules) allows(r *rule, rel string, value, match, line []byte) bool {
 }
 
 // allows applies one allowlist. With OR any set check that holds is
-// enough; with AND every set check must hold. A commit check never holds.
-func (a *allowlist) allows(rel string, value, match, line []byte) bool {
+// enough; with AND every set check must hold. A commit check never holds for
+// a file of the folder.
+func (a *allowlist) allows(at place, value, match, line []byte) bool {
 	var checks []bool
-	if a.commits {
-		checks = append(checks, false)
+	if len(a.commits) > 0 {
+		checks = append(checks, at.commit != "" && slices.Contains(a.commits, at.commit))
 	}
 	if len(a.paths) > 0 {
-		checks = append(checks, matchAny(a.paths, []byte(rel)))
+		checks = append(checks, matchAny(a.paths, []byte(at.file)))
 	}
 	if len(a.regexes) > 0 {
 		t := value

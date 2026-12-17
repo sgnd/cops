@@ -3,11 +3,13 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/sgnd/cops/internal/engine/config"
 	"github.com/sgnd/cops/internal/engine/dependency"
 	"github.com/sgnd/cops/internal/engine/secret"
 	"github.com/sgnd/cops/internal/finding"
+	"github.com/sgnd/cops/internal/githistory"
 	"github.com/sgnd/cops/internal/home"
 	"github.com/sgnd/cops/internal/out"
 )
@@ -23,7 +25,9 @@ var (
 func runBlueCheck(c call) (Result, *out.Error) {
 	f := newCheckFlags()
 	var advisories string
+	var history bool
 	f.set.StringVar(&advisories, "advisories", "", "")
+	f.set.BoolVar(&history, "history", false, "")
 	target, uerr := f.parse(c.rest)
 	if uerr != nil {
 		return Result{}, uerr
@@ -44,6 +48,18 @@ func runBlueCheck(c call) (Result, *out.Error) {
 	if info, serr := os.Stat(root); err != nil || serr != nil || !info.IsDir() {
 		return Result{}, out.Errf(out.ExitNotFound, "NOT_FOUND", "", "the target is not a folder that can be read")
 	}
+	if history {
+		if !slices.Contains(kinds, finding.KindSecret) {
+			return Result{}, out.Usage("--history is for the secret kind, which is not checked in this run")
+		}
+		// What can be told before the scan is told plainly; an engine's
+		// report has no room for it.
+		repo, err := githistory.Open(root)
+		if err != nil {
+			return Result{}, out.Errf(out.ExitError, "HISTORY", "give the top folder of the git repository, or leave --history out", "%v", err)
+		}
+		repo.Close()
+	}
 	dir, err := home.Dir()
 	if err != nil {
 		return Result{}, homeErr(err)
@@ -52,8 +68,12 @@ func runBlueCheck(c call) (Result, *out.Error) {
 	if err != nil {
 		return Result{}, homeErr(err)
 	}
-	return runCheck(TeamBlue, root, true, f, kinds, bluePlanned,
-		secret.New(secret.Config{Key: key}),
+	var notes []string
+	if _, err := os.Lstat(filepath.Join(root, ".git")); err == nil && !history && slices.Contains(kinds, finding.KindSecret) {
+		notes = append(notes, "secret: the git history was not checked, and a secret removed from a file is still in it; add --history")
+	}
+	return runCheck(TeamBlue, root, true, f, kinds, bluePlanned, notes,
+		secret.New(secret.Config{Key: key, History: history}),
 		dependency.New(dependency.Config{Pack: advisories}),
 		config.NewIaC(config.Config{}),
 		config.NewWorkflow(config.Config{}))

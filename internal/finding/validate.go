@@ -17,12 +17,14 @@ var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 //
 // Every finding: an ID of 64 hex characters, a kind from the list, a set
 // severity and confidence, a known status and reachable answer, an EPSS
-// between 0 and 1, every file a clean path relative to the scan root, and
+// between 0 and 1, every file a clean path relative to the scan root, every
+// commit 40 hex characters, and
 // engine names of lowercase letters, digits, dots,
 // dashes and underscores.
 //
 // A secret finding also: a rule name of that shape, the fixed title, fix
-// and CWE, no CVE or OWASP, and places that are only a file and a line.
+// and CWE, no CVE or OWASP, and places that are only a file, a line and
+// a commit.
 // The value cannot be checked for by itself, as Validate never sees it; so
 // every field that could carry it either has fixed text or is refused. The
 // rule and the file are what remains: they must come from the engine's rule
@@ -50,6 +52,9 @@ func (f Finding) Validate() error {
 		return errors.New("finding: epss is not between 0 and 1")
 	}
 	for _, l := range f.Locations {
+		if l.Commit != "" && !commitRe.MatchString(l.Commit) {
+			return errors.New("finding: a commit is not the full name of one")
+		}
 		if l.File == "" {
 			continue
 		}
@@ -83,13 +88,16 @@ func (f Finding) validateSecret() error {
 	}
 	for _, l := range f.Locations {
 		if l.URL != "" || l.Package != "" || l.Version != "" {
-			return errors.New("secret finding: a place holds more than a file and a line")
+			return errors.New("secret finding: a place holds more than a file, a line and a commit")
 		}
 	}
 	return nil
 }
 
-var hex64Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var (
+	hex64Re  = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	commitRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
+)
 
 // findingFields is Finding without its methods, for encoding/json.
 type findingFields Finding

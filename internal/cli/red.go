@@ -46,7 +46,7 @@ func runRedCheck(c call) (Result, *out.Error) {
 			return Result{}, out.NeedsPerson("not confirmed, so nothing was sent")
 		}
 	}
-	return runCheck(TeamRed, host, false, f, kinds, redPlanned,
+	return runCheck(TeamRed, host, false, f, kinds, redPlanned, nil,
 		newExposure(exposure.Config{OnlyLoopback: own}))
 }
 
