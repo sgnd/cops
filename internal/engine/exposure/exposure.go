@@ -15,6 +15,7 @@
 // purpose: it is also the raw port of printers, which would print the
 // question. A MySQL server counts a connection that ends after its greeting
 // as a connection error, and may block a machine that makes very many.
+// RabbitMQ writes a warning about the closed connection to its log.
 //
 // # What it reports
 //
@@ -53,7 +54,7 @@
 // pass on that. A service that wants a client certificate is unknown, as is
 // MongoDB before 3.6 and Keycloak before 17. A console behind a web server
 // on port 443 is not looked for. An open kubelet that reports itself as not
-// healthy is unknown.
+// healthy is unknown, and so is a Grafana that hides its version.
 //
 // The caller decides whether the host may be touched. This package only
 // keeps to the host it is given.
