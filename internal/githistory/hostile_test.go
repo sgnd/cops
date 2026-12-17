@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -354,6 +355,68 @@ func TestASubmoduleIsLookedUpOnce(t *testing.T) {
 	if d := time.Since(start); d > time.Second {
 		t.Errorf("took %v", d)
 	}
+}
+
+// Naming a folder or a file as a submodule once does not hide it later.
+func TestASubmoduleDoesNotHideWhatIsUnderItsName(t *testing.T) {
+	for _, order := range [][]string{{"160000", ""}, {"", "160000"}} {
+		for _, c := range []struct {
+			name, mode string
+			missing    int
+		}{{"a folder", "40000", 0}, {"a missing folder", "40000", 1}, {"a missing file", "100644", 1}} {
+			dir := made(t)
+			h := hash{9}
+			if c.missing == 0 {
+				h = put(t, dir, "tree", entryOf("100644", "in.txt", put(t, dir, "blob", []byte("x"))))
+			}
+			var last []hash
+			for _, mode := range order {
+				if mode == "" {
+					mode = c.mode
+				}
+				last = []hash{put(t, dir, "commit", commitOf(put(t, dir, "tree", entryOf(mode, "d", h)), last...))}
+			}
+			point(t, dir, last[0])
+			got, st := each(t, dir)
+			if st.Missing != c.missing || len(got["d/in.txt"]) != 1-c.missing {
+				t.Errorf("%s, %v: %v %+v", c.name, order, got, st)
+			}
+		}
+	}
+}
+
+// A folder of very many submodules stops when the run does.
+func TestALargeFolderStops(t *testing.T) {
+	dir := made(t)
+	var big []byte
+	for i := range 50_000 {
+		big = append(big, entryOf("160000", fmt.Sprint(i), hash{1})...)
+	}
+	tree := put(t, dir, "tree", big)
+	r, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	ctx := &countdown{Context: context.Background(), left: 10}
+	w := &walk{ctx: ctx, repo: r, seen: map[entry]bool{}, st: &Stats{}}
+	w.seed = maphash.MakeSeed()
+	if err := w.tree(entry{id: tree}, "", "", 0); !errors.Is(err, context.Canceled) || w.st.Submodules > 10 {
+		t.Errorf("%d looked up, %v", w.st.Submodules, err)
+	}
+}
+
+// countdown is a context that is canceled after it was looked at a few times.
+type countdown struct {
+	context.Context
+	left int
+}
+
+func (c *countdown) Err() error {
+	if c.left--; c.left < 0 {
+		return context.Canceled
+	}
+	return nil
 }
 
 // What cannot be read under the mode of a submodule is not taken for one.

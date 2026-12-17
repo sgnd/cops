@@ -623,7 +623,13 @@ func (w *walk) tree(e entry, dir, commit string, depth int) error {
 		case "160000":
 			// A submodule: a commit of another repository, so it is not
 			// here. A file under this mode is a file all the same.
-			if w.seen[child] {
+			// It is marked under a path of its own, which no file has, so
+			// that it does not hide the same object under its true mode.
+			ok, err := w.first(entry{child.id, w.pathHash(child.path, []byte("/"))})
+			if err != nil {
+				return err
+			}
+			if !ok {
 				continue
 			}
 			kind, _, _, err := w.repo.read(w.ctx, child.id, 0, 0)
@@ -631,11 +637,7 @@ func (w *walk) tree(e entry, dir, commit string, depth int) error {
 				if err != nil && !errors.Is(err, errMissing) {
 					return err
 				}
-				if ok, err := w.first(child); err != nil {
-					return err
-				} else if ok {
-					w.st.Submodules++
-				}
+				w.st.Submodules++
 				continue
 			}
 			fallthrough
