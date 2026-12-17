@@ -117,9 +117,10 @@
 // the folder of the file. A path never leads out of the scan root.
 //
 // Counted as unsupported, which fails the default gate: a file that does not
-// parse, an include that names no file or has a variable in its path, files
-// past the 150 of one pipeline, and a pipeline with no job of its own whose
-// include is not read. At most 4 MiB of GitLab files are read in one scan;
+// parse, an include that names no file, has a variable in its path or is a
+// pattern over 1024 characters, files past the 150 of one pipeline, child
+// pipelines past about a thousand, a pipeline with no job of its own whose
+// include is not read, and a child pipeline that is wholly elsewhere. At most 4 MiB of GitLab files are read in one scan;
 // the rest is counted as too large. Every include that is not read has a
 // finding. Templates of GitLab itself are the exception: they are not read
 // and not told.
@@ -148,8 +149,9 @@
 //   - gitlab-pipe-to-shell: as for a Dockerfile.
 //   - gitlab-secret-variable: a variable with a secret's name, as for a
 //     Dockerfile, and a fixed value. Left alone: a value with a $, a number,
-//     a switch, and words like postgres, test or changeme, which databases
-//     that live as long as the job get; a name that ends in _URL, _ID, _NAME
+//     a switch, words like test or changeme, and for a variable of a database
+//     or a test also words like postgres or admin, which databases that live
+//     as long as the job get; a name that ends in _URL, _ID, _NAME
 //     and the like, which is about a secret (so a VAULT_SECRET_ID is missed);
 //     SECRET_DETECTION_..., settings of GitLab; and SECRET_... set to words
 //     joined by dashes, which is the name of a secret elsewhere.
@@ -157,8 +159,8 @@
 //     secret's name, or cat of an .env file, that goes to the job log, also
 //     through cat, tee, base64 and the like. gitlab-prints-all-variables:
 //     env, printenv, set or export alone. The script is split into commands
-//     by quotes, comments, separators, groups and redirects; it is not a
-//     shell. Missed are set -x, a here-document with a secret in it that is
+//     by quotes, comments, separators, groups, blocks and redirects; it is
+//     not a shell. Missed are set -x, a here-document with a secret in it that is
 //     printed, and an echo inside $( ) that is printed.
 //   - gitlab-debug-trace: CI_DEBUG_TRACE switched on.
 //   - gitlab-deploy-from-any-branch: a job with an environment, or with
@@ -168,7 +170,9 @@
 //     in order, or only and except are read. A condition that names a branch,
 //     a pattern of names, a tag or a protected ref keeps such a branch out.
 //     A manual job is reported, since anyone who can push can start it. An
-//     environment for one branch or merge request (review/...) is not. Where
+//     environment for one branch or merge request (review/...) is not, unless
+//     its name says production, live or staging. A job of a child pipeline
+//     counts only for the events its trigger job may run for. Where
 //     the answer depends on something that is not here (a job from another
 //     project, a variable of your own, a condition with brackets) nothing is
 //     reported. Whether the branch is protected is a setting of the project.

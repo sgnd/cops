@@ -7,12 +7,12 @@ import (
 
 // event is what starts a pipeline here: a push to a branch nobody protects,
 // or a merge request from one.
-type event int
+type event struct {
+	mr    bool // a merge request
+	child bool // the pipeline is a child of one that this started
+}
 
-const (
-	onBranch event = iota
-	onMergeRequest
-)
+func (p *glPipeline) event(mr bool) event { return event{mr, p.child} }
 
 // outcome is what a list of rules does with a job for an event.
 type outcome int
@@ -32,10 +32,13 @@ type glWhen struct {
 // anyBranch says whether job runs for a branch nobody protects. Where that
 // cannot be told, it says false.
 func (p *glPipeline) anyBranch(job string) bool {
-	return p.started(job, onBranch) || p.started(job, onMergeRequest)
+	return p.started(job, p.event(false)) || p.started(job, p.event(true))
 }
 
 func (p *glPipeline) started(job string, on event) bool {
+	if on.mr && !p.starts[1] || !on.mr && !p.starts[0] {
+		return false
+	}
 	workflow := false
 	for _, f := range p.files {
 		if r := f.top.get("workflow").get("rules"); r != nil {
@@ -57,7 +60,7 @@ func (p *glPipeline) started(job string, on event) bool {
 	}
 	// A job that says nothing runs for branches and tags, and for merge
 	// requests too when workflow:rules is there.
-	if only.n == nil && !workflow && on == onMergeRequest {
+	if only.n == nil && !workflow && on.mr {
 		return false
 	}
 	return (only.n == nil || p.names(job, "only", on) == runs) &&
@@ -126,6 +129,9 @@ const (
 // condition reads the if of a rule. One with brackets around a part is not
 // taken apart.
 func condition(text string, on event) truth {
+	if len(splitOutside(text, "(")) > 1 {
+		return notKnown
+	}
 	any := no
 	for _, or := range splitOutside(text, "||") {
 		all := yes
@@ -208,14 +214,14 @@ func compare(s string, on event) truth {
 			return no
 		}
 		return yes
-	case name == "CI_COMMIT_BRANCH" && on == onMergeRequest:
+	case name == "CI_COMMIT_BRANCH" && on.mr:
 		// Not set in a merge request pipeline.
 		if set || same && !unset {
 			return no
 		}
 		return yes
 	case name == "CI_COMMIT_BRANCH", name == "CI_COMMIT_REF_NAME", name == "CI_COMMIT_REF_SLUG",
-		name == "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" && on == onMergeRequest:
+		name == "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" && on.mr:
 		if set || unset {
 			return isTrue(yes)
 		}
@@ -227,11 +233,17 @@ func compare(s string, on event) truth {
 		if set || unset {
 			return isTrue(yes)
 		}
+		if on.child && (op == "==" || op == "!=") {
+			if (value == "parent_pipeline") == (op == "==") {
+				return yes
+			}
+			return no
+		}
 		mr := value == "merge_request_event"
 		switch {
 		case op == "=~" || op == "!~":
 			return maybe
-		case mr == (on == onMergeRequest) && (mr || value == "push"):
+		case mr == on.mr && (mr || value == "push"):
 			if op == "==" && mr {
 				return yes
 			}
@@ -239,7 +251,7 @@ func compare(s string, on event) truth {
 				return no
 			}
 			return maybe // a branch pipeline can be started in other ways
-		case on == onMergeRequest || mr:
+		case on.mr || mr:
 			if op == "==" {
 				return no
 			}
@@ -247,7 +259,7 @@ func compare(s string, on event) truth {
 		}
 		return maybe
 	case strings.HasPrefix(name, "CI_MERGE_REQUEST_"):
-		if on == onBranch {
+		if !on.mr {
 			if set || same && !unset {
 				return no
 			}
@@ -276,16 +288,13 @@ func (p *glPipeline) names(job, key string, on event) outcome {
 		if refs == nil {
 			// only:changes keeps the default refs; except:changes leaves
 			// out some pushes and not all.
-			if key == "only" && on == onBranch {
+			if key == "only" && !on.mr {
 				return runs
 			}
 			return falls
 		}
 		if refs = p.resolve(glFound{n: refs}).n; refs == nil {
 			return unknown
-		}
-		if key == "except" && p.hasSub(job, key, "changes") {
-			return falls // both must hold
 		}
 	}
 	items := []*ynode{refs}
@@ -301,8 +310,8 @@ func (p *glPipeline) names(job, key string, on event) outcome {
 		hit := false
 		switch {
 		case s == "merge_requests":
-			hit = on == onMergeRequest
-		case on == onMergeRequest:
+			hit = on.mr
+		case on.mr:
 		case s == "branches", allRe.MatchString(s):
 			hit = true
 		case glSources[s]:
@@ -313,11 +322,6 @@ func (p *glPipeline) names(job, key string, on event) outcome {
 		}
 	}
 	return falls
-}
-
-func (p *glPipeline) hasSub(job, key, sub string) bool {
-	n, _ := p.sub(glKey{job, key, sub})
-	return n != nil
 }
 
 // glSources are the words of only and except for how a pipeline on a branch

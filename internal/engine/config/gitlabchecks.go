@@ -190,10 +190,20 @@ func glValue(n *ynode) *ynode {
 }
 
 // plainRe is a value that is no secret whatever the name says: a number, a
-// switch, nothing, or the word everybody uses for a database that lives as
-// long as the job.
+// switch, nothing, or a word for "fill this in".
 var plainRe = regexp.MustCompile(`(?i)^(?:[0-9]*|true|false|yes|no|on|off|null|none|` +
-	`(?:(?:postgres|postgresql|mysql|mariadb|mongo|redis|rabbitmq|guest|root|admin|user|test|testing|password|passwd|pass|secret|token|example|change-?_?me|dummy|fake|ci|gitlab|runner|default|app|db)[-_]?)+[0-9]{0,4})$`)
+	`(?:(?:test|testing|secret|token|example|change-?_?me|dummy|fake|placeholder)[-_]?)+[0-9]{0,2})$`)
+
+// For a database, which often lives as long as the job, the words everybody
+// uses are no secret either.
+var (
+	databaseRe = regexp.MustCompile(`(?i)POSTGRES|^PG|MYSQL|MARIADB|MONGO|REDIS|RABBIT|MSSQL|MINIO|DATABASE|(?:^|_)DB_|TEST`)
+	weakRe     = regexp.MustCompile(`(?i)^(?:(?:postgres|postgresql|mysql|mariadb|mongo|redis|rabbitmq|minio|minioadmin|guest|root|admin|user|test|testing|password|passwd|pass|secret|example|ci|gitlab|runner|default|app|db)[-_]?)+[0-9]{0,4}$`)
+)
+
+func plain(name, value string) bool {
+	return plainRe.MatchString(value) || databaseRe.MatchString(name) && weakRe.MatchString(value)
+}
 
 // traceRe is a switch that is on: YAML's words for true, and what the
 // runner takes.
@@ -210,24 +220,27 @@ func (k *glCheck) variables(n *ynode) error {
 		return nil
 	}
 	for i, name := range n.keys {
-		v := glValue(n.vals[i])
-		s, ok := v.str()
-		if !ok || !k.first(v) {
-			continue
-		}
-		var err error
-		switch s = strings.TrimSpace(s); {
-		case name == "CI_DEBUG_TRACE" && traceRe.MatchString(s):
-			err = k.c.add(ruleGLDebugTrace, v.line, "", "CI_DEBUG_TRACE")
-		case rootSocket(s):
-			err = k.c.add(ruleGLDockerSocket, v.line, name, "variable\x00"+name)
-		case secretName(name) && !notSecret(name) && !strings.Contains(s, "$") && !plainRe.MatchString(s) &&
-			!(strings.HasPrefix(name, "SECRET_") && nameRe.MatchString(s)):
-			err = k.c.add(ruleGLPlainSecret, v.line, name, name)
-		}
-		if err != nil {
+		if err := k.variable(name, n.vals[i]); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (k *glCheck) variable(name string, n *ynode) error {
+	v := glValue(n)
+	s, ok := v.str()
+	if !ok || !k.first(v) {
+		return nil
+	}
+	switch s = strings.TrimSpace(s); {
+	case name == "CI_DEBUG_TRACE" && traceRe.MatchString(s):
+		return k.c.add(ruleGLDebugTrace, v.line, "", "CI_DEBUG_TRACE")
+	case rootSocket(s):
+		return k.c.add(ruleGLDockerSocket, v.line, name, "variable\x00"+name)
+	case secretName(name) && !notSecret(name) && !strings.Contains(s, "$") && !plain(name, s) &&
+		!(strings.HasPrefix(name, "SECRET_") && nameRe.MatchString(s)):
+		return k.c.add(ruleGLPlainSecret, v.line, name, name)
 	}
 	return nil
 }
@@ -253,11 +266,14 @@ var (
 	socketRe     = regexp.MustCompile(`[^\s:"'=,]*/docker\.sock\b`)
 	// userSockRe is the socket of a rootless Docker, which is not root.
 	userSockRe = regexp.MustCompile(`/user/|XDG_RUNTIME_DIR|HOME|~|/\.docker/`)
+	mountRe    = regexp.MustCompile(`(docker\.sock):/[^\s:"']*docker\.sock\b`)
 	commentRe  = regexp.MustCompile(`(?m)^[ \t]*#.*$`)
 )
 
 // rootSocket says whether s names the socket of a Docker that runs as root.
 func rootSocket(s string) bool {
+	// The second path of a mount is inside the container.
+	s = mountRe.ReplaceAllString(s, "$1 ")
 	for _, p := range socketRe.FindAllString(s, -1) {
 		if !userSockRe.MatchString(p) {
 			return true
@@ -319,11 +335,20 @@ func (k *glCheck) script(n *ynode, where string, depth int) error {
 // first as it is, and the second goes to the command and not to the log.
 type command struct {
 	text  string
-	piped bool // its output goes into the next command
+	into  int  // the command its output goes into, or -1
 	toLog bool // its output is not sent to a file
 }
 
-// maxGroups bounds the nesting of { } and ( ) that is followed.
+// block is an open if, for, while or case.
+type block struct {
+	start  int // where it began in the commands
+	isCase bool
+}
+
+// openRe is the word that opens a block, behind what may stand before it.
+var openRe = regexp.MustCompile(`^(?:(?:then|do|else|!|\{|\()\s+)*(if|for|while|until|case|select)\s`)
+
+// maxGroups bounds the nesting of { }, ( ) and blocks that is followed.
 const maxGroups = 64
 
 // commands splits a script at newlines, ;, &, | and the like outside quotes.
@@ -337,20 +362,41 @@ func commands(s string) []command {
 		inner  []byte   // the quote to go back to, for each open $( or ( in it
 		groups []int    // where the open { and ( began in out
 		closed = -1     // where the group that just closed began
+		blocks []block  // the open if, for, while and case
 		docs   []string // the ends of here-documents that begin at the next line
 	)
 	toLog := true
 	end := func(piped bool) {
+		t := strings.TrimSpace(b.String())
+		switch first, _, _ := strings.Cut(t[:min(len(t), 64)], " "); first {
+		case "done", "fi", "esac":
+			t = ""
+			if n := len(blocks) - 1; n >= 0 {
+				closed, blocks = blocks[n].start, blocks[:n]
+			}
+		default:
+			word := openRe.FindStringSubmatch(t[:min(len(t), 64)])
+			if word != nil && len(blocks) < maxGroups {
+				blocks = append(blocks, block{len(out), word[1] == "case"})
+			}
+		}
 		if closed >= 0 && (piped || !toLog) {
 			for i := closed; i < len(out); i++ {
-				out[i].toLog = out[i].toLog && toLog
-				// What goes into a pipe behind the group is not followed on.
-				out[i].toLog = out[i].toLog && !piped
+				if out[i].into < 0 {
+					out[i].toLog = out[i].toLog && toLog
+					if piped {
+						out[i].into = len(out)
+					}
+				}
 			}
 		}
 		closed = -1
-		if t := strings.TrimSpace(b.String()); t != "" {
-			out = append(out, command{t, piped, toLog})
+		if t != "" {
+			into := -1
+			if piped {
+				into = len(out) + 1
+			}
+			out = append(out, command{t, into, toLog})
 		}
 		b.Reset()
 		toLog = true
@@ -418,6 +464,10 @@ func commands(s string) []command {
 			end(false)
 			closed = groups[len(groups)-1]
 			groups = groups[:len(groups)-1]
+		case c == ')' && strings.HasPrefix(strings.TrimSpace(b.String()), "case "):
+			end(false)
+		case c == ')' && len(blocks) > 0 && blocks[len(blocks)-1].isCase:
+			b.Reset() // the pattern of an arm
 		case c == '<' && next == '<':
 			i++
 			if i+1 < len(s) && s[i+1] == '<' {
@@ -502,20 +552,16 @@ var passRe = regexp.MustCompile(`^(?:sort|cat|tee|base64|xxd|rev|uniq|nl)(?:\s|$
 // whether it writes all variables there.
 func printed(s string) (names []string, all bool) {
 	cmds := commands(s)
-	logged := false // whether the output of the command after this one is
+	logged := make([]bool, len(cmds)) // whether the output gets to the log
 	for i := len(cmds) - 1; i >= 0; i-- {
 		c := cmds[i]
 		t := leadRe.ReplaceAllString(c.text, "")
-		if c.piped {
-			next := ""
-			if i+1 < len(cmds) {
-				next = cmds[i+1].text
-			}
-			logged = logged && c.toLog && passRe.MatchString(next)
-		} else {
-			logged = c.toLog
+		logged[i] = c.toLog
+		if c.into >= 0 {
+			logged[i] = c.toLog && c.into < len(cmds) && logged[c.into] &&
+				passRe.MatchString(leadRe.ReplaceAllString(cmds[c.into].text, ""))
 		}
-		if !logged {
+		if !logged[i] {
 			continue
 		}
 		word, _, _ := strings.Cut(t, " ")

@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -28,6 +29,7 @@ const (
 const (
 	glMaxBytes     = 4 << 20
 	glMaxPipelines = 1000
+	glMaxPattern   = 1024 // the length of an include with * in it
 )
 
 // glMainFile is the file GitLab starts a pipeline from.
@@ -54,6 +56,7 @@ type glFile struct {
 	rel  string
 	top  *ynode
 	k    *glCheck // the checks that need only this file
+	used bool     // it is part of a pipeline
 	c    *collector
 	vars map[string]string // the variables at its top that have a fixed value
 	keys map[string]*ynode // the values at its top
@@ -89,6 +92,11 @@ func (e *Engine) scanGitLab(ctx context.Context, dir string, rels []string, sum 
 		f := g.files[rel]
 		if f == nil {
 			continue
+		}
+		if !f.used {
+			if err := g.alone(f); err != nil {
+				return err
+			}
 		}
 		sum.Capped += f.c.capped
 		for _, fd := range f.c.out {
@@ -242,13 +250,16 @@ func (g *glScan) locals(repo, name string) ([]string, error) {
 		return []string{full}, nil
 	}
 	var out []string
-	if !strings.Contains(name, "$") {
+	if !strings.Contains(name, "$") && len(name) <= glMaxPattern {
 		tree, err := g.tree(repo)
 		if err != nil {
 			return nil, err
 		}
 		re := globRe(name)
 		for _, p := range tree {
+			if err := g.ctx.Err(); err != nil {
+				return nil, err
+			}
 			if re.MatchString(p) {
 				out = append(out, path.Join(repo, p))
 			}
@@ -290,10 +301,12 @@ func (g *glScan) tree(repo string) ([]string, error) {
 	return out, err
 }
 
+var starsRe = regexp.MustCompile(`\*{3,}`)
+
 // globRe is a pattern of include:local: * stays inside a folder, ** does
 // not.
 func globRe(pattern string) *regexp.Regexp {
-	q := regexp.QuoteMeta(pattern)
+	q := regexp.QuoteMeta(starsRe.ReplaceAllString(pattern, "**"))
 	q = strings.ReplaceAll(q, `\*\*/`, `(?:.*/)?`)
 	q = strings.ReplaceAll(q, `\*\*`, `.*`)
 	q = strings.ReplaceAll(q, `\*`, `[^/]*`)
@@ -326,6 +339,7 @@ func (g *glScan) order(rels []string, repo string) ([]*glFile, error) {
 			if f == nil {
 				continue
 			}
+			f.used = true
 			out = append(out, f)
 			in, err := g.localFiles(glIncludes(f.top.get("include")), repo)
 			if err != nil {
@@ -364,22 +378,24 @@ func (g *glScan) pipelines(rel, repo string) error {
 	}
 	g.started[rel] = true
 	rels := []string{rel}
-	var todo [][]glInclude
+	starts := [2]bool{true, true}
+	child := false
+	var todo []glChild
 	for first := true; first || len(todo) > 0; first = false {
 		if !first {
 			var err error
-			if rels, err = g.localFiles(todo[0], repo); err != nil {
+			if rels, err = g.localFiles(todo[0].incs, repo); err != nil {
 				return err
 			}
+			starts, child = todo[0].starts, true
 			todo = todo[1:]
 		}
 		files, err := g.order(rels, repo)
 		if err != nil {
 			return err
 		}
-		p := &glPipeline{
-			files: files, memo: map[glKey]glFound{}, when: map[glWhen]outcome{}, refs: map[*ynode]bool{},
-		}
+		p := newPipeline(files)
+		p.child, p.starts = child, starts
 		done := map[string]bool{}
 		jobs, unread := 0, false
 		for _, f := range files {
@@ -400,21 +416,34 @@ func (g *glScan) pipelines(rel, repo string) error {
 				if err := p.references(f, job); err != nil {
 					return err
 				}
-				if child := glIncludes(job.get("trigger").get("include")); len(child) > 0 {
+				if incs := glIncludes(job.get("trigger").get("include")); len(incs) > 0 {
 					var names []string
-					for _, inc := range child {
+					read := false
+					for _, inc := range incs {
+						read = read || inc.local != ""
 						names = append(names, strings.TrimPrefix(path.Clean("/"+inc.local), "/"))
 					}
 					key := repo + "\x00" + strings.Join(names, "\x00")
 					if len(names) == 1 {
 						key = path.Join(repo, names[0])
 					}
-					if !g.started[key] {
-						if len(g.started) >= glMaxPipelines {
-							return errBudget
-						}
-						g.started[key] = true
-						todo = append(todo, child)
+					// A hidden job starts nothing itself; what extends it is not
+					// followed, so its child counts as started for anyone.
+					at := glChild{incs, [2]bool{true, true}}
+					if !strings.HasPrefix(name, ".") {
+						at.starts = [2]bool{p.started(name, p.event(false)), p.started(name, p.event(true))}
+					}
+					again := fmt.Sprint(key, "\x00", at.starts)
+					switch {
+					case !read:
+						g.sum.Unsupported++ // the whole child is elsewhere
+					case g.started[again]:
+					case len(g.started) >= 2*glMaxPipelines:
+						g.sum.Unsupported++
+					default:
+						// The file is no pipeline of its own any more.
+						g.started[key], g.started[again] = true, true
+						todo = append(todo, at)
 					}
 				}
 				if name == "default" || strings.HasPrefix(name, ".") || done[name] {
@@ -436,6 +465,30 @@ func (g *glScan) pipelines(rel, repo string) error {
 	return nil
 }
 
+// glChild is a child pipeline: its files, and whether the job that starts it
+// may run for each event.
+type glChild struct {
+	incs   []glInclude
+	starts [2]bool // for a branch, for a merge request
+}
+
+// alone follows the !reference nodes of a file no pipeline includes.
+func (g *glScan) alone(f *glFile) error {
+	p := newPipeline([]*glFile{f})
+	if err := p.references(f, f.top); err != nil {
+		return err
+	}
+	for i, name := range f.top.keys {
+		if name != "default" && glReserved[name] {
+			continue
+		}
+		if err := p.references(f, f.top.vals[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // glReserved are the keys at the top of a file that are not jobs.
 var glReserved = map[string]bool{
 	"default": true, "include": true, "stages": true, "variables": true, "workflow": true,
@@ -450,6 +503,16 @@ type glPipeline struct {
 	memo  map[glKey]glFound
 	when  map[glWhen]outcome
 	refs  map[*ynode]bool // the !reference nodes that were followed
+
+	child  bool    // another pipeline starts it
+	starts [2]bool // the events it may start for, as in glChild
+}
+
+func newPipeline(files []*glFile) *glPipeline {
+	return &glPipeline{
+		files: files, memo: map[glKey]glFound{}, when: map[glWhen]outcome{}, refs: map[*ynode]bool{},
+		starts: [2]bool{true, true},
+	}
 }
 
 // glKey is a key of a job, or a key in the mapping that key holds.
@@ -606,6 +669,22 @@ func (p *glPipeline) follow(n *ynode, key string, depth int) error {
 			return err
 		}
 		return p.follow(at.n, key, depth+1)
+	case yMapping:
+		switch key {
+		case "rules":
+			return p.follow(n.get("variables"), "variables", depth+1)
+		case "variables":
+			for i, v := range n.vals {
+				if v.kind != yReference {
+					continue
+				}
+				if at := p.resolve(glFound{n: v}); at.n != nil {
+					if err := at.f.k.variable(n.keys[i], at.n); err != nil {
+						return err
+					}
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -617,6 +696,10 @@ var deployRe = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:re)?deploy(?:ment)?(?:$|[^
 // who can push is meant to deploy there.
 var reviewRe = regexp.MustCompile(`(?i)^review\b|CI_COMMIT_REF_(?:SLUG|NAME)|CI_COMMIT_BRANCH|CI_MERGE_REQUEST_`)
 
+// prodRe is an environment that is there for everybody, whatever else is in
+// its name.
+var prodRe = regexp.MustCompile(`(?i)\bprod|\blive\b|\bstaging\b`)
+
 // deploys says whether a job deploys: it starts an environment, or its name
 // or stage says so.
 func (p *glPipeline) deploys(job string) bool {
@@ -625,7 +708,7 @@ func (p *glPipeline) deploys(job string) bool {
 		if whole != nil {
 			name = whole
 		}
-		if text, _ := name.str(); reviewRe.MatchString(text) {
+		if text, _ := name.str(); reviewRe.MatchString(text) && !prodRe.MatchString(text) {
 			return false
 		}
 		action, _ := p.sub(glKey{job, "environment", "action"})
