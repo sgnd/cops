@@ -64,14 +64,14 @@ func TestRunVersionFlag(t *testing.T) {
 // -h after "--", or as the value of a flag, is a word for the command, not
 // a request for help: the command runs.
 func TestHelpFlagAsAValueIsNotHelp(t *testing.T) {
-	for _, args := range [][]string{{"check", "--policy", "-h"}, {"check", "--", "-h"}, {"check", "--", "--help"}} {
+	for _, args := range [][]string{{"blue", "check", "--policy", "-h"}, {"blue", "check", "--", "-h"}, {"blue", "check", "--", "--help"}} {
 		e := decode(t, run(t, true, args...).stdout)
-		if e.Error == nil || e.Error.Code != "NOT_BUILT" || e.Command != "check" {
+		if e.Error == nil || e.Error.Code != "NOT_BUILT" || e.Command != "blue check" {
 			t.Errorf("%v: envelope = %+v, want the command to run (NOT_BUILT)", args, e)
 		}
 	}
 	// The positive case: help as its own flag is help.
-	if e := decode(t, run(t, true, "check", "--policy=x", "-h").stdout); !e.OK {
+	if e := decode(t, run(t, true, "blue", "check", "--policy=x", "-h").stdout); !e.OK {
 		t.Errorf("check --policy=x -h: %+v, want help", e)
 	}
 }
@@ -111,7 +111,7 @@ func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
 }
 
 func TestNotBuiltForAPerson(t *testing.T) {
-	r := run(t, false, "project", "git", "check")
+	r := run(t, false, "blue", "project", "git", "check")
 	if r.code != 1 || r.stdout != "" {
 		t.Fatalf("got %+v", r)
 	}
@@ -123,9 +123,9 @@ func TestNotBuiltForAPerson(t *testing.T) {
 }
 
 func TestSynonymRunsTheRealCommand(t *testing.T) {
-	e := decode(t, run(t, true, "scan").stdout)
-	if e.Command != "check" {
-		t.Errorf("command = %q, want the table's word %q", e.Command, "check")
+	e := decode(t, run(t, true, "blue", "scan").stdout)
+	if e.Command != "blue check" {
+		t.Errorf("command = %q, want the table's word %q", e.Command, "blue check")
 	}
 }
 
@@ -188,12 +188,12 @@ func TestHelpListsTheNextWords(t *testing.T) {
 		args []string
 		want []string
 	}{
-		{nil, []string{"project", "credential", "doctor"}},
-		{[]string{"--help"}, []string{"project", "credential", "doctor"}},
-		{[]string{"project", "--help"}, []string{"git", "folder"}},
-		{[]string{"project", "git", "-h"}, []string{"add", "hook", "check"}},
-		{[]string{"project", "git", "check", "--help"}, []string{"cops project git check", "tier: change"}},
-		{[]string{"project", "git", "check", "api", "--help"}, []string{"cops project git check"}},
+		{nil, []string{"blue", "red", "credential", "doctor"}},
+		{[]string{"--help"}, []string{"blue", "red", "credential", "doctor"}},
+		{[]string{"blue", "project", "--help"}, []string{"git", "folder"}},
+		{[]string{"blue", "project", "git", "-h"}, []string{"add", "hook", "check"}},
+		{[]string{"blue", "project", "git", "check", "--help"}, []string{"cops blue project git check", "tier: change"}},
+		{[]string{"blue", "project", "git", "check", "api", "--help"}, []string{"cops blue project git check"}},
 	}
 	for _, tt := range tests {
 		r := run(t, false, tt.args...)
@@ -210,7 +210,7 @@ func TestHelpListsTheNextWords(t *testing.T) {
 
 // An agent reads one envelope on stdout, also for help.
 func TestHelpForAnAgentIsAnEnvelope(t *testing.T) {
-	r := run(t, true, "project", "git", "--help")
+	r := run(t, true, "blue", "project", "git", "--help")
 	if r.code != 0 || r.stderr != "" {
 		t.Fatalf("got %+v", r)
 	}
@@ -222,11 +222,11 @@ func TestHelpForAnAgentIsAnEnvelope(t *testing.T) {
 	if err := json.Unmarshal(e.Data, &d); err != nil {
 		t.Fatal(err)
 	}
-	if !e.OK || e.Command != "project git" || d.Usage != "cops project git <command>" || !slices.Contains(d.Commands, "hook") {
+	if !e.OK || e.Command != "blue project git" || d.Usage != "cops blue project git <command>" || !slices.Contains(d.Commands, "hook") {
 		t.Errorf("envelope = %+v data = %+v", e, d)
 	}
 
-	e = decode(t, run(t, true, "check", "--help").stdout)
+	e = decode(t, run(t, true, "blue", "check", "--help").stdout)
 	var leaf struct {
 		Usage string `json:"usage"`
 		Tier  string `json:"tier"`
@@ -234,14 +234,14 @@ func TestHelpForAnAgentIsAnEnvelope(t *testing.T) {
 	if err := json.Unmarshal(e.Data, &leaf); err != nil {
 		t.Fatal(err)
 	}
-	if !e.OK || e.Command != "check" || leaf.Usage != "cops check [NAME] [flags]" || leaf.Tier != "change" {
+	if !e.OK || e.Command != "blue check" || leaf.Usage != "cops blue check [NAME] [flags]" || leaf.Tier != "change" {
 		t.Errorf("leaf envelope = %+v data = %+v", e, leaf)
 	}
 }
 
 // --help does not turn a word that is not in the table into a command.
 func TestHelpForAnUnknownCommandIsAUsageError(t *testing.T) {
-	for _, args := range [][]string{{"nope", "--help"}, {"project", "nope", "-h"}, {"-h", "project", "git", "nope"}} {
+	for _, args := range [][]string{{"nope", "--help"}, {"blue", "project", "nope", "-h"}, {"-h", "blue", "project", "git", "nope"}} {
 		r := run(t, false, args...)
 		if r.code != 2 || r.stdout != "" || !strings.Contains(r.stderr, "USAGE") {
 			t.Errorf("person %v: %+v", args, r)
@@ -264,12 +264,12 @@ func TestTypedWordsThatAreNotInTheTableAreNeverEchoed(t *testing.T) {
 		command string
 	}{
 		{[]string{secret}, ""},
-		{[]string{"project", secret}, "project"},
-		{[]string{"project", "git", secret, "api"}, "project git"},
+		{[]string{"blue", "project", secret}, "blue project"},
+		{[]string{"blue", "project", "git", secret, "api"}, "blue project git"},
 		{[]string{secret, "--help"}, ""},
-		{[]string{"project", secret, "-h"}, "project"},
+		{[]string{"blue", "project", secret, "-h"}, "blue project"},
 		{[]string{"--token=" + secret}, ""},
-		{[]string{"project", "git", "check", secret}, "project git check"},
+		{[]string{"blue", "project", "git", "check", secret}, "blue project git check"},
 	}
 	for _, tt := range tests {
 		for _, agent := range []bool{true, false} {

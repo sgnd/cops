@@ -12,7 +12,7 @@ import "strings"
 // plus the area inside a type or noun when there is one. It never holds the
 // full path, so a new provider or kind needs no new tier row.
 type Key struct {
-	Scope string // type or noun; empty for a built-in
+	Scope string // type, noun or team; empty for a built-in
 	Area  string // area inside a type or noun, empty if none
 	Verb  string
 }
@@ -23,14 +23,28 @@ type Leaf struct {
 	Key  Key
 }
 
-// Command is the path as one string: "project git hook install".
+// Command is the path as one string: "blue project git hook install".
 func (l Leaf) Command() string { return strings.Join(l.Path, " ") }
 
 // builtins are the verbs that stand alone at the top, or span nouns.
 var builtins = []string{
-	"check", "list", "test", "update", "version", "schema",
+	"list", "test", "update", "version", "schema",
 	"export", "import", "status", "doctor",
 }
+
+// The two teams. Every type belongs to one of them, and the team is the
+// first word of its commands.
+//
+// Blue looks from the inside at what you have: it reads files and settings
+// and touches no one else's system. Red looks from the outside at a running
+// target, as an attacker would: it sends requests, so it needs permission
+// for that target.
+const (
+	TeamBlue = "blue"
+	TeamRed  = "red"
+)
+
+var teams = []string{TeamBlue, TeamRed}
 
 // providerVerbs are the verbs every provider has.
 var providerVerbs = []string{"add", "edit", "list", "remove", "rename", "show", "test", "check"}
@@ -42,18 +56,19 @@ type area struct {
 }
 
 type typeDef struct {
+	team      string
 	name      string
 	providers []string
 	areas     []area
 }
 
-// types are the things cops looks at.
+// types are the things cops looks at, by team.
 var types = []typeDef{
-	{"project", []string{"git", "folder"}, []area{{"git", "hook", []string{"install", "uninstall", "list"}}}},
-	{"image", []string{"oci", "docker"}, []area{{"oci", "signature", []string{"check"}}}},
-	{"site", []string{"http"}, nil},
-	{"cloud", []string{"aws", "gcp", "azure", "cloudflare"}, nil},
-	{"cluster", []string{"kubernetes"}, nil},
+	{TeamBlue, "project", []string{"git", "folder"}, []area{{"git", "hook", []string{"install", "uninstall", "list"}}}},
+	{TeamBlue, "image", []string{"oci", "docker"}, []area{{"oci", "signature", []string{"check"}}}},
+	{TeamBlue, "cloud", []string{"aws", "gcp", "azure", "cloudflare"}, nil},
+	{TeamBlue, "cluster", []string{"kubernetes"}, nil},
+	{TeamRed, "site", []string{"http"}, nil},
 }
 
 type nounArea struct {
@@ -88,15 +103,11 @@ func Leaves() []Leaf {
 	for _, v := range builtins {
 		ls = append(ls, Leaf{[]string{v}, Key{Verb: v}})
 	}
-	for _, t := range types {
-		for _, p := range t.providers {
-			for _, v := range providerVerbs {
-				ls = append(ls, Leaf{[]string{t.name, p, v}, Key{Scope: t.name, Verb: v}})
-			}
-		}
-		for _, a := range t.areas {
-			for _, v := range a.verbs {
-				ls = append(ls, Leaf{[]string{t.name, a.provider, a.name, v}, Key{Scope: t.name, Area: a.name, Verb: v}})
+	for _, team := range teams {
+		ls = append(ls, Leaf{[]string{team, "check"}, Key{Scope: team, Verb: "check"}})
+		for _, t := range types {
+			if t.team == team {
+				ls = append(ls, typeLeaves(t)...)
 			}
 		}
 	}
@@ -113,6 +124,23 @@ func Leaves() []Leaf {
 			for _, v := range a.verbs {
 				ls = append(ls, Leaf{[]string{n.name, a.name, v}, Key{Scope: n.name, Area: a.name, Verb: v}})
 			}
+		}
+	}
+	return ls
+}
+
+// typeLeaves returns the commands of one type: every provider's verbs, then
+// its areas.
+func typeLeaves(t typeDef) []Leaf {
+	var ls []Leaf
+	for _, p := range t.providers {
+		for _, v := range providerVerbs {
+			ls = append(ls, Leaf{[]string{t.team, t.name, p, v}, Key{Scope: t.name, Verb: v}})
+		}
+	}
+	for _, a := range t.areas {
+		for _, v := range a.verbs {
+			ls = append(ls, Leaf{[]string{t.team, t.name, a.provider, a.name, v}, Key{Scope: t.name, Area: a.name, Verb: v}})
 		}
 	}
 	return ls

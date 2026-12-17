@@ -50,7 +50,7 @@ func TestRunUnknownCommandFailsWithEnvelope(t *testing.T) {
 
 func TestRunRoutesThroughTheTable(t *testing.T) {
 	var out, errOut bytes.Buffer
-	code := run([]string{"project", "git", "check"}, &out, &errOut)
+	code := run([]string{"blue", "project", "git", "check"}, &out, &errOut)
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1 (NOT_BUILT)", code)
 	}
