@@ -13,7 +13,7 @@ import (
 // contract.
 const (
 	RuleFailed     = "kind-failed"     // a kind failed, or nothing was checked
-	RuleIncomplete = "kind-incomplete" // a kind left out files or findings
+	RuleIncomplete = "kind-incomplete" // a kind left out files, ports or findings
 	RuleSkipped    = "kind-skipped"    // a kind asked for by name was skipped
 	RuleSecret     = "secret-found"    // any new secret, whatever its severity
 	RuleSeverity   = "severity-high"   // a new finding of severity high or critical

@@ -87,7 +87,7 @@ const (
 	CountNotRegistry Count = "not_registry" // packages from a folder, a link or git, not matched
 	CountAdvisories  Count = "advisories"   // advisories read from a data pack
 	CountUnreadable  Count = "unreadable"   // files of a data pack that did not parse, not used
-	CountUnsupported Count = "unsupported"  // manifests, lockfiles, CI and infrastructure files no engine reads yet
+	CountUnsupported Count = "unsupported"  // manifests, lockfiles, CI and infrastructure files and UTF-16 text no engine reads yet
 	CountRequests    Count = "requests"     // requests and connections made to the target
 	CountNoAnswer    Count = "no_answer"    // of those, the ones nothing answered at all
 	CountNotSeen     Count = "not_seen"     // ports that could not be judged: no way there, or a host that is silent

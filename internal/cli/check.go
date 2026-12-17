@@ -132,7 +132,7 @@ type checkData struct {
 	Kinds    []engine.KindReport `json:"kinds"`     // the kinds that were asked for
 	NotBuilt []finding.Kind      `json:"not_built"` // kinds of the team cops cannot check yet
 	Findings []finding.Finding   `json:"findings"`
-	Notes    []string            `json:"notes"` // what to do about a kind that was not checked
+	Notes    []string            `json:"notes"` // what to do about what was not checked
 }
 
 // runCheck runs the engines over root and judges the report.
@@ -157,6 +157,9 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, planned []f
 		}
 		if k.Kind == finding.KindDependency && k.Reason == engine.ReasonOffline {
 			d.Notes = append(d.Notes, "dependency: give a folder of OSV advisory files with --advisories to check packages")
+		}
+		if k.Kind == finding.KindSecret && k.Counts[engine.CountUnsupported] > 0 {
+			d.Notes = append(d.Notes, "secret: text files in UTF-16 are not read yet; save them as UTF-8 to check them")
 		}
 		if k.Kind == finding.KindService && k.Counts[engine.CountNotSeen] > 0 {
 			d.Notes = append(d.Notes, "service: some ports could not be judged: the host is down, a firewall drops everything from here, or there is no way to it")

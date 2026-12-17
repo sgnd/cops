@@ -268,8 +268,8 @@ func TestNamingDependencyWithoutAdvisoriesFails(t *testing.T) {
 
 // Text in UTF-16 is not read yet, and that is not a pass.
 func TestUTF16TextIsNotAPass(t *testing.T) {
-	code, a, _ := check(t, "blue", "check", "--only", "secret", tree(t, map[string]string{"a.txt": "\xff\xfeT\x00=\x00"}))
-	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) {
-		t.Errorf("exit %d, gate %+v", code, a.Gate)
+	code, a, stdout := check(t, "blue", "check", "--only", "secret", tree(t, map[string]string{"a.txt": "\xff\xfeT\x00=\x00"}))
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || !strings.Contains(stdout, "UTF-16") {
+		t.Errorf("exit %d, gate %+v: %s", code, a.Gate, stdout)
 	}
 }

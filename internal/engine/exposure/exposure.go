@@ -188,7 +188,7 @@ func judge(p probe, a netip.Addr, s state) (finding.Finding, bool, error) {
 		sev = [...]finding.Severity{finding.SeverityInfo, finding.SeverityMedium, finding.SeverityHigh}[n]
 		sev = min(sev, p.most)
 	case unknown:
-		rule, title = "unknown-service", "an open port answers with something cops does not know"
+		rule, title = "unknown-service", "an open port did not answer as a service cops knows"
 		fix = "find out what listens on the port and close it if nobody needs it"
 		sev, conf = finding.SeverityInfo, finding.ConfidenceLow
 	default:

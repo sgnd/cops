@@ -228,6 +228,23 @@ func TestRunFailsWhenItCannotLook(t *testing.T) {
 	}
 }
 
+// A run cut short during its last probe is not a finished run.
+func TestRunCanceledDuringTheLastProbe(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e := New(Config{})
+	dials := 0
+	e.dial = func(context.Context, string, string) (net.Conn, error) {
+		if dials++; dials == len(probes) {
+			cancel()
+		}
+		return nil, syscall.ECONNREFUSED
+	}
+	if _, err := e.Run(ctx, engine.Target{Root: "127.0.0.1"}); err == nil || dials != len(probes) {
+		t.Errorf("err = %v after %d dials, want an error after %d", err, dials, len(probes))
+	}
+}
+
 // Port 9100 is also the raw port of printers: they would print the question.
 func TestNoProbeOfAPrinterPort(t *testing.T) {
 	for _, p := range Ports() {
