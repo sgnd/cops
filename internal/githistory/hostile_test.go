@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -137,6 +138,59 @@ func TestDeepFoldersEnd(t *testing.T) {
 	point(t, dir, put(t, dir, "commit", commitOf(h)))
 	if _, err := tryEach(dir, ignore); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("%v", err)
+	}
+}
+
+// Large folders inside each other may not all be held.
+func TestLargeNestedFoldersEnd(t *testing.T) {
+	dir := made(t)
+	h, mode := put(t, dir, "blob", []byte("x")), "100644"
+	for range 4 {
+		h, mode = put(t, dir, "tree", append(entryOf(mode, "d", h), make([]byte, 40<<20)...)), "40000"
+	}
+	point(t, dir, put(t, dir, "commit", commitOf(h)))
+	if _, err := tryEach(dir, ignore); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("%v", err)
+	}
+}
+
+// Folders beside each other are not held together.
+func TestFoldersBesideEachOtherAreRead(t *testing.T) {
+	old := maxHeld
+	maxHeld = 1000
+	defer func() { maxHeld = old }()
+	dir := made(t)
+	var top []byte
+	for i := range 20 {
+		b := put(t, dir, "blob", []byte{byte(i)})
+		top = append(top, entryOf("40000", fmt.Sprint(i), put(t, dir, "tree", entryOf("100644", strings.Repeat("n", 100), b)))...)
+	}
+	point(t, dir, put(t, dir, "commit", commitOf(put(t, dir, "tree", top))))
+	if _, err := tryEach(dir, ignore); err != nil {
+		t.Error(err)
+	}
+}
+
+// An index that says it is far larger than its objects is not read in.
+func TestAHugeIndexIsNotReadIn(t *testing.T) {
+	dir := made(t)
+	h := nameOf("blob", []byte("x"))
+	writePack(t, dir, []packed{{name: h, kind: kindBlob, data: []byte("x")}})
+	fileIn(t, dir, h)
+	if _, err := tryEach(dir, ignore); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(filepath.Join(dir, ".git", "objects", "pack", "pack-x.idx"), 400<<20); err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if _, err := tryEach(dir, ignore); !errors.Is(err, ErrDamaged) {
+		t.Errorf("%v", err)
+	}
+	runtime.ReadMemStats(&after)
+	if n := after.TotalAlloc - before.TotalAlloc; n > 50<<20 {
+		t.Errorf("%d bytes were taken", n)
 	}
 }
 
@@ -351,6 +405,18 @@ func TestALargeFileInADelta(t *testing.T) {
 		return err
 	}); err != nil || n != 1 {
 		t.Errorf("%d, %v", n, err)
+	}
+}
+
+// The text of a delta itself can be a bomb.
+func TestAHugeDeltaIsNotUnpacked(t *testing.T) {
+	dir := made(t)
+	base := nameOf("blob", []byte("x"))
+	writePack(t, dir, []packed{{name: base, kind: kindBlob, data: []byte("x")}, {name: hash{1}, kind: kindRefDelta, base: base, data: make([]byte, maxObject+10)}})
+	fileIn(t, dir, hash{1})
+	n := 0
+	if _, err := tryEach(dir, func(Version, []byte) { n++ }); err != nil || n != 0 {
+		t.Errorf("%d read, %v", n, err)
 	}
 }
 

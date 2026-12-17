@@ -141,7 +141,6 @@ func (e *Engine) scanHistory(ctx context.Context, root string, s *tally) error {
 	s.sum.Commits = st.Commits
 	s.sum.Missing = st.Missing
 	s.sum.NotRegular += st.Links
-	s.sum.Unsupported += st.Tagged
 	return nil
 }
 
@@ -258,7 +257,7 @@ func (e *Engine) checkRule(r *rule, at place, content, lower []byte, s *tally) e
 			s.sum.Allowed++
 			return nil
 		}
-		return e.add(r, at, 1, nil, s)
+		return e.add(r, at, 1, nil, new(int), s)
 	}
 	if len(r.keywords) > 0 && !slices.ContainsFunc(r.keywords, func(k string) bool { return bytes.Contains(lower, []byte(k)) }) {
 		return nil
@@ -290,20 +289,16 @@ func (e *Engine) checkRule(r *rule, at place, content, lower []byte, s *tally) e
 		}
 		line += bytes.Count(content[lineAt:start], []byte{'\n'})
 		lineAt = start
-		if reported == e.maxRule {
-			s.sum.Capped++
-			continue
-		}
-		reported++
-		if err := e.add(r, at, line, value, s); err != nil {
+		if err := e.add(r, at, line, value, &reported, s); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// add makes the finding, unless .gitleaksignore drops it.
-func (e *Engine) add(r *rule, at place, line int, value []byte, s *tally) error {
+// add makes the finding, unless .gitleaksignore drops it, the history has it
+// already, or the rule has reported as many as it may in this file.
+func (e *Engine) add(r *rule, at place, line int, value []byte, reported *int, s *tally) error {
 	key := at.file + ":" + r.id + ":" + strconv.Itoa(line)
 	if s.ign[key] || at.commit != "" && s.ign[at.commit+":"+key] {
 		s.sum.Ignored++
@@ -317,8 +312,15 @@ func (e *Engine) add(r *rule, at place, line int, value []byte, s *tally) error 
 		if s.past[f.ID] {
 			return nil
 		}
-		s.past[f.ID] = true
 		f.Locations[0].Commit = at.commit
+	}
+	if *reported == e.maxRule {
+		s.sum.Capped++
+		return nil
+	}
+	*reported++
+	if at.commit != "" {
+		s.past[f.ID] = true
 	}
 	f.Severity = finding.SeverityHigh
 	f.Confidence = finding.ConfidenceMedium

@@ -146,6 +146,7 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, planned []f
 		return Result{}, internalErr(err)
 	}
 	d := checkData{Team: team, NotBuilt: planned, Findings: rep.Findings, Notes: append([]string{}, notes...)}
+	history := f.set.Lookup("history") != nil && f.set.Lookup("history").Value.String() == "true"
 	var named []finding.Kind
 	if f.only != "" {
 		named = kinds
@@ -160,6 +161,9 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, planned []f
 		}
 		if k.Kind == finding.KindSecret && k.Counts[engine.CountUnsupported] > 0 {
 			d.Notes = append(d.Notes, "secret: text files in UTF-16 are not read yet; save them as UTF-8 to check them")
+		}
+		if k.Kind == finding.KindSecret && history && k.Status == engine.StatusOK && k.Counts[engine.CountCommits] == 0 {
+			d.Notes = append(d.Notes, "secret: no commit was read; the git history has none, or this folder does not have it")
 		}
 		if k.Kind == finding.KindSecret && k.Counts[engine.CountMissing] > 0 {
 			d.Notes = append(d.Notes, "secret: part of the git history is not in this folder, as in a shallow clone; get all of it (git fetch --unshallow) to check it")

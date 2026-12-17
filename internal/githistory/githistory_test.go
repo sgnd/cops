@@ -117,6 +117,9 @@ func busy(t *testing.T) string {
 	// Kept by another worktree only.
 	other := filepath.Join(t.TempDir(), "other")
 	git(t, dir, "worktree", "add", "-q", "--detach", other)
+	write(t, other, "bisect.txt", "only at a ref of the other worktree")
+	git(t, other, "update-ref", "refs/worktree/x", save(t, other, "ref"))
+	git(t, other, "reset", "-q", "--hard", "HEAD~1")
 	write(t, other, "elsewhere.txt", "only in the other worktree")
 	save(t, other, "elsewhere")
 	return dir
@@ -199,7 +202,7 @@ func same(a, b map[string][]string) bool {
 func TestEachGivesWhatGitHas(t *testing.T) {
 	dir := busy(t)
 	want, commits := oracle(t, dir)
-	if len(want["a/big.txt"]) < 13 || want["tagged.txt"] == nil || want["remote.txt"] == nil || want["elsewhere.txt"] == nil || len(want["empty"]) != 3 {
+	if len(want["a/big.txt"]) < 13 || want["tagged.txt"] == nil || want["remote.txt"] == nil || want["elsewhere.txt"] == nil || want["bisect.txt"] == nil || len(want["empty"]) != 3 {
 		t.Fatal("the fixture does not hold what the test is for")
 	}
 	checks := func(name string) {
@@ -208,7 +211,7 @@ func TestEachGivesWhatGitHas(t *testing.T) {
 		if !same(got, want) {
 			t.Errorf("%s: the history differs from what git has", name)
 		}
-		if st.Commits != commits || st.Missing != 0 || st.Links != 1 || st.Tagged != 0 {
+		if st.Commits != commits || st.Missing != 0 || st.Links != 1 {
 			t.Errorf("%s: %+v, want %d commits and one link", name, st, commits)
 		}
 	}
@@ -298,14 +301,14 @@ func TestWhatIsMissingIsCounted(t *testing.T) {
 	}
 }
 
-func TestATagOnAFileIsCountedAndOnAFolderRead(t *testing.T) {
+func TestATagOnAFileOrAFolderIsRead(t *testing.T) {
 	dir := newRepo(t)
 	write(t, dir, "d/f", "x")
 	save(t, dir, "one")
 	git(t, dir, "tag", "file", "HEAD:d/f")
 	git(t, dir, "tag", "folder", "HEAD:d")
 	got, st := each(t, dir)
-	if st.Tagged != 1 || len(got["f"]) != 1 || len(got["d/f"]) != 1 {
+	if st != (Stats{Commits: 1}) || !slices.Equal(got[TaggedFile], []string{"x"}) || len(got["f"]) != 1 || len(got["d/f"]) != 1 {
 		t.Errorf("%v %+v", got, st)
 	}
 }
@@ -377,7 +380,28 @@ func TestGitFilesThatLeadElsewhereAreRefused(t *testing.T) {
 			write(t, dir, "x/commondir", vgit+"\n")
 			write(t, dir, "x/HEAD", "ref: refs/heads/main\n")
 		},
-		"no gitdir": func(dir string) { write(t, dir, ".git", vgit) },
+		"a made-up folder with the name of a worktree": func(dir string) {
+			write(t, dir, ".git", "gitdir: other\n")
+			write(t, dir, "other/gitdir", "../.git\n")
+			write(t, dir, "other/commondir", vgit+"\n")
+			write(t, dir, "other/HEAD", "ref: refs/heads/main\n")
+		},
+		"a path that is cleaned and followed differently": func(dir string) {
+			real, err := filepath.EvalSymlinks(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(vgit, "objects"), filepath.Join(real, "link")); err != nil {
+				t.Fatal(err)
+			}
+			write(t, real, ".git", "gitdir: "+real+"/worktrees/x\n")
+			write(t, real, "worktrees/x/gitdir", real+"/.git\n")
+			write(t, real, "worktrees/x/commondir", real+"/link/..\n")
+			write(t, real, "worktrees/x/HEAD", "ref: refs/heads/main\n")
+		},
+		"another machine":                       func(dir string) { write(t, dir, ".git", "gitdir: //host/share\n") },
+		"another machine, as Windows writes it": func(dir string) { write(t, dir, ".git", "gitdir: \\\\host\\share\n") },
+		"no gitdir":                             func(dir string) { write(t, dir, ".git", vgit) },
 		"a link": func(dir string) {
 			if err := os.Symlink(vgit, filepath.Join(dir, ".git")); err != nil {
 				t.Fatal(err)
@@ -409,6 +433,14 @@ func TestGitFilesThatLeadElsewhereAreRefused(t *testing.T) {
 	}
 }
 
+func TestAPathToAnotherMachineIsNotFollowed(t *testing.T) {
+	for _, p := range []string{`//host/share`, `\\host\share`, `/\host/share`} {
+		if got, err := resolve("/x", p); !errors.Is(err, ErrPlace) {
+			t.Errorf("%s: %q, %v", p, got, err)
+		}
+	}
+}
+
 func TestFormatsThatAreNotReadAreRefused(t *testing.T) {
 	if _, err := Open(t.TempDir()); !errors.Is(err, ErrNone) {
 		t.Errorf("no repository: %v", err)
@@ -423,10 +455,12 @@ func TestFormatsThatAreNotReadAreRefused(t *testing.T) {
 	if _, err := tryEach(dir, func(Version, []byte) {}); !errors.Is(err, ErrFormat) {
 		t.Errorf("SHA-256 packed: %v", err)
 	}
-	dir = newRepo(t)
-	write(t, dir, ".git/reftable/tables.list", "")
-	if _, err := Open(dir); !errors.Is(err, ErrFormat) {
-		t.Errorf("reftable: %v", err)
+	for _, name := range []string{"reftable/tables.list", "commondir", "info/grafts"} {
+		dir = newRepo(t)
+		write(t, dir, ".git/"+name, "../elsewhere\n")
+		if _, err := Open(dir); !errors.Is(err, ErrFormat) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 	dir = newRepo(t)
 	write(t, dir, "f", "x")
@@ -450,6 +484,55 @@ func TestAFileThatIsNoRefIsPassedOver(t *testing.T) {
 	write(t, dir, ".git/refs/heads/broken", "not a name\n")
 	if _, err := tryEach(dir, func(Version, []byte) {}); !errors.Is(err, ErrDamaged) {
 		t.Errorf("a broken ref: %v", err)
+	}
+}
+
+// A folder that git does not take for a repository is not an empty one.
+func TestABrokenHeadIsRefused(t *testing.T) {
+	for name, head := range map[string]string{"none": "", "words": "main", "outside refs": "ref: KEEP_HEAD"} {
+		dir := t.TempDir()
+		write(t, dir, ".git/objects/x", "")
+		if head != "" {
+			write(t, dir, ".git/HEAD", head+"\n")
+		}
+		if _, err := Open(dir); !errors.Is(err, ErrDamaged) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestARefThatCannotBeFollowedIsNotQuiet(t *testing.T) {
+	dir := newRepo(t)
+	write(t, dir, "f", "x")
+	save(t, dir, "one")
+	write(t, dir, ".git/refs/remotes/origin/HEAD", "ref: refs/remotes/origin/gone\n") // usual
+	if _, st := each(t, dir); st.Missing != 0 || st.Commits != 1 {
+		t.Errorf("a stale ref: %+v", st)
+	}
+	write(t, dir, ".git/refs/heads/empty", "")
+	if _, st := each(t, dir); st.Missing != 1 {
+		t.Errorf("an empty ref: %+v", st)
+	}
+	for _, to := range []string{"KEEP_HEAD", "refs/../KEEP_HEAD"} {
+		write(t, dir, ".git/refs/heads/x", "ref: "+to+"\n")
+		if _, err := tryEach(dir, func(Version, []byte) {}); !errors.Is(err, ErrDamaged) {
+			t.Errorf("%s: %v", to, err)
+		}
+	}
+}
+
+// The main folder may stand on a commit that only its HEAD has.
+func TestTheHeadOfTheMainFolderIsReadFromAWorktree(t *testing.T) {
+	dir := newRepo(t)
+	write(t, dir, "f", "x")
+	save(t, dir, "one")
+	other := filepath.Join(t.TempDir(), "other")
+	git(t, dir, "worktree", "add", "-q", "--detach", other)
+	git(t, dir, "checkout", "-q", "--detach")
+	write(t, dir, "onlymain.txt", "x")
+	save(t, dir, "two")
+	if got, _ := each(t, other); len(got["onlymain.txt"]) != 1 {
+		t.Errorf("%v", got)
 	}
 }
 

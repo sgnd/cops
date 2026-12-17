@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"sort"
 	"testing"
 	"time"
@@ -406,5 +407,17 @@ func TestMergeTimesAreUTC(t *testing.T) {
 		if got.FirstSeen.Location() != time.UTC || got.LastSeen.Location() != time.UTC {
 			t.Errorf("seen times are not UTC: %v .. %v", got.FirstSeen, got.LastSeen)
 		}
+	}
+}
+
+// Places that differ in the commit only keep one order.
+func TestMergeOrdersByCommit(t *testing.T) {
+	mk := func(c string) Finding {
+		return Finding{ID: "x", Locations: []Location{{File: "f", Line: 1, Commit: c}}}
+	}
+	ab, err1 := Merge(mk("a"), mk("b"))
+	ba, err2 := Merge(mk("b"), mk("a"))
+	if err1 != nil || err2 != nil || len(ab.Locations) != 2 || !slices.Equal(ab.Locations, ba.Locations) {
+		t.Errorf("%d and %d places, %v %v", len(ab.Locations), len(ba.Locations), err1, err2)
 	}
 }

@@ -316,6 +316,13 @@ func TestBlueCheckReadsTheGitHistory(t *testing.T) {
 		t.Errorf("shallow: exit %d, %s", code, stdout)
 	}
 
+	// An empty history is said to be one.
+	empty := tree(t, nil)
+	gitIn(t, empty, "init", "-q")
+	if code, _, stdout = check(t, "blue", "check", "--history", empty); code != out.ExitOK || !strings.Contains(stdout, "no commit was read") {
+		t.Errorf("no commits: exit %d, %s", code, stdout)
+	}
+
 	// No repository: said plainly, not a clean answer.
 	r = run(t, true, "blue", "check", "--history", tree(t, nil))
 	if e := decode(t, r.stdout); r.code != out.ExitError || e.Error == nil || e.Error.Code != "HISTORY" {

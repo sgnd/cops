@@ -3,18 +3,21 @@
 // no setting or hook of the repository runs, and it writes nothing.
 //
 // Read are loose objects and pack files (index version 2) with SHA-1 names.
-// The history is every commit that HEAD, a branch, a remote branch, a tag or
-// the stash reaches. A repository with SHA-256 names or reftable refs is
-// refused.
+// The history is every commit that a branch, a remote branch, a tag, the
+// stash, or the HEAD or a ref of any worktree reaches. A repository with
+// SHA-256 names or reftable refs is refused.
 //
-// Not read, so a secret there is not seen: commits only the reflog still
-// knows, the text of commits and tags, submodules, and links.
+// Not read, so a secret there is not seen: commits that only the reflog or a
+// file such as ORIG_HEAD still knows, the text of commits and tags,
+// submodules, and links.
 //
 // The repository may be hostile. Everything is opened under the .git folder
 // and no link leads out of it; a list of other object folders (alternates)
-// is not followed. A .git file is followed only to a worktree that points
-// back at it. Every object is checked against its name. Sizes, depths and
-// the number of entries are bounded, and ctx is looked at for every object.
+// is not followed, and neither are commondir in a .git folder and grafts:
+// such a repository is refused. A .git file is followed only to a worktree
+// that points back at it and that its repository lists. Every object is
+// checked against its name. Sizes, depths, the number of entries and what is
+// held at once are bounded, and ctx is looked at for every object.
 package githistory
 
 import (
@@ -25,6 +28,7 @@ import (
 	"hash/maphash"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -44,6 +48,10 @@ const (
 // path, and the commits. A test sets it lower.
 var maxEntries = 10_000_000
 
+// maxHeld bounds the bytes of the folders that are open at once, one in the
+// other. A test sets it lower.
+var maxHeld = 128 << 20
+
 // The errors are fixed text: no path, no content.
 var (
 	ErrNone     = errors.New("git history: the folder has no .git")
@@ -57,10 +65,13 @@ var (
 
 type hash [20]byte
 
+// TaggedFile is the path given to a file that a tag names by itself.
+const TaggedFile = "file-without-a-path"
+
 // Version is one version of a file, given once for each path it had.
 type Version struct {
 	Path   string // relative to the top of the repository, with forward slashes
-	Commit string // a commit that has it, none of whose parents were read before without it
+	Commit string // the first commit that has it; the object itself when only a tag names it
 
 	ctx  context.Context // of the Each that gave it
 	repo *Repo
@@ -72,7 +83,6 @@ type Stats struct {
 	Commits int
 	Missing int // objects that are not here, as in a shallow or partial clone
 	Links   int // links and submodules, not read
-	Tagged  int // files a tag names by itself, with no path to check them by, not read
 }
 
 // Repo is an open repository.
@@ -80,6 +90,7 @@ type Repo struct {
 	common *os.Root // the .git folder with the objects
 	own    *os.Root // the folder with HEAD; another one in a worktree
 	packs  []*pack
+	opened bool // the packs are
 	cache  cache
 }
 
@@ -93,84 +104,115 @@ func Open(root string) (*Repo, error) {
 	case err != nil:
 		return nil, ErrPlace
 	}
-	own, common := dotgit, dotgit
-	if info.Mode().IsRegular() {
-		if own, common, err = worktree(dotgit, info); err != nil {
+	r := &Repo{}
+	switch {
+	case info.IsDir():
+		if r.common, err = os.OpenRoot(dotgit); err != nil {
+			return nil, ErrPlace
+		}
+		r.own = r.common
+	case info.Mode().IsRegular():
+		if err := r.openWorktree(dotgit, info); err != nil {
+			r.Close()
 			return nil, err
 		}
-	} else if !info.IsDir() {
+	default:
 		return nil, ErrPlace
 	}
-	r := &Repo{}
-	if r.common, err = os.OpenRoot(common); err != nil {
-		return nil, ErrPlace
+	// Each of these gives a repository another history than its own refs and
+	// objects say; git follows them.
+	for _, name := range []string{"reftable", "commondir", filepath.Join("info", "grafts")} {
+		if _, err := r.common.Lstat(name); !errors.Is(err, fs.ErrNotExist) {
+			r.Close()
+			return nil, ErrFormat
+		}
 	}
-	if r.own, err = os.OpenRoot(own); err != nil {
-		r.Close()
-		return nil, ErrPlace
-	}
-	if _, err := r.common.Lstat("reftable"); err == nil {
-		r.Close()
-		return nil, ErrFormat
-	}
-	if err := r.openPacks(); err != nil {
-		r.Close()
-		return nil, err
+	for _, o := range []*os.Root{r.own, r.common} {
+		if _, err := readHead(o); err != nil {
+			r.Close()
+			return nil, err
+		}
 	}
 	return r, nil
 }
 
-// worktree follows the .git file of a worktree to its own folder and the
-// one it shares. A repository can write any path in that file, so the
-// folder must name this .git file back, as git writes it.
-func worktree(dotgit string, info fs.FileInfo) (own, common string, err error) {
+// readHead is what HEAD holds: the name of an object or "ref: refs/...".
+func readHead(o *os.Root) (string, error) {
+	b, err := small(o, "HEAD")
+	if err != nil {
+		return "", err
+	}
+	s := strings.TrimSpace(string(b))
+	if name, ok := strings.CutPrefix(s, "ref:"); ok {
+		if name = strings.TrimSpace(name); !strings.HasPrefix(name, "refs/") {
+			return "", ErrDamaged
+		}
+		return "ref: " + name, nil
+	}
+	_, err = parseHash(s)
+	return s, err
+}
+
+// openWorktree follows the .git file of a worktree to its own folder and the
+// one it shares. A repository can write any path in that file, so the folder
+// must name this .git file back, as git writes it, and be one of the
+// worktrees of the repository it shares.
+func (r *Repo) openWorktree(dotgit string, info fs.FileInfo) error {
 	if info.Size() > 4096 {
-		return "", "", ErrPlace
+		return ErrPlace
 	}
 	b, err := os.ReadFile(dotgit)
 	if err != nil {
-		return "", "", ErrPlace
+		return ErrPlace
 	}
-	own, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir: ")
+	line, ok := strings.CutPrefix(string(b), "gitdir: ")
 	if !ok {
-		return "", "", ErrPlace
+		return ErrPlace
 	}
-	if !filepath.IsAbs(own) {
-		own = filepath.Join(filepath.Dir(dotgit), own)
+	own, err := resolve(filepath.Dir(dotgit), line)
+	if err != nil {
+		return err
 	}
-	line := func(name string) (string, bool) {
-		p := filepath.Join(own, name)
-		i, err := os.Lstat(p)
-		if err != nil || !i.Mode().IsRegular() || i.Size() > 4096 {
-			return "", false
+	if r.own, err = os.OpenRoot(own); err != nil {
+		return ErrPlace
+	}
+	var paths [2]string
+	for i, name := range []string{"gitdir", "commondir"} {
+		b, err := small(r.own, name)
+		if err != nil || len(b) == 0 || len(b) > 4096 {
+			return ErrPlace
 		}
-		b, err := os.ReadFile(p)
-		s := strings.TrimSpace(string(b))
-		if err != nil || s == "" {
-			return "", false
+		if paths[i], err = resolve(own, string(b)); err != nil {
+			return err
 		}
-		if !filepath.IsAbs(s) {
-			s = filepath.Join(own, s)
-		}
-		return s, true
 	}
-	back, ok1 := line("gitdir")
-	common, ok2 := line("commondir")
-	if !ok1 || !ok2 {
-		return "", "", ErrPlace
+	if there, err := os.Lstat(paths[0]); err != nil || !os.SameFile(info, there) {
+		return ErrPlace
 	}
-	there, err := os.Lstat(back)
-	if err != nil || !os.SameFile(info, there) {
-		return "", "", ErrPlace
+	if r.common, err = os.OpenRoot(paths[1]); err != nil {
+		return ErrPlace
 	}
-	// And it must be one of the worktrees of the repository it shares: a
-	// folder made up for this could name any other repository.
-	a, err1 := os.Stat(filepath.Dir(own))
-	b1, err2 := os.Stat(filepath.Join(common, "worktrees"))
-	if err1 != nil || err2 != nil || !os.SameFile(a, b1) {
-		return "", "", ErrPlace
+	// A path can lead through links, so the folders that were opened are
+	// compared, not their names.
+	mine, err1 := r.own.Stat(".")
+	listed, err2 := r.common.Stat(filepath.Join("worktrees", filepath.Base(own)))
+	if err1 != nil || err2 != nil || !os.SameFile(mine, listed) {
+		return ErrPlace
 	}
-	return own, common, nil
+	return nil
+}
+
+// resolve is a path that a .git file or a worktree holds, seen from dir. A path to another machine,
+// which Windows opens over the network, is refused before it is touched.
+func resolve(dir, p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if strings.HasPrefix(strings.ReplaceAll(p, `\`, "/"), "//") {
+		return "", ErrPlace
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(dir, p)
+	}
+	return p, nil
 }
 
 // Close closes the files.
@@ -180,7 +222,7 @@ func (r *Repo) Close() {
 	}
 	for _, o := range []*os.Root{r.common, r.own} {
 		if o != nil {
-			o.Close()
+			_ = o.Close() // without a worktree it is one folder, closed twice
 		}
 	}
 }
@@ -232,7 +274,7 @@ func parseHash(s string) (hash, error) {
 
 // tips are the objects the refs name: HEAD first, then the rest by the name
 // of the ref.
-func (r *Repo) tips(ctx context.Context) ([]hash, error) {
+func (r *Repo) tips(ctx context.Context, st *Stats) ([]hash, error) {
 	refs := map[string]string{}
 	packed, err := small(r.common, "packed-refs")
 	if err != nil {
@@ -249,52 +291,22 @@ func (r *Repo) tips(ctx context.Context) ([]hash, error) {
 		}
 		refs[name] = id
 	}
-	for _, o := range []*os.Root{r.common, r.own} {
-		err := fs.WalkDir(o.FS(), "refs", func(p string, d fs.DirEntry, err error) error {
-			if cerr := ctx.Err(); cerr != nil {
-				return cerr
-			}
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
-			if err != nil {
-				return ErrDamaged
-			}
-			// Git gives no ref such a name; a system may leave such a file.
-			if d.IsDir() || strings.HasSuffix(p, ".lock") || strings.HasPrefix(d.Name(), ".") {
-				return nil
-			}
-			b, err := small(o, filepath.FromSlash(p))
-			if err != nil {
-				return err
-			}
-			if s := strings.TrimSpace(string(b)); s != "" {
-				refs[p] = s
-			}
-			return nil
-		})
+	if err := readRefs(ctx, r.common, "refs", refs); err != nil {
+		return nil, err
+	}
+	// A worktree, the main one too, may stand on a commit no branch has, and
+	// has a few refs of its own.
+	var ids []string
+	for _, o := range []*os.Root{r.own, r.common} {
+		id, err := readHead(o)
 		if err != nil {
 			return nil, err
 		}
+		if name, ok := strings.CutPrefix(id, "ref: "); ok && refs[name] != "" {
+			id = refs[name]
+		}
+		ids = append(ids, id)
 	}
-	head, err := small(r.own, "HEAD")
-	if err != nil {
-		return nil, err
-	}
-	first := strings.TrimSpace(string(head))
-	if name, ok := strings.CutPrefix(first, "ref: "); ok {
-		first = refs[strings.TrimSpace(name)] // not there before the first commit
-	}
-	ids := []string{first}
-	names := make([]string, 0, len(refs))
-	for n := range refs {
-		names = append(names, n)
-	}
-	slices.Sort(names)
-	for _, n := range names {
-		ids = append(ids, refs[n])
-	}
-	// Another worktree may stand on a commit no branch has.
 	trees, err := fs.ReadDir(r.common.FS(), "worktrees")
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, ErrDamaged
@@ -303,11 +315,18 @@ func (r *Repo) tips(ctx context.Context) ([]hash, error) {
 		if !d.IsDir() {
 			continue
 		}
-		b, err := small(r.common, filepath.Join("worktrees", d.Name(), "HEAD"))
+		dir := "worktrees/" + d.Name()
+		b, err := small(r.common, filepath.FromSlash(dir+"/HEAD"))
 		if err != nil {
 			return nil, err
 		}
-		ids = append(ids, strings.TrimSpace(string(b)))
+		refs[dir+"/HEAD"] = strings.TrimSpace(string(b))
+		if err := readRefs(ctx, r.common, dir+"/refs", refs); err != nil {
+			return nil, err
+		}
+	}
+	for _, n := range slices.Sorted(maps.Keys(refs)) {
+		ids = append(ids, refs[n])
 	}
 	// The stash keeps its older entries in its log.
 	log, err := small(r.common, filepath.Join("logs", "refs", "stash"))
@@ -321,8 +340,16 @@ func (r *Repo) tips(ctx context.Context) ([]hash, error) {
 	}
 	var out []hash
 	for _, id := range ids {
-		if id == "" || strings.HasPrefix(id, "ref: ") {
-			continue // the ref it names is in the list too
+		if id == "" {
+			st.Missing++ // a crash can leave an empty ref: what it named is lost
+			continue
+		}
+		if name, ok := strings.CutPrefix(id, "ref:"); ok {
+			// Another ref, which is in the list too when it is there.
+			if name = strings.TrimSpace(name); !strings.HasPrefix(name, "refs/") || strings.Contains(name, "..") {
+				return nil, ErrDamaged
+			}
+			continue
 		}
 		h, err := parseHash(id)
 		if err != nil {
@@ -333,15 +360,44 @@ func (r *Repo) tips(ctx context.Context) ([]hash, error) {
 	return out, nil
 }
 
+// readRefs adds the refs in files under dir to refs.
+func readRefs(ctx context.Context, o *os.Root, dir string, refs map[string]string) error {
+	return fs.WalkDir(o.FS(), dir, func(p string, d fs.DirEntry, err error) error {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return ErrDamaged
+		}
+		// Git gives no ref such a name; a system may leave such a file.
+		if d.IsDir() || strings.HasSuffix(p, ".lock") || strings.HasPrefix(d.Name(), ".") {
+			return nil
+		}
+		b, err := small(o, filepath.FromSlash(p))
+		if err != nil {
+			return err
+		}
+		refs[p] = strings.TrimSpace(string(b))
+		return nil
+	})
+}
+
 type commit struct {
 	id, tree hash
+	file     bool // a tag names a file by itself: id, with no tree
 }
 
 // commits lists the commits the tips reach, parents before children, and
 // the trees and files a tag names by itself.
 func (r *Repo) commits(ctx context.Context, st *Stats) (list []commit, err error) {
-	tips, err := r.tips(ctx)
+	tips, err := r.tips(ctx, st)
 	if err != nil {
+		return nil, err
+	}
+	if err := r.openPacks(ctx); err != nil {
 		return nil, err
 	}
 	shallow := map[hash]bool{}
@@ -401,9 +457,9 @@ func (r *Repo) commits(ctx context.Context, st *Stats) (list []commit, err error
 			}
 			stack = append(stack, step{id: h})
 		case kindTree:
-			list = append(list, commit{s.id, s.id}) // a tag on a tree
+			list = append(list, commit{id: s.id, tree: s.id}) // a tag on a tree
 		case kindBlob:
-			st.Tagged++
+			list = append(list, commit{id: s.id, file: true})
 		case kindCommit:
 			c := &commit{id: s.id}
 			if c.tree, err = parseHash(field(data, "tree")); err != nil {
@@ -464,6 +520,7 @@ type walk struct {
 	seen map[entry]bool
 	st   *Stats
 	fn   func(Version) error
+	held int // bytes of the folders from the top to the one that is read
 }
 
 // Each calls fn for every version of every file, older commits first. A
@@ -476,7 +533,15 @@ func (r *Repo) Each(ctx context.Context, fn func(Version) error) (Stats, error) 
 	}
 	w := &walk{ctx: ctx, repo: r, seed: maphash.MakeSeed(), seen: map[entry]bool{}, st: &st, fn: fn}
 	for _, c := range list {
-		st.Commits++
+		if c.file {
+			if err := w.file(entry{id: c.id}, TaggedFile, hex.EncodeToString(c.id[:])); err != nil {
+				return st, err
+			}
+			continue
+		}
+		if c.tree != c.id { // else it is a folder that a tag names
+			st.Commits++
+		}
 		if err := w.tree(entry{c.tree, 0}, "", hex.EncodeToString(c.id[:]), 0); err != nil {
 			return st, err
 		}
@@ -517,6 +582,10 @@ func (w *walk) tree(e entry, dir, commit string, depth int) error {
 	if kind != kindTree {
 		return ErrDamaged
 	}
+	if w.held += len(data); w.held > maxHeld {
+		return ErrTooLarge
+	}
+	defer func(n int) { w.held -= n }(len(data))
 	for len(data) > 0 {
 		mode, rest, ok1 := bytes.Cut(data, []byte(" "))
 		name, rest, ok2 := bytes.Cut(rest, []byte{0})
@@ -543,27 +612,27 @@ func (w *walk) tree(e entry, dir, commit string, depth int) error {
 				w.st.Links++
 			}
 		default:
-			ok, err := w.first(child)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				continue
-			}
-			if err := w.ctx.Err(); err != nil {
-				return err
-			}
-			err = w.fn(Version{Path: dir + string(name), Commit: commit, ctx: w.ctx, repo: w.repo, id: child.id})
-			if errors.Is(err, errMissing) {
-				w.st.Missing++
-				continue
-			}
-			if err != nil {
+			if err := w.file(child, dir+string(name), commit); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func (w *walk) file(e entry, path, commit string) error {
+	if ok, err := w.first(e); !ok {
+		return err
+	}
+	if err := w.ctx.Err(); err != nil {
+		return err
+	}
+	err := w.fn(Version{Path: path, Commit: commit, ctx: w.ctx, repo: w.repo, id: e.id})
+	if errors.Is(err, errMissing) {
+		w.st.Missing++
+		return nil
+	}
+	return err
 }
 
 func (w *walk) pathHash(dir uint64, name []byte) uint64 {
@@ -580,7 +649,7 @@ func goodName(b []byte) bool {
 }
 
 // Read returns the content of the file when it is at most max bytes. When it
-// is larger it returns false and the first bytes, at most head, or none when
+// is larger, or cannot be built within the limits, it returns false and the first bytes, at most head, or none when
 // they cannot be had within the limits. The content may be shared:
 // do not change it. An error must be handed back to Each.
 func (v Version) Read(max int64, head int) ([]byte, bool, error) {

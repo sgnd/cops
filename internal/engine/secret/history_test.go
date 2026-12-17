@@ -104,10 +104,13 @@ func TestHistoryLetsThroughByCommit(t *testing.T) {
 	one := commitAll(t, dir, map[string]string{"a.txt": tok("0001") + "\n"})
 	two := commitAll(t, dir, map[string]string{"a.txt": tok("0002") + "\n"})
 	commitAll(t, dir, map[string]string{"a.txt": "clean\n"})
-	names := map[string]string{one: "one", two: "two"}
+	names := map[string]string{"": "now", one: "one", two: "two"}
+	if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte(tok("0003")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	cfg := Config{Rules: []byte(testRules + "[[rules.allowlists]]\ncommits = ['', '" + strings.ToUpper(one) + "']\n"), History: true}
 	fs, sum := scan(t, cfg, dir)
-	if got := places(fs, names); !slices.Equal(got, []string{"test-token@a.txt:1@two"}) || sum.Allowed != 1 {
+	if got := places(fs, names); !slices.Equal(got, []string{"test-token@a.txt:1@two", "test-token@b.txt:1@now"}) || sum.Allowed != 1 {
 		t.Errorf("allowlist: %v %+v", got, sum)
 	}
 
@@ -116,7 +119,7 @@ func TestHistoryLetsThroughByCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	fs, sum = scan(t, cfg, dir)
-	if got := places(fs, names); !slices.Equal(got, []string{"test-token@a.txt:1@one"}) || sum.Ignored != 1 || sum.IgnoreOther != 0 {
+	if got := places(fs, names); !slices.Equal(got, []string{"test-token@a.txt:1@one", "test-token@b.txt:1@now"}) || sum.Ignored != 1 || sum.IgnoreOther != 0 {
 		t.Errorf("ignore file: %v %+v", got, sum)
 	}
 }
@@ -124,5 +127,20 @@ func TestHistoryLetsThroughByCommit(t *testing.T) {
 func TestHistoryWithoutARepositoryFails(t *testing.T) {
 	if _, _, err := New(Config{History: true}).Scan(context.Background(), t.TempDir()); err == nil {
 		t.Error("no error: the history was not read")
+	}
+}
+
+// Values the history has shown already do not use up the cap in front of a
+// new one.
+func TestKnownValuesDoNotUseUpTheCap(t *testing.T) {
+	dir := t.TempDir()
+	gitIn(t, dir, "init", "-q")
+	one := commitAll(t, dir, map[string]string{"a.txt": tok("0001") + "\n" + tok("0002") + "\n"})
+	two := commitAll(t, dir, map[string]string{"a.txt": tok("0001") + "\n" + tok("0002") + "\n" + tok("0003") + "\n"})
+	commitAll(t, dir, map[string]string{"a.txt": "clean\n"})
+	fs, sum := scan(t, Config{Rules: []byte(testRules), History: true, MaxPerRule: 2}, dir)
+	want := []string{"test-token@a.txt:1@one", "test-token@a.txt:2@one", "test-token@a.txt:3@two"}
+	if got := places(fs, map[string]string{one: "one", two: "two"}); !slices.Equal(got, want) || sum.Capped != 0 {
+		t.Errorf("found %v, %d capped", got, sum.Capped)
 	}
 }

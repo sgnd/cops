@@ -31,9 +31,9 @@ const (
 var kindNames = map[string]int{"commit": kindCommit, "tree": kindTree, "blob": kindBlob, "tag": kindTag}
 
 const (
-	maxIndex  = 1 << 30  // bytes of all pack indexes
-	maxChain  = 4096     // deltas on deltas, one more than git makes
-	cacheSize = 96 << 20 // bytes of objects kept to build others from
+	maxIndex  = 512 << 20 // bytes of all pack indexes
+	maxChain  = 4096      // deltas on deltas, one more than git makes
+	cacheSize = 96 << 20  // bytes of objects kept to build others from
 )
 
 // object returns an object of at most maxObject bytes, checked against its
@@ -146,7 +146,11 @@ type pack struct {
 	count int
 }
 
-func (r *Repo) openPacks() error {
+func (r *Repo) openPacks(ctx context.Context) error {
+	if r.opened {
+		return nil
+	}
+	r.opened = true
 	dir := filepath.Join("objects", "pack")
 	total := 0
 	list, err := fs.ReadDir(r.common.FS(), filepath.ToSlash(dir))
@@ -157,19 +161,20 @@ func (r *Repo) openPacks() error {
 		return ErrDamaged
 	}
 	for _, d := range list {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		base, ok := strings.CutSuffix(d.Name(), ".idx")
 		if !ok {
 			continue
 		}
-		p, err := r.openPack(filepath.Join(dir, base))
+		p, err := r.openPack(filepath.Join(dir, base), int64(maxIndex-total))
 		if err != nil {
 			return err
 		}
 		if p != nil {
 			r.packs = append(r.packs, p)
-			if total += len(p.index); total > maxIndex {
-				return ErrTooLarge
-			}
+			total += len(p.index)
 		}
 	}
 	return nil
@@ -190,17 +195,18 @@ func (r *Repo) openRegular(name string) (*os.File, int64, error) {
 	return f, info.Size(), nil
 }
 
-func (r *Repo) openPack(base string) (*pack, error) {
+func (r *Repo) openPack(base string, max int64) (*pack, error) {
 	idx, size, err := r.openRegular(base + ".idx")
 	if idx == nil {
 		return nil, err
 	}
 	defer idx.Close()
-	if size > maxIndex {
-		return nil, ErrTooLarge
+	if size < namesAt+40 {
+		return nil, ErrDamaged
 	}
-	b, err := io.ReadAll(io.LimitReader(idx, maxIndex))
-	if err != nil || len(b) < 8+256*4+40 {
+	// The head says how many objects there are, so how large it can be.
+	b := make([]byte, namesAt)
+	if _, err := io.ReadFull(idx, b); err != nil {
 		return nil, ErrDamaged
 	}
 	if !bytes.HasPrefix(b, []byte("\xfftOc\x00\x00\x00\x02")) {
@@ -216,7 +222,15 @@ func (r *Repo) openPack(base string) (*pack, error) {
 		last = n
 	}
 	p.count = int(last)
-	if int64(len(b)) < 8+256*4+int64(p.count)*28+40 {
+	if n := int64(p.count); size < namesAt+n*28+40 || size > namesAt+n*36+40 {
+		return nil, ErrDamaged
+	}
+	if size > max {
+		return nil, ErrTooLarge
+	}
+	p.index = make([]byte, size)
+	copy(p.index, b)
+	if _, err := io.ReadFull(idx, p.index[len(b):]); err != nil {
 		return nil, ErrDamaged
 	}
 	if p.f, p.size, err = r.openRegular(base + ".pack"); p.f == nil {
@@ -346,7 +360,6 @@ func (r *Repo) packed(ctx context.Context, p *pack, off, max int64, first int) (
 	var deltas []step
 	var kind int
 	var data []byte
-	tooLarge := int64(0)
 	for at := off; ; {
 		if err := ctx.Err(); err != nil {
 			return 0, 0, nil, err
@@ -365,9 +378,6 @@ func (r *Repo) packed(ctx context.Context, p *pack, off, max int64, first int) (
 				data, err = p.inflate(h, int64(first))
 				return kind, h.size, data, err
 			}
-			if tooLarge > 0 {
-				return kind, tooLarge, nil, nil
-			}
 			if h.size > maxObject {
 				return 0, 0, nil, ErrTooLarge
 			}
@@ -377,29 +387,11 @@ func (r *Repo) packed(ctx context.Context, p *pack, off, max int64, first int) (
 			r.cache.put(cacheKey{p, at}, cached{kind, data})
 			break
 		}
-		if len(deltas) == 0 {
-			// The size of the result is in the first bytes of the delta.
-			b, err := p.inflate(h, min(20, h.size))
-			if err != nil {
-				return 0, 0, nil, err
-			}
-			_, b, _ = varint(b)
-			size, _, ok := varint(b)
-			if !ok {
-				return 0, 0, nil, ErrDamaged
-			}
-			if size > maxObject {
-				tooLarge = size // go on for the kind only
-			}
-		}
-		if len(deltas) >= maxChain || tooLarge == 0 && h.size > maxObject {
+		if len(deltas) >= maxChain || h.size > maxObject {
 			return 0, 0, nil, ErrTooLarge
 		}
 		deltas = append(deltas, step{at, h})
 		at = h.base
-	}
-	if tooLarge > 0 {
-		return kind, tooLarge, nil, nil
 	}
 	for i := len(deltas) - 1; i >= 0; i-- {
 		if err := ctx.Err(); err != nil {
