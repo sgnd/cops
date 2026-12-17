@@ -16,10 +16,11 @@ var errYAML = errors.New("not the YAML a package manager writes")
 // it when visit says so; else it passes over all that is indented further.
 // Before every document visit is called with level -1.
 //
-// It does not know the rest of YAML and refuses it where it looks: another
-// indentation, an anchor, an alias, a tag, a merge key, a key in braces. So
-// a file written in another way cannot hold a package that this reader does
-// not see. A full YAML parser was tried and takes minutes for a file of a
+// It does not know the rest of YAML and refuses it: another indentation, an
+// anchor, an alias, a tag, a merge key, a key in braces, and on every line,
+// also those passed over, quotes or brackets that are not closed on it. Only
+// a block scalar (| or >) goes on over lines. So a file written in another
+// way cannot hold a package that this reader does not see. A full YAML parser was tried and takes minutes for a file of a
 // megabyte that is made for it; this one takes time by the size of the file.
 func yamlWalk(src []byte, visit func(level int, key, val string) (into bool, err error)) error {
 	src = bytes.TrimPrefix(src, []byte("\xef\xbb\xbf"))
@@ -35,6 +36,7 @@ func yamlWalk(src []byte, visit func(level int, key, val string) (into bool, err
 	long := ""     // a key that stood on a line of its own, after "? "
 	longAt := -1   // its level, or -1
 	begun := false // whether the document has a key
+	scalar := -1   // lines indented further are the text of a block scalar, or -1
 	key := func(n int, text string) error {
 		k, val, ok := yamlKey(text)
 		if !ok {
@@ -49,17 +51,31 @@ func yamlWalk(src []byte, visit func(level int, key, val string) (into bool, err
 		return err
 	}
 	for l := range strings.Lines(string(src)) {
-		l = strings.TrimRight(l, " \t\n")
+		l = strings.TrimRight(l, " \n")
 		text := strings.TrimLeft(l, " ")
 		indent := len(l) - len(text)
-		if text == "" || (passed >= 0 && indent > passed) || text[0] == '#' {
+		if scalar >= 0 && (text == "" || indent > scalar) {
+			continue
+		}
+		scalar = -1
+		if text == "" || text[0] == '#' {
+			continue
+		}
+		block, ok := yamlLine(text)
+		if !ok {
+			return errYAML
+		}
+		if block {
+			scalar = indent
+		}
+		if passed >= 0 && indent > passed {
 			continue
 		}
 		n := indent / 2
 		if indent%2 != 0 || n > level {
 			return errYAML
 		}
-		if l == "---" && longAt < 0 {
+		if l == "---" {
 			if begun {
 				if _, err := visit(-1, "", ""); err != nil {
 					return err
@@ -194,4 +210,139 @@ func jsonWord(s string) (word, rest string, ok bool) {
 		}
 	}
 	return "", "", false
+}
+
+// yamlLine checks one line, without its indentation, and says whether it
+// ends with the sign of a block scalar. It refuses what could go on over the
+// next line (a quote or a bracket that is not closed), an anchor, an alias,
+// a tag, a directive and a tab.
+func yamlLine(s string) (block, ok bool) {
+	if strings.ContainsRune(s, '\t') {
+		return false, false
+	}
+	var open []byte // the brackets not closed yet
+	start := true   // whether a scalar may start here, else one has ended
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c == ' ' {
+			i++
+			continue
+		}
+		comment := c == '#' && i > 0 && s[i-1] == ' '
+		if comment {
+			return false, len(open) == 0
+		}
+		if !start {
+			// After a quoted scalar, a bracket or a scalar in brackets.
+			switch {
+			case c == ':' && (i+1 == len(s) || strings.IndexByte(" ,]}", s[i+1]) >= 0):
+				start = true
+			case c == ',' && len(open) > 0:
+				start = true
+			case (c == ']' || c == '}') && len(open) > 0 && open[len(open)-1] == c-2:
+				open = open[:len(open)-1]
+			default:
+				return false, false
+			}
+			i++
+			continue
+		}
+		switch {
+		case c == '\'' || c == '"':
+			_, rest, ok := yamlScalar(s[i:])
+			if !ok {
+				return false, false
+			}
+			i, start = len(s)-len(rest), false
+		case c == '{' || c == '[':
+			open = append(open, c)
+			i++
+		case (c == ']' || c == '}') && len(open) > 0:
+			start = false // an empty pair, or a comma before the end
+		case (c == '|' || c == '>') && len(open) == 0:
+			r := s[i+1:]
+			if r != "" && (r[0] == '-' || r[0] == '+') {
+				r = r[1:]
+			}
+			t := strings.TrimLeft(r, " ")
+			return true, t == "" || (t[0] == '#' && len(t) < len(r))
+		case strings.IndexByte("&*!%@`|>]},#", c) >= 0:
+			return false, false
+		case (c == '-' || c == '?' || c == ':') && (i+1 == len(s) || s[i+1] == ' '):
+			if len(open) > 0 {
+				return false, false
+			}
+			i++
+		default:
+			// A plain scalar: in brackets it ends at a comma or a bracket.
+			j := i
+			for ; j < len(s); j++ {
+				d := s[j]
+				end := j+1 == len(s) || s[j+1] == ' '
+				if d == ':' && (end || (len(open) > 0 && strings.IndexByte(",]}", s[j+1]) >= 0)) {
+					break
+				}
+				if d == '#' && s[j-1] == ' ' {
+					break
+				}
+				if len(open) > 0 && strings.IndexByte(",[]{}", d) >= 0 {
+					break
+				}
+			}
+			i, start = j, false
+		}
+	}
+	return false, len(open) == 0
+}
+
+// yamlFlowField returns the field key of a mapping in braces on one line,
+// such as {integrity: sha512-x, type: git}, or "" when it does not have it.
+// A mapping it cannot read, or with the key twice, is refused.
+func yamlFlowField(val, key string) (string, bool) {
+	s, ok := strings.CutPrefix(val, "{")
+	if !ok {
+		return "", false
+	}
+	found, seen := "", false
+	for {
+		s = strings.TrimLeft(s, " ")
+		if rest, ok := strings.CutPrefix(s, "}"); ok {
+			return found, strings.TrimSpace(rest) == ""
+		}
+		var k, v string
+		if s != "" && (s[0] == '"' || s[0] == '\'') {
+			if k, s, ok = yamlScalar(s); !ok {
+				return "", false
+			}
+			if s, ok = strings.CutPrefix(s, ":"); !ok {
+				return "", false
+			}
+		} else if k, s, ok = strings.Cut(s, ": "); !ok {
+			return "", false
+		}
+		s = strings.TrimLeft(s, " ")
+		if s != "" && (s[0] == '"' || s[0] == '\'') {
+			if v, s, ok = yamlScalar(s); !ok {
+				return "", false
+			}
+		} else {
+			i := strings.IndexAny(s, ",}")
+			if i < 0 {
+				return "", false
+			}
+			v, s = strings.TrimRight(s[:i], " "), s[i:]
+		}
+		if k == key {
+			if seen {
+				return "", false
+			}
+			found, seen = v, true
+		}
+		s = strings.TrimLeft(s, " ")
+		if rest, ok := strings.CutPrefix(s, ","); ok {
+			s = rest
+		} else if !strings.HasPrefix(s, "}") {
+			return "", false
+		}
+	}
 }

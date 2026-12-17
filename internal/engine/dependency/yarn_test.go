@@ -102,24 +102,28 @@ __metadata:
 `
 
 func TestYarnLock(t *testing.T) {
-	one := []string{"@fake-scope/fake-b@2.0.0-rc.1", "@fake-scope/fake-real@3.0.0", "fake-a@1.2.3", "fake-any@2.5.0", "fake-web@4.0.0"}
+	one := []string{"@fake-scope/fake-b@2.0.0-rc.1", "@fake-scope/fake-real@3.0.0", "fake-a@1.2.3", "fake-any@2.5.0", "fake-hub@1.0.0", "fake-web@4.0.0"}
 	four := []string{"@fake-scope/fake-b@2.0.0-rc.1", "@fake-scope/fake-p@5.0.0", "fake-a@1.2.3", "fake-mirror@1.0.0", "fake-web@4.0.0"}
 	for name, c := range map[string]struct {
 		src   string
 		want  []string
 		other int
 	}{
-		"1":                    {fakeYarn1, one, 3},
-		"1 with CRLF":          {strings.ReplaceAll(fakeYarn1, "\n", "\r\n"), one, 3},
-		"1 without an end":     {strings.TrimRight(fakeYarn1, "\n"), one, 3},
-		"1 without packages":   {yarnHead, nil, 0},
-		"1, git by address":    {yarnHead + "\"a@https://git.example.invalid/a.git\":\n  version \"1.0.0\"\n\n\"b@https://git.example.invalid/b.git#v1\":\n  version \"1.0.0\"\n\nc@^1.0.0:\n  version \"1.0.0\"\n  resolved \"git+https://git.example.invalid/c.git#abc\"\n", nil, 3},
-		"1, git and a range":   {yarnHead + "fake-a@^1.0.0, \"fake-a@git+https://git.example.invalid/a.git\":\n  version \"1.2.3\"\n", []string{"fake-a@1.2.3"}, 0},
-		"4":                    {fakeYarn4, four, 2},
-		"4 with CRLF":          {strings.ReplaceAll(fakeYarn4, "\n", "\r\n"), four, 2},
-		"4 without packages":   {"__metadata:\n  version: 8\n", nil, 0},
-		"4, a long key":        {"__metadata:\n  version: 8\n\n? \"fake-a@npm:^1.0.0, fake-a@npm:^1.1.0\"\n:\n  version: 1.2.3\n  resolution: \"fake-a@npm:1.2.3\"\n", []string{"fake-a@1.2.3"}, 0},
-		"4 with version first": {"\"fake-a@npm:1.10.0\":\n  version: 1.10.0\n  resolution: \"fake-a@npm:1.10.0\"\n__metadata:\n  version: 8\n", []string{"fake-a@1.10.0"}, 0},
+		"1":                              {fakeYarn1, one, 2},
+		"1 with CRLF":                    {strings.ReplaceAll(fakeYarn1, "\n", "\r\n"), one, 2},
+		"1 without an end":               {strings.TrimRight(fakeYarn1, "\n"), one, 2},
+		"1 without packages":             {yarnHead, nil, 0},
+		"1, git by address":              {yarnHead + "\"a@https://git.example.invalid/a.git\":\n  version \"1.0.0\"\n\n\"b@https://git.example.invalid/b.git#v1\":\n  version \"1.0.0\"\n\nc@^1.0.0:\n  version \"1.0.0\"\n  resolved \"git+https://git.example.invalid/c.git#abc\"\n", nil, 3},
+		"1, git and a range":             {yarnHead + "fake-a@^1.0.0, \"fake-a@git+https://git.example.invalid/a.git\":\n  version \"1.2.3\"\n", []string{"fake-a@1.2.3"}, 0},
+		"1, a path from the registry":    {yarnHead + "\"fake-a@someone/fake-a\":\n  version \"1.2.3\"\n  resolved \"https://registry.example.invalid/fake-a/-/fake-a-1.2.3.tgz#x\"\n", []string{"fake-a@1.2.3"}, 0},
+		"1, another name in the tarball": {yarnHead + "\"fake-x@someone/x\":\n  version \"1.2.3\"\n  resolved \"https://registry.example.invalid/@fake-scope/fake-a/-/fake-a-1.2.3.tgz\"\n", []string{"@fake-scope/fake-a@1.2.3", "fake-x@1.2.3"}, 0},
+		"1, a range, another address":    {yarnHead + "\"fake-a@^1.0.0@x/y\":\n  version \"1.2.3\"\n  resolved \"https://files.example.invalid/@- x/-/a.tgz\"\n\n\"fake-b@file:x\":\n  version \"1.0.0\"\n  resolved \"htt*ps://x\"\n", []string{"fake-a@1.2.3", "fake-b@1.0.0"}, 0},
+		"1, a yarn alias":                {yarnHead + "\"fake-x@yarn:fake-a@^1\":\n  version \"1.2.3\"\n", []string{"fake-a@1.2.3"}, 0},
+		"4":                              {fakeYarn4, four, 2},
+		"4 with CRLF":                    {strings.ReplaceAll(fakeYarn4, "\n", "\r\n"), four, 2},
+		"4 without packages":             {"__metadata:\n  version: 8\n", nil, 0},
+		"4, a long key":                  {"__metadata:\n  version: 8\n\n? \"fake-a@npm:^1.0.0, fake-a@npm:^1.1.0\"\n:\n  version: 1.2.3\n  resolution: \"fake-a@npm:1.2.3\"\n", []string{"fake-a@1.2.3"}, 0},
+		"4 with version first":           {"\"fake-a@npm:1.10.0\":\n  version: 1.10.0\n  resolution: \"fake-a@npm:1.10.0\"\n__metadata:\n  version: 8\n", []string{"fake-a@1.10.0"}, 0},
 	} {
 		got, s := lockPkgs(t, yarnPackages, c.src)
 		if !slices.Equal(got, c.want) || s.NotRegistry != c.other {
@@ -151,6 +155,19 @@ func TestYarnLockRefused(t *testing.T) {
 		"deeper than a dependency": yarnHead + entry + "  dependencies:\n      fake-b \"1\"\n",
 		"text after a range":       yarnHead + "fake-a@^1.0.0 x:\n  version \"1.2.3\"\n",
 		"an empty range":           yarnHead + "\"\":\n  resolved \"file:x\"\n",
+		"a colon in a word":        yarnHead + entry + "  version: \"1.2.4\"\n",
+		"a colon in a key":         yarnHead + "fake-a@^1.0.0:\n  version: \"1.2.3\"\n",
+		"a lone CR":                yarnHead + "\"x@file:a\":\n  foo bar\rfake-a@^1.0.0:\n  version \"1.2.3\"\n",
+		"a nested line, three":     yarnHead + entry + "  dependencies:\n    fake-b \"1\" x\n",
+		"a nested line, one":       yarnHead + entry + "  dependencies:\n    fake-b\n",
+		"the comment below":        entry + "\n# yarn lockfile v1\n",
+		"the comment as a value":   "fake-x@file:x:\n  x \"# yarn lockfile v1\"\n",
+		"berry text":               yarnHead + "\"__metadata\":\n  version 8\n",
+		"a local entry, bad name":  yarnHead + "\"<<<<<<<@file:x\":\n  version \"1\"\n",
+		"a lone CR in a word":      yarnHead + "\"x@file:a\":\n  x\rfake-a@^1.0.0:\n  version \"1.2.3\"\n",
+		"a word __metadata":        yarnHead + entry + "  x __metadata\n",
+		"berry with the comment":   yarnHead + "__metadata:\n  version: 8\n\n\"fake-a@npm:1.2.3\":\n  version: 1.2.3\n  resolution: \"fake-a@npm:1.2.3\"\n",
+		"1 without the comment":    "fake-a@^1.0.0:\n  version \"1.2.3\"\n",
 		"a tab":                    yarnHead + "fake-a@^1.0.0:\n\tversion \"1.2.3\"\n",
 		"not UTF-8":                yarnHead + entry + "#\xff\n",
 		"4, no resolution":         berry + "\"fake-a@npm:1.2.3\":\n  version: 1.2.3\n",
@@ -160,6 +177,8 @@ func TestYarnLockRefused(t *testing.T) {
 		"4, entry is text":         berry + "\"fake-a@npm:1.2.3\": text\n",
 		"4, in braces":             berry + "\"fake-a@npm:1.2.3\": {resolution: \"fake-a@npm:1.2.3\"}\n",
 		"4, an empty key":          berry + "\"\":\n  resolution: \"fake-a@npm:1.2.3\"\n",
+		"4, metadata is text":      "__metadata: 8\n",
+		"4 without metadata":       "\"fake-a@npm:1.2.3\":\n  version: 1.2.3\n  resolution: \"fake-a@npm:1.2.3\"\n",
 		"4, two documents":         berry + "---\n" + berry,
 	} {
 		var s Summary

@@ -12,58 +12,41 @@ var errPNPM = errors.New("dependency engine: a pnpm-lock.yaml file does not pars
 // one for its own version and its plugins before that of the project.
 const maxPNPMDocs = 2
 
-var pnpmVersionRe = regexp.MustCompile(`^([0-9]+)(\.[0-9]+)?$`)
+var pnpmVersionRe = regexp.MustCompile(`^([0-9]+)(\.[0-9]+)?(-inlineSpecifiers)?$`)
 
 // pnpmPackages reads a pnpm lockfile of version 5, 6 or 9. The packages are
-// the keys of "packages" and, in version 9, of "snapshots" as well:
+// the entries of "packages" and, in version 9, of "snapshots" as well:
 //
 //	5    /name/1.2.3_peers
 //	6    /name@1.2.3(peers)
 //	9    name@1.2.3(peers)
 //
-// A key that has no version, or no slash before it in versions 5 and 6, is
-// for a folder, a git source, an address or another registry. It counts by
-// the name and version it says it has, unless it is a folder or git.
+// An entry counts by its key, and by its fields name and version as well
+// when it has them, since pnpm takes those first. A folder or a git source
+// is counted and not looked up. An entry that is neither and does not say
+// which version it is does not parse.
 func pnpmPackages(src []byte, file string, s *Summary) ([]Package, error) {
-	var out []Package
+	var entries []pnpmEntry
 	var format, section string
 	var entry pnpmEntry // the one being read, if its key is not empty
-	docs, entries := 0, 0
-	// end is called when an entry is complete.
-	end := func() error {
-		e := entry
-		entry = pnpmEntry{}
-		if e.key == "" {
-			return nil
+	docs, count := 0, 0
+	inResolution := false // reading the fields of a resolution in block form
+	end := func() {
+		if entry.key != "" {
+			entry.format, entry.section = format, section
+			entries = append(entries, entry)
+			count++
 		}
-		entries++
-		name, ver, ok := pnpmKey(format, e.key)
-		if !ok {
-			if section == "snapshots" {
-				return nil // its entry in packages says what it is
-			}
-			if name, ver, ok = e.other(format); !ok {
-				s.NotRegistry++
-				return nil
-			}
-		}
-		pkg, ok := npmPackage(name, ver, file)
-		if !ok {
-			return errPNPM
-		}
-		out = append(out, pkg)
-		return nil
+		entry, inResolution = pnpmEntry{}, false
 	}
 	// endSection is called when a section, or the file, is complete. One with
 	// nothing in it is written as {}: without, the file was cut.
 	endSection := func() error {
-		if err := end(); err != nil {
-			return err
-		}
-		if section != "" && entries == 0 {
+		end()
+		if section != "" && count == 0 {
 			return errPNPM
 		}
-		section, entries = "", 0
+		section, count = "", 0
 		return nil
 	}
 	err := yamlWalk(src, func(level int, key, val string) (bool, error) {
@@ -96,22 +79,41 @@ func pnpmPackages(src []byte, file string, s *Summary) ([]Package, error) {
 				return true, nil
 			}
 		case 1:
-			if err := end(); err != nil || key == "" || (val != "" && val != "{}") {
+			end()
+			if key == "" || (val != "" && val != "{}") {
 				return false, errPNPM
 			}
 			entry.key = key
 			return val == "", nil
 		case 2:
+			inResolution = false
 			switch key {
-			case "name":
-				entry.name = yamlText(val)
-			case "version":
-				entry.version = yamlText(val)
-			case "resolution":
-				if strings.HasPrefix(val, "{") && !strings.HasSuffix(val, "}") {
+			case "name", "version":
+				t := yamlText(val)
+				if t == "" {
 					return false, errPNPM
 				}
-				entry.local = strings.Contains(val, "type: directory") || strings.Contains(val, "type: git")
+				if key == "name" {
+					entry.name = t
+				} else {
+					entry.version = t
+				}
+			case "resolution":
+				if val == "" {
+					inResolution = true
+					return true, nil
+				}
+				t, ok := yamlFlowField(val, "type")
+				if !ok {
+					return false, errPNPM
+				}
+				entry.kind = t
+			}
+		case 3:
+			if inResolution && key == "type" {
+				if entry.kind = yamlText(val); entry.kind == "" {
+					return false, errPNPM
+				}
 			}
 		}
 		return false, nil
@@ -119,21 +121,113 @@ func pnpmPackages(src []byte, file string, s *Summary) ([]Package, error) {
 	if err != nil || endSection() != nil || format == "" {
 		return nil, errPNPM
 	}
+	twins := map[string]bool{}
+	for _, e := range entries {
+		if e.section == "packages" {
+			twins[e.key] = true
+		}
+	}
+	var out []Package
+	for _, e := range entries {
+		found, err := e.packages(file)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, found...)
+		if len(found) > 0 {
+			continue
+		}
+		twin, _, _ := strings.Cut(e.key, "(")
+		switch {
+		case e.section == "snapshots" && twins[twin]:
+			// Its entry in packages says what it is.
+		case e.local():
+			s.NotRegistry++
+		default:
+			return nil, errPNPM
+		}
+	}
 	return out, nil
 }
 
-// pnpmEntry is an entry of packages.
+// pnpmEntry is an entry of packages or snapshots.
 type pnpmEntry struct {
+	format, section    string
 	key, name, version string
-	local              bool // a folder or a git source
+	kind               string // the type of its resolution
 }
 
-// pnpmKey returns the name and version of the key of a package from the
+// local says whether the entry is a folder, a git source, or a runtime such
+// as Node.js that pnpm installs.
+func (e pnpmEntry) local() bool {
+	_, source := splitAt(e.key)
+	return e.kind == "directory" || e.kind == "git" || (e.format == "9" && strings.HasPrefix(source, "runtime:"))
+}
+
+// packages returns what the entry stands for: the package its key names,
+// and the one its fields name, unless it is local.
+func (e pnpmEntry) packages(file string) ([]Package, error) {
+	var out []Package
+	add := func(name, ver string) error {
+		pkg, ok := npmPackage(name, ver, file)
+		if !ok {
+			return errPNPM
+		}
+		for _, p := range out {
+			if p.Name == name && p.Version == ver {
+				return nil
+			}
+		}
+		out = append(out, pkg)
+		return nil
+	}
+	name, ver, ok := pnpmKey(e.format, e.key)
+	if ok {
+		if err := add(name, ver); err != nil {
+			return nil, err
+		}
+	}
+	if e.local() || (e.name == "" && e.version == "") {
+		return out, nil
+	}
+	if e.name != "" {
+		name = e.name
+	} else if !ok && e.format == "9" {
+		name, _ = splitAt(e.key)
+	}
+	if e.version != "" {
+		ver = e.version
+	}
+	if name == "" || ver == "" {
+		return out, nil
+	}
+	return out, add(name, ver)
+}
+
+// pnpmLocal are the sources a version 9 key can name that are not a
+// registry: name@source:what.
+var pnpmLocal = map[string]bool{
+	"file": true, "link": true, "workspace": true, "portal": true, "patch": true,
+	"git": true, "git+ssh": true, "git+https": true, "git+http": true, "git+file": true,
+	"github": true, "gitlab": true, "bitbucket": true, "http": true, "https": true,
+	"runtime": true, "jsr": true, "catalog": true,
+}
+
+// pnpmKey returns the name and version of the key of a package from a
 // registry, and false for another key.
 func pnpmKey(format, key string) (name, ver string, ok bool) {
 	if format != "9" {
-		if key, ok = strings.CutPrefix(key, "/"); !ok {
-			return "", "", false
+		if rest, slash := strings.CutPrefix(key, "/"); slash {
+			key = rest
+		} else {
+			// host/name@1.2.3: a package of another registry.
+			host, rest, _ := strings.Cut(key, "/")
+			if !strings.ContainsAny(host, ".:") || rest == "" {
+				return "", "", false
+			}
+			name, ver, _ = pnpmKey(format, "/"+rest)
+			_, err := parseVersion(ver)
+			return name, ver, err == nil && npmName(name)
 		}
 	}
 	if format == "5" {
@@ -149,18 +243,17 @@ func pnpmKey(format, key string) (name, ver string, ok bool) {
 	}
 	key, _, _ = strings.Cut(key, "(")
 	name, ver = splitAt(key)
-	return name, ver, format != "9" || !strings.ContainsAny(ver, ":/")
-}
-
-// other returns the name and version of an entry whose key is not that of a
-// package of the registry, and false when it is a folder or a git source, or
-// does not say which version it is.
-func (e pnpmEntry) other(format string) (name, ver string, ok bool) {
-	name = e.name
-	if format == "9" && name == "" {
-		name, _ = splitAt(e.key)
+	if format != "9" {
+		return name, ver, true
 	}
-	return name, e.version, !e.local && e.version != ""
+	if source, at, named := strings.Cut(ver, ":"); named {
+		// name@registry:1.2.3, from a registry with a name of its own.
+		if pnpmLocal[source] {
+			return "", "", false
+		}
+		ver = at
+	}
+	return name, ver, !strings.Contains(ver, "/")
 }
 
 // splitAt splits name@rest, where name may start with the @ of a scope.
