@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"runtime"
 	"slices"
 	"strings"
@@ -159,6 +160,7 @@ func TestFailures(t *testing.T) {
 		reason Reason
 	}{
 		{"error", func(e *fake) { e.err = errors.New("open /home/user/secret: denied") }, ReasonError},
+		{"no target", func(e *fake) { e.err = fmt.Errorf("nowhere.invalid: %w", ErrNoTarget) }, ReasonNoTarget},
 		{"error with findings", func(e *fake) {
 			e.err = errors.New("half way")
 			e.findings = []finding.Finding{secretOf(t, "x", "a.env")}

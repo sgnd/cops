@@ -258,6 +258,8 @@ func (ru *job) runEngine(parent context.Context) {
 		ru.status, ru.reason = StatusFailed, ReasonTimeout
 	case !o.returned:
 		ru.status, ru.reason = StatusFailed, ReasonPanic
+	case errors.Is(o.err, ErrNoTarget):
+		ru.status, ru.reason = StatusFailed, ReasonNoTarget
 	case o.err != nil:
 		ru.status, ru.reason = StatusFailed, ReasonError
 	default:

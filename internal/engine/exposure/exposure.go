@@ -6,9 +6,10 @@
 //
 // It tries a short, fixed list of ports (see probes), each with one
 // connection and one harmless request that only asks the service what it
-// is. It never sends a user name or a password, never reads data the
-// service holds, never changes anything and never tries a second request to
-// get further. The proof of "no login" is that the service answered a
+// is. Where the answer shows that the port speaks TLS, it asks the same
+// once more over TLS, without checking the certificate. It never sends a
+// user name or a password, never reads data the service holds, never
+// changes anything and never asks a second question to get further. The proof of "no login" is that the service answered a
 // question it would have refused. Port 9100 (node_exporter) is left out on
 // purpose: it is also the raw port of printers, which would print the
 // question. A MySQL server counts a connection that ends after its greeting
@@ -22,12 +23,17 @@
 //   - unknown-service: the port is open and the answer is not one the
 //     engine knows, or is none at all.
 //
-// The probes of etcd, MySQL, PostgreSQL and MongoDB show only that the
-// service can be reached, never that it has no login.
+// A login is shown to be missing only for Docker, Redis, Kong, Prometheus,
+// Kafka, Elasticsearch, MongoDB and the kubelet. All others are reported as
+// reachable, also when they have no login: for etcd the proof would read
+// keys, for MinIO it would need the name of a bucket, and a web console
+// shows its sign-in page either way.
 //
 // The severity depends on the address: from the internet an open admin
 // service is critical; on a private address it is high; on this machine
-// itself it is medium, and a service that is only reachable is info.
+// itself it is medium, and a service that is only reachable is info. A web
+// console that is made to be opened with a login is never above medium;
+// Portainer and the RabbitMQ page never above high.
 //
 // # What it does not see
 //
@@ -36,7 +42,9 @@
 // counted as no_answer. When no port of an address answers, a firewall that
 // drops and a host that is down look the same: its ports are counted as
 // not_seen, as is a port this machine has no way to, and a gate does not
-// pass on that. Services behind TLS on these ports are reported as unknown.
+// pass on that. A service that wants a client certificate is unknown, as is
+// MongoDB before 3.6 and Keycloak before 17. A console behind a web server
+// on port 443 is not looked for.
 //
 // The caller decides whether the host may be touched. This package only
 // keeps to the host it is given.
@@ -45,6 +53,7 @@ package exposure
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"strconv"
@@ -65,7 +74,7 @@ const (
 
 // The scan's errors. They are fixed text: no host, no answer.
 var (
-	errResolve  = errors.New("exposure engine: the host name does not resolve")
+	errResolve  = fmt.Errorf("exposure engine: the host name does not resolve: %w", engine.ErrNoTarget)
 	errLoopback = errors.New("exposure engine: the host is not this machine")
 )
 
@@ -142,8 +151,8 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 			if err := ctx.Err(); err != nil {
 				return engine.Result{}, err
 			}
-			counts[engine.CountRequests]++
-			s := p.look(ctx, e.dial, t.Root, a)
+			s, svc, dials := p.look(ctx, e.dial, t.Root, a)
+			counts[engine.CountRequests] += dials
 			if err := ctx.Err(); err != nil {
 				return engine.Result{}, err // cut short, so "closed" may be untrue
 			}
@@ -154,7 +163,7 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 			case noRoute:
 				counts[engine.CountNotSeen]++
 			}
-			f, ok, err := judge(p, a, s)
+			f, ok, err := judge(svc, p.port, a, s)
 			if err != nil {
 				return engine.Result{}, err
 			}
@@ -171,22 +180,22 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 
 // judge makes the finding for what a probe saw at an address, if there is
 // one. Its text is fixed: nothing the service sent is in it.
-func judge(p probe, a netip.Addr, s state) (finding.Finding, bool, error) {
+func judge(svc service, port int, a netip.Addr, s state) (finding.Finding, bool, error) {
 	var rule, title, fix string
 	var sev finding.Severity
 	conf := finding.ConfidenceHigh
 	n := nearness(a)
 	switch s {
 	case noLogin:
-		rule, title = p.service+"-no-login", p.title+" answers without a login"
+		rule, title = svc.name+"-no-login", svc.title+" answers without a login"
 		fix = "close the port to everyone who does not need it, then turn on the login of the service; treat it as already visited and check it for changes"
 		sev = [...]finding.Severity{finding.SeverityMedium, finding.SeverityHigh, finding.SeverityCritical}[n]
-		sev = min(sev, p.most)
+		sev = min(sev, svc.most)
 	case reachable:
-		rule, title = p.service+"-reachable", p.title+" can be reached"
+		rule, title = svc.name+"-reachable", svc.title+" can be reached"
 		fix = "let only the machines that use it reach the port, with a firewall rule or a private network"
 		sev = [...]finding.Severity{finding.SeverityInfo, finding.SeverityMedium, finding.SeverityHigh}[n]
-		sev = min(sev, p.most)
+		sev = min(sev, svc.most)
 	case unknown:
 		rule, title = "unknown-service", "an open port did not answer as a service cops knows"
 		fix = "find out what listens on the port and close it if nobody needs it"
@@ -194,7 +203,7 @@ func judge(p probe, a netip.Addr, s state) (finding.Finding, bool, error) {
 	default:
 		return finding.Finding{}, false, nil
 	}
-	where := net.JoinHostPort(a.String(), strconv.Itoa(p.port))
+	where := net.JoinHostPort(a.String(), strconv.Itoa(port))
 	id, err := finding.ID(finding.KindService, rule, where, "")
 	if err != nil {
 		return finding.Finding{}, false, err

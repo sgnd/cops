@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/finding"
@@ -45,78 +46,155 @@ func serve(t *testing.T, speaksFirst bool, reply string) (int, <-chan string) {
 	return l.Addr().(*net.TCPAddr).Port, got
 }
 
+// next is the next request a server got.
+func next(t *testing.T, got <-chan string) string {
+	t.Helper()
+	select {
+	case s := <-got:
+		return s
+	case <-time.After(2 * probeTimeout):
+		t.Fatal("no request came")
+		return ""
+	}
+}
+
 func http200(body string) string {
 	return "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + body
 }
 
-func probeOf(t *testing.T, service string) probe {
+func probeAt(t *testing.T, port int) probe {
 	t.Helper()
-	i := slices.IndexFunc(probes, func(p probe) bool { return p.service == service })
+	i := slices.IndexFunc(probes, func(p probe) bool { return p.port == port })
 	if i < 0 {
-		t.Fatalf("no probe for %s", service)
+		t.Fatalf("no probe for port %d", port)
 	}
 	return probes[i]
 }
 
 // question is every byte a probe may send. It is written out here, by hand,
 // so that a probe that asks more, or something else, fails.
-func question(service string) string {
+func question(port int) string {
 	get := func(path string) string {
-		return "GET " + path + " HTTP/1.1\r\nHost: localhost\r\nUser-Agent: cops\r\nConnection: close\r\n\r\n"
+		return "GET " + path + " HTTP/1.1\r\nHost: localhost\r\nUser-Agent: cops\r\nConnection: close\r\nAccept: text/html,*/*\r\n\r\n"
 	}
-	return map[string]string{
-		"docker": get("/version"), "etcd": get("/version"), "kong-admin": get("/"),
-		"prometheus": get("/api/v1/status/buildinfo"), "elasticsearch": get("/"), "mongodb": get("/"),
-		"redis":    "PING\r\n",
-		"postgres": "\x00\x00\x00\x08\x04\xd2\x16\x2f", // SSLRequest
-		"mysql":    "",
+	q, ok := map[int]string{
+		2375: get("/version"), 2376: get("/version"), 2379: get("/version"),
+		3000: get("/api/health"),
+		3306: "",
+		5432: "\x00\x00\x00\x08\x04\xd2\x16\x2f", // SSLRequest
+		5672: "AMQP\x00\x00\x09\x01",
+		6379: "PING\r\n",
+		8001: get("/"), 8080: get("/realms/master"), 9000: get("/"),
+		9090: get("/api/v1/status/buildinfo"),
 		// Length 18; Metadata (3), version 1, number, name of 4, no topics.
-		"kafka": "\x00\x00\x00\x12" + "\x00\x03" + "\x00\x01" + "cops" + "\x00\x04cops" + "\x00\x00\x00\x00",
-	}[service]
+		9092: "\x00\x00\x00\x12" + "\x00\x03" + "\x00\x01" + "cops" + "\x00\x04cops" + "\x00\x00\x00\x00",
+		9200: get("/"), 9443: get("/"), 10250: get("/healthz"), 15672: get("/"),
+		// Length 55, number, OP_MSG (2013), no flags, one document of 34:
+		// {hostInfo: 1, $db: "admin"}.
+		27017: "\x37\x00\x00\x00" + "spoc" + "\x00\x00\x00\x00" + "\xdd\x07\x00\x00" + "\x00\x00\x00\x00" + "\x00" +
+			"\x22\x00\x00\x00" + "\x10hostInfo\x00\x01\x00\x00\x00" + "\x02$db\x00\x06\x00\x00\x00admin\x00" + "\x00",
+	}[port]
+	if !ok {
+		return "no question is written down for this port"
+	}
+	return q
+}
+
+func httpAnswer(status, header, body string) string {
+	if header != "" {
+		header += "\r\n"
+	}
+	return "HTTP/1.1 " + status + "\r\n" + header + "Connection: close\r\n\r\n" + body
+}
+
+// mongoAnswer is an OP_MSG to the probe with one document that holds el.
+func mongoAnswer(el string) string {
+	n := byte(16 + 4 + 1 + 4 + len(el) + 1)
+	return string([]byte{n, 0, 0, 0, 9, 0, 0, 0}) + "spoc" + "\xdd\x07\x00\x00" + "\x00\x00\x00\x00\x00" +
+		string([]byte{byte(4 + len(el) + 1), 0, 0, 0}) + el + "\x00"
 }
 
 func TestProbes(t *testing.T) {
 	kafkaYes := "\x00\x00\x00\x10cops" + strings.Repeat("\x00", 12)
 	tests := []struct {
-		name, service, reply string
-		want                 state
+		name    string
+		port    int
+		reply   string
+		want    state
+		service string // when it is not the probe's own
 	}{
-		{"docker", "docker", http200(`{"ApiVersion":"1.47"}`), noLogin},
-		{"etcd", "etcd", http200(`{"etcdserver":"3.5.0"}`), reachable},
-		{"mysql", "mysql", "\x4a\x00\x00\x00\x0a8.0.36", reachable},
-		{"mysql, host refused", "mysql", "\x4a\x00\x00\x00\xff\x6a\x04", reachable},
-		{"postgres with TLS", "postgres", "S", reachable},
-		{"postgres without TLS", "postgres", "N", reachable},
-		{"redis open", "redis", "+PONG\r\n", noLogin},
-		{"redis with a password", "redis", "-NOAUTH Authentication required.\r\n", reachable},
-		{"redis protected mode", "redis", "-DENIED Redis is running in protected mode", reachable},
-		{"kong", "kong-admin", http200(`{"tagline":"Welcome to kong","version":"2.4.1"}`), noLogin},
-		{"prometheus", "prometheus", http200(`{"data":{"goVersion":"go1.22"}}`), noLogin},
-		{"kafka open", "kafka", kafkaYes, noLogin},
-		{"kafka with a login", "kafka", "", unknown},
-		{"elasticsearch", "elasticsearch", http200(`{"cluster_name":"c","tagline":"You Know, for Search"}`), noLogin},
-		{"elasticsearch with a login", "elasticsearch", "HTTP/1.1 401 Unauthorized\r\n\r\n" + `{"cluster_name":"c","tagline":"t"}`, unknown},
-		{"mongodb", "mongodb", http200("It looks like you are trying to access MongoDB over HTTP on the native driver port."), reachable},
-		{"a web page on the port", "kong-admin", http200("<html>hello</html>"), unknown},
-		{"a redirect", "docker", "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\n\r\n", unknown},
-		{"silence", "redis", "", unknown},
+		{"docker", 2375, http200(`{"ApiVersion":"1.47"}`), noLogin, ""},
+		{"a redirect", 2375, httpAnswer("302 Found", "Location: http://127.0.0.1:1/", ""), unknown, ""},
+		{"docker over TLS", 2376, http200(`{"ApiVersion":"1.47"}`), noLogin, ""},
+		{"etcd", 2379, http200(`{"etcdserver":"3.5.0"}`), reachable, ""},
+		{"grafana", 3000, http200("{\n  \"commit\": \"abc\",\n  \"database\": \"ok\",\n  \"version\": \"11.0.0\"\n}"), reachable, ""},
+		{"grafana, not healthy", 3000, httpAnswer("503 Service Unavailable", "", `{"commit":"a","database":"failing"}`), reachable, ""},
+		{"another app's health", 3000, http200(`{"database":"ok"}`), unknown, ""},
+		{"mysql", 3306, "\x4a\x00\x00\x00\x0a8.0.36", reachable, ""},
+		{"mysql, host refused", 3306, "\x4a\x00\x00\x00\xff\x6a\x04", reachable, ""},
+		{"postgres with TLS", 5432, "S", reachable, ""},
+		{"postgres without TLS", 5432, "N", reachable, ""},
+		{"rabbitmq", 5672, "\x01\x00\x00\x00\x00\x02\x00\x00\x0a\x00\x0a\x00\x09", reachable, ""},
+		{"amqp 1.0 only", 5672, "AMQP\x03\x01\x00\x00", reachable, ""},
+		{"not amqp", 5672, "\x01\x00\x00\x00\x00\x02\x00\x00\x0b\x00\x0a\x00\x09", unknown, ""},
+		{"redis open", 6379, "+PONG\r\n", noLogin, ""},
+		{"redis with a password", 6379, "-NOAUTH Authentication required.\r\n", reachable, ""},
+		{"redis protected mode", 6379, "-DENIED Redis is running in protected mode", reachable, ""},
+		{"kong", 8001, http200(`{"tagline":"Welcome to kong","version":"2.4.1"}`), noLogin, ""},
+		{"a web page on the port", 8001, http200("<html>hello</html>"), unknown, ""},
+		{"argo cd", 8080, http200("<html><title>Argo CD</title>"), reachable, ""},
+		{"keycloak", 8080, http200(`{"realm":"master","public_key":"MII","token-service":"x"}`), reachable, "keycloak"},
+		{"portainer", 9000, http200(`<html lang="en" ng-app="portainer" ng-strict-di>`), reachable, ""},
+		{"sonarqube", 9000, http200("<title>SonarQube Community Build</title>"), reachable, "sonarqube"},
+		{"minio", 9000, httpAnswer("403 Forbidden", "Server: MinIO", "<Error/>"), reachable, "minio"},
+		{"another store", 9000, httpAnswer("403 Forbidden", "Server: other", "<Error/>"), unknown, ""},
+		{"prometheus", 9090, http200(`{"data":{"goVersion":"go1.22"}}`), noLogin, ""},
+		{"kafka open", 9092, kafkaYes, noLogin, ""},
+		{"elasticsearch", 9200, http200(`{"cluster_name":"c","tagline":"You Know, for Search"}`), noLogin, ""},
+		{"elasticsearch with a login", 9200, httpAnswer("401 Unauthorized", `WWW-Authenticate: Basic realm="security", charset="UTF-8"`, `{"cluster_name":"c","tagline":"t"}`), reachable, ""},
+		{"opensearch with a login", 9200, httpAnswer("401 Unauthorized", `WWW-Authenticate: Basic realm="OpenSearch Security"`, "Unauthorized"), reachable, ""},
+		{"another login", 9200, httpAnswer("401 Unauthorized", `WWW-Authenticate: Basic realm="x"`, ""), unknown, ""},
+		{"portainer over TLS", 9443, http200(`<html ng-app="portainer">`), reachable, ""},
+		{"kubelet open", 10250, http200("ok"), noLogin, ""},
+		{"kubelet, anonymous but no rights", 10250, httpAnswer("403 Forbidden", "", "Forbidden (user=system:anonymous, verb=get, resource=nodes, subresource=healthz)"), reachable, ""},
+		{"kubelet with a login", 10250, httpAnswer("401 Unauthorized", "", "Unauthorized"), reachable, ""},
+		{"a page that says ok", 10250, http200("<p>ok</p>"), unknown, ""},
+		{"rabbitmq page", 15672, http200("<title>RabbitMQ Management</title>"), reachable, ""},
+		{"mongodb open", 27017, mongoAnswer("\x01ok\x00\x00\x00\x00\x00\x00\x00\xf0\x3f"), noLogin, ""},
+		{"mongodb, ok is not 1", 27017, mongoAnswer("\x01ok\x00\x00\x00\x00\x00\x00\x00\xf0\xbf"), reachable, ""},
+		{"mongodb with a login", 27017, mongoAnswer("\x01ok\x00\x00\x00\x00\x00\x00\x00\x00\x00\x10code\x00\x0d\x00\x00\x00"), reachable, ""},
 	}
+	seen := map[int]bool{}
 	for _, tt := range tests {
+		seen[tt.port] = true
 		t.Run(tt.name, func(t *testing.T) {
-			p := probeOf(t, tt.service)
-			port, got := serve(t, tt.service == "mysql", tt.reply)
-			p.port = port
-			if s := p.look(context.Background(), dial, "localhost", netip.MustParseAddr("127.0.0.1")); s != tt.want {
-				t.Errorf("state = %d, want %d", s, tt.want)
+			p := probeAt(t, tt.port)
+			want := tt.service
+			if want == "" {
+				want = p.svc.name
 			}
-			req := <-got
-			if want := question(tt.service); req != want {
-				t.Errorf("the probe sent %q, want exactly %q", req, want)
+			var got <-chan string
+			if p.tls == tlsOnly {
+				p.port, got = serveTLS(t, "", tt.reply)
+			} else {
+				p.port, got = serve(t, tt.port == 3306, tt.reply)
+			}
+			s, svc, n := p.look(context.Background(), dial, "localhost", netip.MustParseAddr("127.0.0.1"))
+			if s != tt.want || svc.name != want || n != 1 {
+				t.Errorf("state %d of %s with %d connections, want %d of %s with 1", s, svc.name, n, tt.want, want)
+			}
+			if req := next(t, got); req != question(tt.port) {
+				t.Errorf("the probe sent %q, want exactly %q", req, question(tt.port))
 			}
 			if len(got) != 0 {
 				t.Error("the probe made a second connection")
 			}
 		})
+	}
+	for _, p := range probes {
+		if !seen[p.port] {
+			t.Errorf("port %d has no test", p.port)
+		}
 	}
 }
 
@@ -125,10 +203,10 @@ func TestLookAtAClosedPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := probeOf(t, "redis")
+	p := probeAt(t, 6379)
 	p.port = l.Addr().(*net.TCPAddr).Port
 	l.Close()
-	if s := p.look(context.Background(), dial, "localhost", netip.MustParseAddr("127.0.0.1")); s != closed {
+	if s, _, _ := p.look(context.Background(), dial, "localhost", netip.MustParseAddr("127.0.0.1")); s != closed {
 		t.Errorf("state = %d, want closed", s)
 	}
 }
@@ -136,35 +214,43 @@ func TestLookAtAClosedPort(t *testing.T) {
 // How bad it is depends on who can reach it.
 func TestSeverityFollowsTheAddress(t *testing.T) {
 	tests := []struct {
-		service, addr string
-		s             state
-		want          finding.Severity // 0: no finding
+		port int
+		addr string
+		s    state
+		want finding.Severity // 0: no finding
 	}{
-		{"redis", "203.0.113.7", noLogin, finding.SeverityCritical},
-		{"redis", "10.0.0.7", noLogin, finding.SeverityHigh},
-		{"redis", "100.64.1.2", noLogin, finding.SeverityHigh},
-		{"redis", "127.0.0.1", noLogin, finding.SeverityMedium},
-		{"redis", "::1", noLogin, finding.SeverityMedium},
-		{"postgres", "203.0.113.7", reachable, finding.SeverityHigh},
-		{"postgres", "2001:db8::7", reachable, finding.SeverityHigh},
-		{"postgres", "192.168.1.7", reachable, finding.SeverityMedium},
-		{"postgres", "127.0.0.1", reachable, finding.SeverityInfo},
-		{"prometheus", "203.0.113.7", noLogin, finding.SeverityMedium},
-		{"redis", "203.0.113.7", unknown, finding.SeverityInfo},
-		{"redis", "127.0.0.1", unknown, finding.SeverityInfo},
-		{"redis", "203.0.113.7", closed, 0},
+		{6379, "203.0.113.7", noLogin, finding.SeverityCritical},
+		{6379, "10.0.0.7", noLogin, finding.SeverityHigh},
+		{6379, "100.64.1.2", noLogin, finding.SeverityHigh},
+		{6379, "127.0.0.1", noLogin, finding.SeverityMedium},
+		{6379, "::1", noLogin, finding.SeverityMedium},
+		{5432, "203.0.113.7", reachable, finding.SeverityHigh},
+		{5432, "2001:db8::7", reachable, finding.SeverityHigh},
+		{5432, "192.168.1.7", reachable, finding.SeverityMedium},
+		{5432, "127.0.0.1", reachable, finding.SeverityInfo},
+		{9090, "203.0.113.7", noLogin, finding.SeverityMedium},
+		{6379, "203.0.113.7", unknown, finding.SeverityInfo},
+		{6379, "127.0.0.1", unknown, finding.SeverityInfo},
+		{6379, "203.0.113.7", closed, 0},
+		{3000, "203.0.113.7", reachable, finding.SeverityMedium},
+		{8080, "203.0.113.7", reachable, finding.SeverityMedium},
+		{9443, "203.0.113.7", reachable, finding.SeverityHigh},
+		{9443, "10.0.0.7", reachable, finding.SeverityMedium},
+		{10250, "203.0.113.7", noLogin, finding.SeverityCritical},
+		{15672, "203.0.113.7", reachable, finding.SeverityHigh},
+		{27017, "203.0.113.7", noLogin, finding.SeverityCritical},
 	}
 	for _, tt := range tests {
-		f, ok, err := judge(probeOf(t, tt.service), netip.MustParseAddr(tt.addr), tt.s)
+		f, ok, err := judge(probeAt(t, tt.port).svc, tt.port, netip.MustParseAddr(tt.addr), tt.s)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if ok != (tt.want != 0) || f.Severity != tt.want {
-			t.Errorf("%s at %s state %d: severity %v (reported %v), want %v", tt.service, tt.addr, tt.s, f.Severity, ok, tt.want)
+			t.Errorf("%d at %s state %d: severity %v (reported %v), want %v", tt.port, tt.addr, tt.s, f.Severity, ok, tt.want)
 		}
 		if ok {
 			if err := f.Validate(); err != nil {
-				t.Errorf("%s at %s: %v", tt.service, tt.addr, err)
+				t.Errorf("%d at %s: %v", tt.port, tt.addr, err)
 			}
 		}
 	}
@@ -173,7 +259,7 @@ func TestSeverityFollowsTheAddress(t *testing.T) {
 // Through the runner: the engine's findings and counts are fit for a report.
 func TestRunThroughTheRunner(t *testing.T) {
 	e := New(Config{OnlyLoopback: true})
-	redis, pg := probeOf(t, "redis"), probeOf(t, "postgres")
+	redis, pg := probeAt(t, 6379), probeAt(t, 5432)
 	redis.port, _ = serve(t, false, "+PONG\r\n")
 	pg.port, _ = serve(t, false, "S")
 	e.probes = []probe{redis, pg}
@@ -200,7 +286,7 @@ func TestRunThroughTheRunner(t *testing.T) {
 func TestOnlyLoopbackRefusesAnotherMachine(t *testing.T) {
 	port, got := serve(t, false, "+PONG\r\n")
 	e := New(Config{OnlyLoopback: true})
-	p := probeOf(t, "redis")
+	p := probeAt(t, 6379)
 	p.port = port
 	e.probes = []probe{p}
 	e.resolve = func(context.Context, string) ([]netip.Addr, error) {
