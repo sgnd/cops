@@ -301,6 +301,9 @@ func (r *Repo) tips(ctx context.Context, st *Stats) ([]hash, error) {
 		if !ok {
 			return nil, ErrDamaged
 		}
+		if refs[name] != "" {
+			return nil, ErrDamaged // git may take either
+		}
 		refs[name] = id
 	}
 	if err := readRefs(ctx, r.common, "refs", refs); err != nil {
@@ -324,8 +327,11 @@ func (r *Repo) tips(ctx context.Context, st *Stats) ([]hash, error) {
 		return nil, ErrDamaged
 	}
 	for _, d := range trees {
+		if d.Type().IsRegular() {
+			continue // a system may leave a file there
+		}
 		if !d.IsDir() {
-			continue
+			return nil, ErrDamaged
 		}
 		dir := "worktrees/" + d.Name()
 		b, err := small(r.common, filepath.FromSlash(dir+"/HEAD"))
@@ -518,11 +524,13 @@ func parents(data []byte) []string {
 	return out
 }
 
-// entry is an object at a path. The path is kept as a hash: it only has to
+// entry is an object at a path, and what it was read as: an object that is
+// named as one thing once is still read when it is named as another. The path is kept as a hash: it only has to
 // tell paths apart for one object, and a history has many.
 type entry struct {
 	id   hash
 	path uint64
+	as   int // kindTree, kindBlob, or kindCommit for a submodule
 }
 
 type walk struct {
@@ -546,7 +554,7 @@ func (r *Repo) Each(ctx context.Context, fn func(Version) error) (Stats, error) 
 	w := &walk{ctx: ctx, repo: r, seed: maphash.MakeSeed(), seen: map[entry]bool{}, st: &st, fn: fn}
 	for _, c := range list {
 		if c.file {
-			if err := w.file(entry{id: c.id}, TaggedFile, hex.EncodeToString(c.id[:])); err != nil {
+			if err := w.file(entry{id: c.id, as: kindBlob}, TaggedFile, hex.EncodeToString(c.id[:])); err != nil {
 				return st, err
 			}
 			continue
@@ -554,7 +562,7 @@ func (r *Repo) Each(ctx context.Context, fn func(Version) error) (Stats, error) 
 		if c.tree != c.id { // else it is a folder that a tag names
 			st.Commits++
 		}
-		if err := w.tree(entry{c.tree, 0}, "", hex.EncodeToString(c.id[:]), 0); err != nil {
+		if err := w.tree(entry{id: c.tree, as: kindTree}, "", hex.EncodeToString(c.id[:]), 0); err != nil {
 			return st, err
 		}
 	}
@@ -614,18 +622,15 @@ func (w *walk) tree(e entry, dir, commit string, depth int) error {
 		data = rest[20:]
 		switch string(mode) {
 		case "40000", "040000":
-			if w.seen[child] {
-				continue
-			}
+			child.as = kindTree
 			if err := w.tree(child, dir+string(name)+"/", commit, depth+1); err != nil {
 				return err
 			}
 		case "160000":
 			// A submodule: a commit of another repository, so it is not
 			// here. A file under this mode is a file all the same.
-			// It is marked under a path of its own, which no file has, so
-			// that it does not hide the same object under its true mode.
-			ok, err := w.first(entry{child.id, w.pathHash(child.path, []byte("/"))})
+			child.as = kindCommit
+			ok, err := w.first(child)
 			if err != nil {
 				return err
 			}
@@ -642,6 +647,7 @@ func (w *walk) tree(e entry, dir, commit string, depth int) error {
 			}
 			fallthrough
 		default: // files, and links, whose text is where they point
+			child.as = kindBlob
 			if err := w.file(child, dir+string(name), commit); err != nil {
 				return err
 			}

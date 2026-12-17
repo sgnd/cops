@@ -495,6 +495,7 @@ func TestAFileThatIsNoRefIsPassedOver(t *testing.T) {
 	save(t, dir, "one")
 	write(t, dir, ".git/refs/heads/.DS_Store", "\x00\x01")
 	write(t, dir, ".git/refs/heads/x.lock", "")
+	write(t, dir, ".git/worktrees/.DS_Store", "\x00\x01")
 	if got, _ := each(t, dir); len(got["f"]) != 1 {
 		t.Errorf("%v", got)
 	}

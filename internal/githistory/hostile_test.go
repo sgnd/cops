@@ -343,6 +343,73 @@ func TestTheModeDoesNotHideAFile(t *testing.T) {
 	}
 }
 
+// A false copy of an object, found first, does not pass for a large file.
+func TestAFalseLargeCopyDoesNotHideAnObject(t *testing.T) {
+	for _, where := range []string{"loose", "packed"} {
+		dir := made(t)
+		h := put(t, dir, "blob", []byte("the real one"))
+		fileIn(t, dir, h)
+		fake := make([]byte, 5000)
+		if where == "packed" {
+			writePack(t, dir, []packed{{name: h, kind: kindBlob, data: fake}})
+		} else {
+			s := hex.EncodeToString(h[:])
+			write(t, dir, ".git/objects/"+s[:2]+"/"+s[2:], string(deflate(append([]byte("blob 5000\x00"), fake...))))
+		}
+		r, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = r.Each(context.Background(), func(v Version) error {
+			_, _, err := v.Read(1000, 100)
+			return err
+		})
+		if !errors.Is(err, ErrDamaged) {
+			t.Errorf("%s: %v", where, err)
+		}
+		r.Close()
+	}
+}
+
+// A path named as a file once is still read as a folder, and the other way.
+func TestAFileDoesNotHideAFolder(t *testing.T) {
+	dir := made(t)
+	h := put(t, dir, "tree", entryOf("100644", "in.txt", put(t, dir, "blob", []byte("x"))))
+	one := put(t, dir, "commit", commitOf(put(t, dir, "tree", entryOf("100644", "d", h))))
+	point(t, dir, put(t, dir, "commit", commitOf(put(t, dir, "tree", entryOf("40000", "d", h)), one)))
+	r, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	var paths []string
+	if _, err := r.Each(context.Background(), func(v Version) error { paths = append(paths, v.Path); return nil }); err != nil || !slices.Equal(paths, []string{"d", "d/in.txt"}) {
+		t.Errorf("%v, %v", paths, err)
+	}
+}
+
+// Refs that git and cops could take for different commits are refused.
+func TestRefsWithTwoMeaningsAreRefused(t *testing.T) {
+	for _, what := range []string{"a name twice", "a worktree that is a link"} {
+		dir := made(t)
+		a := put(t, dir, "commit", commitOf(put(t, dir, "tree", entryOf("100644", "f", put(t, dir, "blob", []byte("x"))))))
+		b := put(t, dir, "commit", commitOf(put(t, dir, "tree", nil)))
+		point(t, dir, b)
+		if what == "a name twice" {
+			write(t, dir, ".git/packed-refs", hex.EncodeToString(a[:])+" refs/heads/w\n"+hex.EncodeToString(b[:])+" refs/heads/w\n")
+		} else {
+			write(t, dir, ".git/other/HEAD", hex.EncodeToString(a[:])+"\n")
+			write(t, dir, ".git/worktrees/.DS_Store", "")
+			if err := os.Symlink("../other", filepath.Join(dir, ".git", "worktrees", "w")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := tryEach(dir, ignore); !errors.Is(err, ErrDamaged) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+}
+
 // An entry that stays, as a submodule does, is looked up once.
 func TestASubmoduleIsLookedUpOnce(t *testing.T) {
 	dir := made(t)

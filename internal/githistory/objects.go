@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	stdhash "hash"
 	"io"
 	"io/fs"
 	"os"
@@ -49,58 +50,79 @@ func (r *Repo) object(ctx context.Context, id hash) (int, []byte, error) {
 	return kind, data, nil
 }
 
-// read returns an object of at most max bytes, checked against its name. Of
-// a larger one it returns the kind, the size and what can be had of the
-// first head bytes.
+// read returns an object of at most max bytes, and of a larger one the kind,
+// the size and the first head bytes. Both are checked against the name.
 func (r *Repo) read(ctx context.Context, id hash, max int64, head int) (kind int, size int64, data []byte, err error) {
 	if p, off := r.find(id); p != nil {
-		kind, size, data, err = r.packed(ctx, p, off, max, head)
+		kind, size, data, err = r.packed(ctx, p, off, id, max, head)
 	} else {
-		kind, size, data, err = r.loose(id, max, head)
+		kind, size, data, err = r.loose(ctx, id, max, head)
 	}
-	if err != nil || size > max {
-		return kind, size, data, err
+	if err != nil {
+		return 0, 0, nil, err
 	}
-	h := sha1.New()
-	for name, k := range kindNames {
-		if k == kind {
-			io.WriteString(h, name+" "+strconv.Itoa(len(data))+"\x00")
+	if int64(len(data)) == size { // else stream has checked it
+		h := naming(kind, size)
+		h.Write(data)
+		if !bytes.Equal(h.Sum(nil), id[:]) {
+			return 0, 0, nil, ErrDamaged
 		}
 	}
-	h.Write(data)
-	if !bytes.Equal(h.Sum(nil), id[:]) {
-		return 0, 0, nil, ErrDamaged
+	if size > max {
+		data = data[:min(head, len(data))]
 	}
 	return kind, size, data, nil
 }
 
-// inflate reads size bytes of zlib data from f, which must hold exactly
-// that many, or the first n of them when n is smaller.
-func inflate(f io.Reader, size, n int64) ([]byte, error) {
-	z, err := zlib.NewReader(f)
-	if err != nil {
-		return nil, ErrDamaged
+// naming is the hash that names an object, before its content.
+func naming(kind int, size int64) stdhash.Hash {
+	h := sha1.New()
+	for name, k := range kindNames {
+		if k == kind {
+			io.WriteString(h, name+" "+strconv.FormatInt(size, 10)+"\x00")
+		}
 	}
-	return readSized(z, size, n)
+	return h
 }
 
-func readSized(z io.Reader, size, n int64) ([]byte, error) {
+// stream checks an object that is too large to keep against its name, and
+// returns its first bytes. Without the check a false copy of an object could
+// pass for a large binary file and hide the real one.
+func stream(ctx context.Context, z io.Reader, id hash, kind int, size int64, first int) ([]byte, error) {
+	h := naming(kind, size)
+	var head []byte
+	buf := make([]byte, 64<<10)
+	for read := int64(0); ; {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		n, err := z.Read(buf)
+		h.Write(buf[:n])
+		head = append(head, buf[:min(n, first-len(head))]...)
+		if read += int64(n); read > size || err != nil && err != io.EOF {
+			return nil, ErrDamaged
+		}
+		if err == io.EOF {
+			if read != size || !bytes.Equal(h.Sum(nil), id[:]) {
+				return nil, ErrDamaged
+			}
+			return head, nil
+		}
+	}
+}
+
+// readSized reads size bytes from z, which must hold exactly that many.
+func readSized(z io.Reader, size int64) ([]byte, error) {
 	// The buffer grows with what is there, not with what a header says.
 	var b bytes.Buffer
-	if _, err := io.Copy(&b, io.LimitReader(z, min(n, size+1))); err != nil {
-		return nil, ErrDamaged
-	}
-	if int64(b.Len()) != min(n, size) {
+	if _, err := io.Copy(&b, io.LimitReader(z, size+1)); err != nil || int64(b.Len()) != size {
 		return nil, ErrDamaged
 	}
 	return b.Bytes(), nil
 }
 
-// whole asks inflate for all of it, and for a byte more that must not be.
-func whole(size int64) int64 { return size + 1 }
-
 // loose reads an object in a file of its own.
-func (r *Repo) loose(id hash, max int64, head int) (int, int64, []byte, error) {
+func (r *Repo) loose(ctx context.Context, id hash, max int64, head int) (int, int64, []byte, error) {
 	s := hex.EncodeToString(id[:])
 	name := filepath.Join("objects", s[:2], s[2:])
 	info, err := r.common.Lstat(name)
@@ -130,11 +152,11 @@ func (r *Repo) loose(id hash, max int64, head int) (int, int64, []byte, error) {
 	if err != nil || size < 0 || kind == 0 {
 		return 0, 0, nil, ErrDamaged
 	}
-	n := whole(size)
 	if size > max {
-		n = int64(head)
+		data, err := stream(ctx, b, id, kind, size, head)
+		return kind, size, data, err
 	}
-	data, err := readSized(b, size, n)
+	data, err := readSized(b, size)
 	return kind, size, data, err
 }
 
@@ -346,12 +368,21 @@ func (p *pack) head(off int64) (head, error) {
 	return h, nil
 }
 
-func (p *pack) inflate(h head, n int64) ([]byte, error) {
-	return inflate(bufio.NewReader(io.NewSectionReader(p.f, h.data, p.size-h.data)), h.size, n)
+func (p *pack) at(h head) io.Reader {
+	return bufio.NewReader(io.NewSectionReader(p.f, h.data, p.size-h.data))
 }
 
-// packed reads an object in a pack, as read does, but does not check it.
-func (r *Repo) packed(ctx context.Context, p *pack, off, max int64, first int) (int, int64, []byte, error) {
+func (p *pack) inflate(h head) ([]byte, error) {
+	z, err := zlib.NewReader(p.at(h))
+	if err != nil {
+		return nil, ErrDamaged
+	}
+	return readSized(z, h.size)
+}
+
+// packed reads an object in a pack, as read does, but checks only one that is
+// too large to keep.
+func (r *Repo) packed(ctx context.Context, p *pack, off int64, id hash, max int64, first int) (int, int64, []byte, error) {
 	// Down to an object that is whole, then up again.
 	type step struct {
 		off int64
@@ -375,13 +406,17 @@ func (r *Repo) packed(ctx context.Context, p *pack, off, max int64, first int) (
 		if h.kind < kindOfsDelta {
 			kind = h.kind
 			if len(deltas) == 0 && h.size > max {
-				data, err = p.inflate(h, int64(first))
+				z, err := zlib.NewReader(p.at(h))
+				if err != nil {
+					return 0, 0, nil, ErrDamaged
+				}
+				data, err = stream(ctx, z, id, kind, h.size, first)
 				return kind, h.size, data, err
 			}
 			if h.size > maxObject {
 				return 0, 0, nil, ErrTooLarge
 			}
-			if data, err = p.inflate(h, whole(h.size)); err != nil {
+			if data, err = p.inflate(h); err != nil {
 				return 0, 0, nil, err
 			}
 			r.cache.put(cacheKey{p, at}, cached{kind, data})
@@ -397,7 +432,7 @@ func (r *Repo) packed(ctx context.Context, p *pack, off, max int64, first int) (
 		if err := ctx.Err(); err != nil {
 			return 0, 0, nil, err
 		}
-		d, err := p.inflate(deltas[i].h, whole(deltas[i].h.size))
+		d, err := p.inflate(deltas[i].h)
 		if err != nil {
 			return 0, 0, nil, err
 		}
@@ -406,11 +441,7 @@ func (r *Repo) packed(ctx context.Context, p *pack, off, max int64, first int) (
 		}
 		r.cache.put(cacheKey{p, deltas[i].off}, cached{kind, data})
 	}
-	size := int64(len(data))
-	if size > max {
-		data = data[:min(first, len(data))]
-	}
-	return kind, size, data, nil
+	return kind, int64(len(data)), data, nil
 }
 
 // varint reads a size: seven bits a byte, the lowest first.
