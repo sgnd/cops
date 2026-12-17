@@ -229,6 +229,7 @@ func TestPrinted(t *testing.T) {
 		{`echo a#b $API_TOKEN`, []string{"API_TOKEN"}, false},
 		{`env | tee f`, nil, true},
 		{`echo $API_TOKEN | sudo tee f`, []string{"API_TOKEN"}, false},
+		{`{ echo $API_TOKEN; } 2>&1 | tee f`, []string{"API_TOKEN"}, false},
 		{`{ echo $API_TOKEN; } | base64`, []string{"API_TOKEN"}, false},
 		{"case $X in a) echo $API_TOKEN ;; esac", []string{"API_TOKEN"}, false},
 		{"case $X in\n  a) date ;;\n  b|c) echo $API_TOKEN ;;\nesac", []string{"API_TOKEN"}, false},
@@ -275,7 +276,7 @@ func TestPrinted(t *testing.T) {
 		{`cat README.env.md`, nil, false},
 		{`cat .env | docker secret create x -`, nil, false},
 	} {
-		names, all := printed(tc.script)
+		names, all := printed(context.Background(), tc.script)
 		if !reflect.DeepEqual(names, tc.names) || all != tc.all {
 			t.Errorf("%s: %q %v, want %q %v", tc.script, names, all, tc.names, tc.all)
 		}
@@ -330,6 +331,7 @@ func TestGitLabAnyBranch(t *testing.T) {
 		{"except branches or changes", "deploy:\n  except: {refs: [branches], changes: [a]}\n", false},
 		{"brackets behind the branch", "deploy:\n  rules:\n    - if: $CI_COMMIT_BRANCH == \"main\" && ($CI_PIPELINE_SOURCE == \"push\" || $CI_PIPELINE_SOURCE == \"web\")\n", false},
 		{"a source that is null", "deploy:\n  rules:\n    - if: $CI_PIPELINE_SOURCE == null\n", false},
+		{"review app of products", "deploy:\n  environment: review/products-$CI_COMMIT_REF_SLUG\n", false},
 		{"production for each branch", "deploy:\n  environment: production/$CI_COMMIT_REF_NAME\n", true},
 		{"except schedules", "deploy:\n  except: [schedules]\n", true},
 		{"except branches, with merge requests", "workflow:\n  rules:\n    - if: $CI_MERGE_REQUEST_IID\ndeploy:\n  except: [branches]\n", true},
@@ -554,11 +556,13 @@ func TestGitLabTime(t *testing.T) {
 		"extends in circle":           "a: {extends: [" + strings.Repeat("a, ", 50) + "a]}\ndeploy: {extends: [a]}\n",
 		"extends fan": "deploy: {extends: [" + strings.Repeat(".j0, ", 50) + ".j0]}\n" +
 			jobs(10, ".j%[1]d: {extends: ["+strings.Repeat(".k%[1]d, ", 50)+".k%[1]d]}\n"),
-		"stars":          "include: '" + strings.Repeat("*", 300_000) + "x'\n",
-		"stars apart":    "include: ['" + strings.Repeat("**a", 340) + "x']\n",
-		"blocks":         "a: {script: '" + strings.Repeat("if a;", 30_000) + strings.Repeat("fi>f;", 30_000) + "'}\n",
-		"triggers apart": jobs(3_000, "j%[1]d: {trigger: {include: 'd/%[1]d.yml'}}\n"),
-		"triggers":       jobs(5_000, "j%[1]d: {trigger: {include: 'd/*.yml'}}\n"),
+		"stars":                     "include: '" + strings.Repeat("*", 300_000) + "x'\n",
+		"stars apart":               "include: ['" + strings.Repeat("**a", 340) + "x']\n",
+		"spaces and brackets":       "a: {script: \"" + strings.Repeat(" ", 200_000) + strings.Repeat(")", 200_000) + "\"}\n",
+		"word, spaces and brackets": "a: {script: \"case x" + strings.Repeat(" ", 200_000) + strings.Repeat(") ", 200_000) + "\"}\n",
+		"blocks":                    "a: {script: '" + strings.Repeat("if a;", 30_000) + strings.Repeat("fi>f;", 30_000) + "'}\n",
+		"triggers apart":            jobs(3_000, "j%[1]d: {trigger: {include: 'd/%[1]d.yml'}}\n"),
+		"triggers":                  jobs(5_000, "j%[1]d: {trigger: {include: 'd/*.yml'}}\n"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -575,6 +579,13 @@ func TestGitLabTime(t *testing.T) {
 			}
 		})
 	}
+	t.Run("stops inside a script", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if got := commands(ctx, "echo a; echo b"); got != nil {
+			t.Errorf("read on: %v", got)
+		}
+	})
 	t.Run("all files together", func(t *testing.T) {
 		root := t.TempDir()
 		for i := range 8 {

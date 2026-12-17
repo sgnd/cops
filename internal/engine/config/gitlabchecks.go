@@ -318,7 +318,10 @@ func (k *glCheck) script(n *ynode, where string, depth int) error {
 			}
 		}
 	}
-	names, all := printed(s)
+	names, all := printed(k.ctx, s)
+	if err := k.ctx.Err(); err != nil {
+		return err
+	}
 	for _, name := range names {
 		if err := k.c.add(ruleGLPrintsSecret, n.line, name, where+"\x00"+name); err != nil {
 			return err
@@ -353,8 +356,9 @@ const maxGroups = 64
 
 // commands splits a script at newlines, ;, &, | and the like outside quotes.
 // It knows comments, here-documents, and a redirect or a pipe behind { } or
-// ( ). It is no shell. It reads every character once.
-func commands(s string) []command {
+// ( ). It is no shell. It reads every character once, and stops when
+// ctx ends.
+func commands(ctx context.Context, s string) []command {
 	var (
 		out    []command
 		b      strings.Builder
@@ -368,6 +372,9 @@ func commands(s string) []command {
 	toLog := true
 	end := func(piped bool) {
 		t := strings.TrimSpace(b.String())
+		if closed >= 0 {
+			t = "" // only redirects stand behind a group
+		}
 		switch first, _, _ := strings.Cut(t[:min(len(t), 64)], " "); first {
 		case "done", "fi", "esac":
 			t = ""
@@ -405,12 +412,22 @@ func commands(s string) []command {
 		t := b.String()
 		return len(t) < 64 && strings.TrimSpace(leadRe.ReplaceAllString(strings.TrimSpace(t)+" ", "")) == ""
 	}
-	put := func(c byte) {
-		if len(inner) == 0 {
+	// write leaves out the spaces before a command, so that its start is found
+	// without a search.
+	write := func(c byte) {
+		if b.Len() > 0 || c != ' ' && c != '\t' && c != '\r' {
 			b.WriteByte(c)
 		}
 	}
-	for i := 0; i < len(s); i++ {
+	put := func(c byte) {
+		if len(inner) == 0 {
+			write(c)
+		}
+	}
+	for i, n := 0, 0; i < len(s); i, n = i+1, n+1 {
+		if n%4096 == 0 && ctx.Err() != nil {
+			return nil
+		}
 		c := s[i]
 		next := byte(0)
 		if i+1 < len(s) {
@@ -464,7 +481,7 @@ func commands(s string) []command {
 			end(false)
 			closed = groups[len(groups)-1]
 			groups = groups[:len(groups)-1]
-		case c == ')' && strings.HasPrefix(strings.TrimSpace(b.String()), "case "):
+		case c == ')' && strings.HasPrefix(b.String(), "case "):
 			end(false)
 		case c == ')' && len(blocks) > 0 && blocks[len(blocks)-1].isCase:
 			b.Reset() // the pattern of an arm
@@ -524,7 +541,7 @@ func commands(s string) []command {
 		case c == ';', c == '&':
 			end(false)
 		default:
-			b.WriteByte(c)
+			write(c)
 		}
 	}
 	end(false)
@@ -550,8 +567,8 @@ var passRe = regexp.MustCompile(`^(?:sort|cat|tee|base64|xxd|rev|uniq|nl)(?:\s|$
 
 // printed returns the secrets a script writes to the job log, by name, and
 // whether it writes all variables there.
-func printed(s string) (names []string, all bool) {
-	cmds := commands(s)
+func printed(ctx context.Context, s string) (names []string, all bool) {
+	cmds := commands(ctx, s)
 	logged := make([]bool, len(cmds)) // whether the output gets to the log
 	for i := len(cmds) - 1; i >= 0; i-- {
 		c := cmds[i]

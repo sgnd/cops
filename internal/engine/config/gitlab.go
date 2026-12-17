@@ -698,7 +698,7 @@ var reviewRe = regexp.MustCompile(`(?i)^review\b|CI_COMMIT_REF_(?:SLUG|NAME)|CI_
 
 // prodRe is an environment that is there for everybody, whatever else is in
 // its name.
-var prodRe = regexp.MustCompile(`(?i)\bprod|\blive\b|\bstaging\b`)
+var prodRe = regexp.MustCompile(`(?i)(?:\b|_)(?:prod|production|live|staging)(?:\b|_)`)
 
 // deploys says whether a job deploys: it starts an environment, or its name
 // or stage says so.
