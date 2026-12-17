@@ -36,6 +36,20 @@ const (
 	ruleScriptInjection  = "workflow-script-injection"
 	ruleSecretsInherit   = "workflow-secrets-inherit"
 	ruleSelfHostedOnPR   = "workflow-self-hosted-runner-on-pr"
+
+	ruleGLUnpinnedImage = "gitlab-unpinned-image"
+	ruleGLImageNoDigest = "gitlab-image-without-digest"
+	ruleGLDind          = "gitlab-docker-in-docker"
+	ruleGLPrivileged    = "gitlab-privileged-container"
+	ruleGLDockerSocket  = "gitlab-docker-socket"
+	ruleGLPipeToShell   = "gitlab-pipe-to-shell"
+	ruleGLPlainSecret   = "gitlab-secret-variable"
+	ruleGLPrintsSecret  = "gitlab-prints-secret"
+	ruleGLPrintsAll     = "gitlab-prints-all-variables"
+	ruleGLDebugTrace    = "gitlab-debug-trace"
+	ruleGLAnyBranch     = "gitlab-deploy-from-any-branch"
+	ruleGLRemoteInclude = "gitlab-remote-include"
+	ruleGLOtherProject  = "gitlab-include-not-read"
 )
 
 var rules = map[string]rule{
@@ -98,6 +112,71 @@ var rules = map[string]rule{
 		kind: finding.KindWorkflow, severity: finding.SeverityHigh, confidence: finding.ConfidenceMedium, cwe: "CWE-829",
 		title: "a job on a self-hosted runner runs for pull requests",
 		fix:   "run pull request jobs on GitHub-hosted runners, or on ephemeral self-hosted runners that hold no secrets",
+	},
+	ruleGLUnpinnedImage: {
+		kind: finding.KindWorkflow, severity: finding.SeverityMedium, confidence: finding.ConfidenceHigh, cwe: "CWE-1357",
+		title: "a job image has no tag or the latest tag",
+		fix:   "name a fixed version tag, and pin the image by digest",
+	},
+	ruleGLImageNoDigest: {
+		kind: finding.KindWorkflow, severity: finding.SeverityInfo, confidence: finding.ConfidenceHigh, cwe: "CWE-1357",
+		title: "a job image is not pinned by digest",
+		fix:   "add the image digest (@sha256:...) after the tag",
+	},
+	ruleGLDind: {
+		kind: finding.KindWorkflow, severity: finding.SeverityMedium, confidence: finding.ConfidenceHigh, cwe: "CWE-250",
+		title: "a job runs Docker in Docker, which needs a privileged runner",
+		fix:   "build images without a daemon (rootless BuildKit or Buildah), or keep privileged runners for protected branches only",
+	},
+	ruleGLPrivileged: {
+		kind: finding.KindWorkflow, severity: finding.SeverityHigh, confidence: finding.ConfidenceMedium, cwe: "CWE-250",
+		title: "a script starts a privileged container",
+		fix:   "drop --privileged and add only the capability or device the container needs",
+	},
+	ruleGLDockerSocket: {
+		kind: finding.KindWorkflow, severity: finding.SeverityHigh, confidence: finding.ConfidenceMedium, cwe: "CWE-250",
+		title: "a job uses the Docker socket of the runner, which is root on that machine",
+		fix:   "build without the socket (rootless BuildKit or Buildah), and take the socket out of the runner configuration",
+	},
+	ruleGLPipeToShell: {
+		kind: finding.KindWorkflow, severity: finding.SeverityHigh, confidence: finding.ConfidenceMedium, cwe: "CWE-494",
+		title: "a script pipes a download straight into a shell",
+		fix:   "download the script to a file, check its hash, then run it",
+	},
+	ruleGLPlainSecret: {
+		kind: finding.KindWorkflow, severity: finding.SeverityHigh, confidence: finding.ConfidenceMedium, cwe: "CWE-798",
+		title: "a variable with a secret-looking name has its value in the file",
+		fix:   "revoke the secret, then set the new one as a masked and protected CI/CD variable or read it from a secret manager",
+	},
+	ruleGLPrintsSecret: {
+		kind: finding.KindWorkflow, severity: finding.SeverityHigh, confidence: finding.ConfidenceMedium, cwe: "CWE-532",
+		title: "a script prints a secret to the job log",
+		fix:   "take the line out, then revoke the secret if the job ever ran: masking does not cover every value",
+	},
+	ruleGLPrintsAll: {
+		kind: finding.KindWorkflow, severity: finding.SeverityMedium, confidence: finding.ConfidenceMedium, cwe: "CWE-532",
+		title: "a script prints all variables to the job log",
+		fix:   "print only the variables you need, by name",
+	},
+	ruleGLDebugTrace: {
+		kind: finding.KindWorkflow, severity: finding.SeverityHigh, confidence: finding.ConfidenceHigh, cwe: "CWE-532",
+		title: "CI_DEBUG_TRACE is on, which writes every variable to the job log",
+		fix:   "take CI_DEBUG_TRACE out of the file and delete the job logs it made",
+	},
+	ruleGLAnyBranch: {
+		kind: finding.KindWorkflow, severity: finding.SeverityMedium, confidence: finding.ConfidenceMedium, cwe: "CWE-863",
+		title: "a deploy job runs on any branch",
+		fix:   "add rules that name the branch or tag that may be deployed, and protect that branch",
+	},
+	ruleGLRemoteInclude: {
+		kind: finding.KindWorkflow, severity: finding.SeverityMedium, confidence: finding.ConfidenceHigh, cwe: "CWE-829",
+		title: "the pipeline includes a file from a web address without a checksum",
+		fix:   "copy the file into the repository, or add integrity with its SHA-256",
+	},
+	ruleGLOtherProject: {
+		kind: finding.KindWorkflow, severity: finding.SeverityInfo, confidence: finding.ConfidenceHigh, cwe: "CWE-829",
+		title: "part of the pipeline is not in this repository and was not read",
+		fix:   "check it where it is kept, and include another project at a tag or a commit",
 	},
 }
 

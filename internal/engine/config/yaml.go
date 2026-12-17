@@ -3,10 +3,13 @@ package config
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/goccy/go-yaml/ast"
+	"github.com/goccy/go-yaml/lexer"
 	"github.com/goccy/go-yaml/parser"
+	"github.com/goccy/go-yaml/token"
 )
 
 // The limits of a workflow file's YAML tree.
@@ -28,6 +31,7 @@ const (
 	yScalar ykind = iota + 1
 	yMapping
 	ySequence
+	yReference // GitLab's !reference [job, key]; its items are the path
 )
 
 // ynode is a YAML node with the line it starts on. An alias is the same
@@ -114,8 +118,13 @@ func parseYAML(src []byte) (n *ynode, err error) {
 	if perr != nil || f == nil || len(f.Docs) != 1 || f.Docs[0] == nil || f.Docs[0].Body == nil {
 		return nil, errWorkflow
 	}
-	c := &converter{anchors: map[string]*ynode{}, maxBytes: max(budgetFactor*len(src), minByteBudget)}
-	root, err := c.node(f.Docs[0].Body, 0)
+	return convert(f.Docs[0].Body, len(src), false)
+}
+
+// convert makes the tree of one document of a file of n bytes.
+func convert(body ast.Node, n int, gitlab bool) (*ynode, error) {
+	c := &converter{anchors: map[string]*ynode{}, maxBytes: max(budgetFactor*n, minByteBudget), gitlab: gitlab}
+	root, err := c.node(body, 0)
 	if errors.Is(err, errBudget) {
 		return nil, errBudget
 	}
@@ -123,6 +132,60 @@ func parseYAML(src []byte) (n *ynode, err error) {
 		return nil, errWorkflow
 	}
 	return root, nil
+}
+
+// maxGitLabDocs is a document of inputs, the pipeline, and an empty one.
+const maxGitLabDocs = 3
+
+// parseGitLab parses one GitLab CI file. GitLab reads its files with
+// Ruby's YAML, so next to what parseYAML takes it takes merge keys, the tag
+// !reference, and a key given twice, whose last value counts. A file may
+// start with a document of its own that holds spec, the inputs it takes.
+func parseGitLab(src []byte) (n *ynode, err error) {
+	if bytes.IndexByte(src, 0) >= 0 || !utf8.Valid(src) || badLines(src) {
+		return nil, errWorkflow
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			n, err = nil, errWorkflow
+		}
+	}()
+	tokens := lexer.Tokenize(string(src))
+	// The depth is counted on tokens: scripts are full of brackets that are
+	// text, such as the colour codes of a terminal.
+	depth := 0
+	for _, t := range tokens {
+		switch t.Type {
+		case token.SequenceStartType, token.MappingStartType:
+			if depth++; depth > maxDepth {
+				return nil, errWorkflow
+			}
+		case token.SequenceEndType, token.MappingEndType:
+			depth--
+		}
+	}
+	f, perr := parser.Parse(tokens, 0, parser.AllowDuplicateMapKey())
+	if perr != nil || f == nil || len(f.Docs) > maxGitLabDocs {
+		return nil, errWorkflow
+	}
+	var docs []*ynode
+	for _, d := range f.Docs {
+		if d == nil || d.Body == nil {
+			continue
+		}
+		y, err := convert(d.Body, len(src), true)
+		if err != nil {
+			return nil, err
+		}
+		docs = append(docs, y)
+	}
+	if len(docs) == 2 && docs[0].get("spec") != nil {
+		docs = docs[1:]
+	}
+	if len(docs) != 1 || docs[0].kind != yMapping {
+		return nil, errWorkflow
+	}
+	return docs[0], nil
 }
 
 // tooDeep says whether src opens more than maxDepth flow brackets at once.
@@ -184,6 +247,7 @@ type converter struct {
 	nodes    int // nodes made, aliases expanded
 	bytes    int // scalar bytes, aliases expanded
 	maxBytes int
+	gitlab   bool // take merge keys, !reference and keys given twice
 }
 
 // add counts n more nodes and b more scalar bytes, and says false past a
@@ -272,6 +336,20 @@ func (c *converter) node(n ast.Node, depth int) (*ynode, error) {
 			return nil, errBudget
 		}
 		return y, nil
+	case *ast.TagNode:
+		if !c.gitlab || v.Start == nil || v.Start.Value != "!reference" {
+			return nil, errWorkflow
+		}
+		y, err := c.node(v.Value, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		if y.kind != ySequence {
+			return nil, errWorkflow
+		}
+		ref := *y
+		ref.kind = yReference
+		return &ref, nil
 	}
 	// Tags, merge keys, directives, complex keys and anything else.
 	return nil, errWorkflow
@@ -293,6 +371,12 @@ func (c *converter) mapping(pairs []*ast.MappingValueNode, line, depth int) (*yn
 	}
 	seen := map[string]bool{}
 	for _, p := range pairs {
+		if c.gitlab && p != nil && p.Key != nil && p.Key.IsMergeKey() {
+			if err := c.merge(out, p.Value, seen, depth); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if p == nil || p.Key == nil || p.Key.IsMergeKey() {
 			return nil, errWorkflow
 		}
@@ -309,8 +393,11 @@ func (c *converter) mapping(pairs []*ast.MappingValueNode, line, depth int) (*yn
 		default:
 			return nil, errWorkflow
 		}
-		if key == "<<" || seen[key] {
+		if key == "<<" || seen[key] && !c.gitlab {
 			return nil, errWorkflow
+		}
+		if seen[key] && !out.drop(key) {
+			return nil, errBudget
 		}
 		seen[key] = true
 		y, err := c.node(p.Value, depth+1)
@@ -331,6 +418,56 @@ func (c *converter) mapping(pairs []*ast.MappingValueNode, line, depth int) (*yn
 		out.height = max(out.height, y.height+1)
 	}
 	return out, nil
+}
+
+// merge puts the keys of a merge key's value into out. As in Ruby, they
+// replace keys written before the merge key and not those after it, and in
+// a list the first mapping wins.
+func (c *converter) merge(out *ynode, value ast.Node, seen map[string]bool, depth int) error {
+	y, err := c.node(value, depth+1)
+	if err != nil {
+		return err
+	}
+	from := []*ynode{y}
+	if y.kind == ySequence {
+		from = y.items
+	}
+	for i := len(from) - 1; i >= 0; i-- {
+		m := from[i]
+		if m.kind != yMapping {
+			return errWorkflow
+		}
+		for k, key := range m.keys {
+			v := m.vals[k]
+			if seen[key] && !out.drop(key) {
+				return errBudget
+			}
+			seen[key] = true
+			out.keys = append(out.keys, key)
+			out.klines = append(out.klines, m.klines[k])
+			out.valias = append(out.valias, m.valias[k])
+			out.vals = append(out.vals, v)
+			out.size += v.size
+			out.bytes += v.bytes
+			out.height = max(out.height, v.height+1)
+		}
+	}
+	return nil
+}
+
+// drop takes key out of a mapping. Its size is kept, as an upper bound. It
+// says false for a mapping so large that looking for keys would add up.
+func (n *ynode) drop(key string) bool {
+	if len(n.keys) > maxEnvKeys {
+		return false
+	}
+	if i := slices.Index(n.keys, key); i >= 0 {
+		n.keys = slices.Delete(n.keys, i, i+1)
+		n.klines = slices.Delete(n.klines, i, i+1)
+		n.valias = slices.Delete(n.valias, i, i+1)
+		n.vals = slices.Delete(n.vals, i, i+1)
+	}
+	return true
 }
 
 // anchorName is the name of an anchor or alias: the text of a scalar.
