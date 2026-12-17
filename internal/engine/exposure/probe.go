@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -29,7 +30,7 @@ const (
 	unknown                // something does, and it is not the service looked for
 	reachable              // the service; whether it needs a login is not shown
 	noLogin                // the service, and it answered without a login
-	tryTLS                 // no plain answer, or one that points at TLS; look never returns it
+	tryTLS                 // no clear answer, so it may speak TLS; look never returns it
 )
 
 // maxAnswer bounds what is read of an answer, in bytes.
@@ -40,20 +41,27 @@ type service struct {
 	name  string           // the start of the rule name
 	title string           // in a finding's title
 	most  finding.Severity // the highest severity a finding of it gets
+	guess bool             // the answer fits, but another program could give it
+}
+
+// maybe is s as a guess.
+func maybe(s service) service {
+	s.guess = true
+	return s
 }
 
 var (
-	docker     = service{"docker", "the Docker API", finding.SeverityCritical}
-	grafana    = service{"grafana", "a Grafana server", finding.SeverityMedium}
-	argocd     = service{"argocd", "an Argo CD server", finding.SeverityMedium}
-	keycloak   = service{"keycloak", "a Keycloak server", finding.SeverityMedium}
-	portainer  = service{"portainer", "a Portainer server", finding.SeverityHigh}
-	sonarqube  = service{"sonarqube", "a SonarQube server", finding.SeverityMedium}
-	minio      = service{"minio", "a MinIO object store", finding.SeverityMedium}
-	kubelet    = service{"kubelet", "the kubelet of a Kubernetes node", finding.SeverityCritical}
-	elastic    = service{"elasticsearch", "an Elasticsearch or OpenSearch store", finding.SeverityCritical}
-	kong       = service{"kong-admin", "the Kong admin API", finding.SeverityCritical}
-	prometheus = service{"prometheus", "the Prometheus server", finding.SeverityMedium}
+	docker     = service{name: "docker", title: "the Docker API", most: finding.SeverityCritical}
+	grafana    = service{name: "grafana", title: "a Grafana server", most: finding.SeverityMedium}
+	argocd     = service{name: "argocd", title: "an Argo CD server", most: finding.SeverityMedium}
+	keycloak   = service{name: "keycloak", title: "a Keycloak server", most: finding.SeverityMedium}
+	portainer  = service{name: "portainer", title: "a Portainer server", most: finding.SeverityHigh}
+	sonarqube  = service{name: "sonarqube", title: "a SonarQube server", most: finding.SeverityMedium}
+	minio      = service{name: "minio", title: "a MinIO object store", most: finding.SeverityMedium}
+	kubelet    = service{name: "kubelet", title: "the kubelet of a Kubernetes node", most: finding.SeverityCritical}
+	elastic    = service{name: "elasticsearch", title: "an Elasticsearch or OpenSearch store", most: finding.SeverityCritical}
+	kong       = service{name: "kong-admin", title: "the Kong admin API", most: finding.SeverityCritical}
+	prometheus = service{name: "prometheus", title: "the Prometheus server", most: finding.SeverityMedium}
 )
 
 // probe is one port and the one question asked there.
@@ -69,7 +77,7 @@ type tlsUse int
 
 const (
 	tlsNever tlsUse = iota
-	tlsAfter        // plain first; when that shows TLS, the same question again over TLS
+	tlsAfter        // plain first; when that gives no clear answer, the same again over TLS
 	tlsOnly         // the port speaks nothing else
 )
 
@@ -79,15 +87,15 @@ var probes = []probe{
 	{2375, docker, tlsAfter, askDocker},
 	{2376, docker, tlsOnly, askDocker},
 	// etcd tells its version also when it wants a login for the rest.
-	{2379, service{"etcd", "the etcd key store", finding.SeverityCritical}, tlsAfter,
+	{2379, service{name: "etcd", title: "the etcd key store", most: finding.SeverityCritical}, tlsAfter,
 		askHTTP("/version", match{is: reachable, marks: []string{`"etcdserver"`}})},
-	{3000, grafana, tlsAfter, askHTTP("/api/health",
-		match{is: reachable, marks: []string{`"database"`, `"commit"`}},
-		match{is: reachable, status: http.StatusServiceUnavailable, marks: []string{`"database"`, `"commit"`}})},
-	{3306, service{"mysql", "a MySQL or MariaDB database", finding.SeverityCritical}, tlsNever, only(askMySQL)},
-	{5432, service{"postgres", "a PostgreSQL database", finding.SeverityCritical}, tlsNever, only(askPostgres)},
-	{5672, service{"amqp", "a RabbitMQ or other AMQP broker", finding.SeverityCritical}, tlsNever, only(askAMQP)},
-	{6379, service{"redis", "a Redis or Valkey store", finding.SeverityCritical}, tlsAfter, only(askRedis)},
+	{3000, maybe(grafana), tlsAfter, askHTTP("/api/health",
+		match{is: reachable, marks: []string{`"database"`, `"commit"`, `"version"`}},
+		match{is: reachable, status: http.StatusServiceUnavailable, marks: []string{`"database"`, `"commit"`, `"version"`}})},
+	{3306, service{name: "mysql", title: "a MySQL or MariaDB database", most: finding.SeverityCritical}, tlsNever, only(askMySQL)},
+	{5432, service{name: "postgres", title: "a PostgreSQL database", most: finding.SeverityCritical}, tlsNever, only(askPostgres)},
+	{5672, service{name: "amqp", title: "a RabbitMQ or other AMQP broker", most: finding.SeverityCritical}, tlsNever, only(askAMQP)},
+	{6379, service{name: "redis", title: "a Redis or Valkey store", most: finding.SeverityCritical}, tlsAfter, only(askRedis)},
 	{8001, kong, tlsAfter, askHTTP("/", match{is: noLogin, marks: []string{`"tagline"`, "Welcome to kong"}})},
 	// Keycloak describes its first realm to anyone; Argo CD gives its page
 	// for any path it does not know.
@@ -99,21 +107,23 @@ var probes = []probe{
 		match{is: reachable, svc: sonarqube, marks: []string{"<title>SonarQube"}},
 		match{is: reachable, svc: minio, status: http.StatusForbidden, header: "Server", value: "MinIO"})},
 	{9090, prometheus, tlsAfter, askHTTP("/api/v1/status/buildinfo", match{is: noLogin, marks: []string{`"goVersion"`}})},
-	{9092, service{"kafka", "a Kafka broker", finding.SeverityCritical}, tlsAfter, only(askKafka)},
+	{9092, service{name: "kafka", title: "a Kafka broker", most: finding.SeverityCritical}, tlsAfter, only(askKafka)},
 	{9200, elastic, tlsAfter, askHTTP("/",
 		match{is: noLogin, marks: []string{`"cluster_name"`, `"tagline"`}},
 		match{is: reachable, status: http.StatusUnauthorized, header: "WWW-Authenticate", value: `realm="security"`},
 		match{is: reachable, status: http.StatusUnauthorized, header: "WWW-Authenticate", value: `realm="OpenSearch Security"`})},
 	{9443, portainer, tlsOnly, askHTTP("/", match{is: reachable, marks: []string{`ng-app="portainer"`}})},
 	// Not /pods, the usual proof: its answer holds the environment of every
-	// container. A kubelet wants the same login for /healthz.
-	{10250, kubelet, tlsOnly, askHTTP("/healthz",
+	// container. A kubelet wants the same login for this check of its own,
+	// which other programs that use this port, such as metrics-server, do
+	// not have; those answer /healthz to anyone.
+	{10250, kubelet, tlsOnly, askHTTP("/healthz/syncloop",
 		match{is: noLogin, whole: "ok"},
-		match{is: reachable, status: http.StatusUnauthorized, whole: "Unauthorized"},
-		match{is: reachable, status: http.StatusForbidden, marks: []string{"user=system:anonymous"}})},
-	{15672, service{"rabbitmq-management", "the RabbitMQ management page", finding.SeverityHigh}, tlsAfter,
+		match{is: reachable, svc: maybe(kubelet), status: http.StatusUnauthorized, whole: "Unauthorized"},
+		match{is: reachable, status: http.StatusForbidden, marks: []string{"Forbidden (user=system:anonymous"}})},
+	{15672, service{name: "rabbitmq-management", title: "the RabbitMQ management page", most: finding.SeverityHigh}, tlsAfter,
 		askHTTP("/", match{is: reachable, marks: []string{"<title>RabbitMQ Management</title>"}})},
-	{27017, service{"mongodb", "a MongoDB database", finding.SeverityCritical}, tlsAfter, only(askMongo)},
+	{27017, service{name: "mongodb", title: "a MongoDB database", most: finding.SeverityCritical}, tlsAfter, only(askMongo)},
 }
 
 var askDocker = askHTTP("/version", match{is: noLogin, marks: []string{`"ApiVersion"`}})
@@ -158,12 +168,13 @@ func (p probe) once(ctx context.Context, dial dialFunc, host string, a netip.Add
 	if err := c.SetDeadline(end); err != nil {
 		return unknown, p.svc
 	}
+	ask := c // c itself stays the raw connection, which a cancel closes
 	if secure {
 		// The certificate is not checked: the question is what listens here,
 		// nothing secret is sent, and such services often sign their own.
-		c = tls.Client(c, &tls.Config{ServerName: host, InsecureSkipVerify: true})
+		ask = tls.Client(c, &tls.Config{ServerName: host, InsecureSkipVerify: true})
 	}
-	s, svc := p.ask(c, host)
+	s, svc := p.ask(ask, host)
 	if svc.name == "" {
 		svc = p.svc
 	}
@@ -189,7 +200,7 @@ func (m match) holds(res *http.Response, body []byte) bool {
 	if status == 0 {
 		status = http.StatusOK
 	}
-	if res.StatusCode != status || m.header != "" && !strings.Contains(res.Header.Get(m.header), m.value) {
+	if res.StatusCode != status || m.header != "" && !holds(res.Header.Values(m.header), m.value) {
 		return false
 	}
 	for _, t := range m.marks {
@@ -200,10 +211,15 @@ func (m match) holds(res *http.Response, body []byte) bool {
 	return m.whole == "" || string(bytes.TrimSpace(body)) == m.whole
 }
 
+// holds says whether one of the values of a header has s in it.
+func holds(values []string, s string) bool {
+	return slices.ContainsFunc(values, func(v string) bool { return strings.Contains(v, s) })
+}
+
 // askHTTP sends one GET and returns the first match that holds. A page that
 // matches none is unknown, since nothing proves which service it is.
-// Redirects are not followed; one to https, a 400 and an answer that is not
-// HTTP are signs that the port speaks TLS.
+// Redirects are not followed; one to https, a 400, an answer that is not
+// HTTP and none at all are possible signs that the port speaks TLS.
 func askHTTP(path string, matches ...match) func(net.Conn, string) (state, service) {
 	return func(c net.Conn, host string) (state, service) {
 		req, err := http.NewRequest(http.MethodGet, "http://"+bracket(host)+path, nil)

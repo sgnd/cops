@@ -3,6 +3,7 @@ package exposure
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sgnd/cops/internal/engine"
+	"github.com/sgnd/cops/internal/finding"
 )
 
 // serveTLS is serve behind TLS, with a certificate nobody trusts. A client
@@ -166,12 +168,95 @@ func TestMongoIsReadByItsLength(t *testing.T) {
 	}
 }
 
-func TestMongoAnswerIsBounded(t *testing.T) {
-	head := "\xff\xff\xff\xff\x09\x00\x00\x00spoc\xdd\x07\x00\x00"
-	p := probeAt(t, 27017)
-	p.port, _ = serve(t, false, head+strings.Repeat("x", 100))
-	if s, _, _ := p.look(context.Background(), dial, "localhost", netip.MustParseAddr("127.0.0.1")); s != reachable {
-		t.Errorf("state = %d, want reachable", s)
+// endless is a server that never stops after head; n counts what was read.
+type endless struct {
+	net.Conn
+	head string
+	n    int
+}
+
+func (e *endless) Write(b []byte) (int, error) { return len(b), nil }
+
+func (e *endless) Read(b []byte) (int, error) {
+	for i := range b {
+		b[i] = 'x'
+	}
+	n := copy(b, e.head)
+	e.head = e.head[n:]
+	e.n += len(b)
+	return len(b), nil
+}
+
+// However long an answer is, or says it is, a probe reads a bounded part.
+func TestAnswersAreBounded(t *testing.T) {
+	mongo := &endless{head: "\xff\xff\xff\xff\x09\x00\x00\x00spoc\xdd\x07\x00\x00"}
+	if s := askMongo(mongo); s != reachable || mongo.n > maxAnswer {
+		t.Errorf("mongodb: state %d after %d bytes", s, mongo.n)
+	}
+	page := &endless{head: http200("")}
+	if s, _ := probeAt(t, 9000).ask(page, "localhost"); s != unknown || page.n > maxAnswer+4096 {
+		t.Errorf("http: state %d after %d bytes", s, page.n)
+	}
+}
+
+// The name asked for goes into the TLS greeting, as a server behind a name
+// needs it.
+func TestTLSNamesTheHost(t *testing.T) {
+	ours, theirs := net.Pipe()
+	defer theirs.Close()
+	name := make(chan string, 1)
+	go func() {
+		_ = tls.Server(theirs, &tls.Config{GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+			name <- h.ServerName
+			return nil, io.EOF
+		}}).Handshake()
+	}()
+	dial := func(context.Context, string, string) (net.Conn, error) { return ours, nil }
+	probeAt(t, 10250).look(context.Background(), dial, "node.example", netip.MustParseAddr("203.0.113.7"))
+	if got := next(t, name); got != "node.example" {
+		t.Errorf("the greeting names %q", got)
+	}
+}
+
+// A cancel right after the connection ends the probe at once; run with the
+// race detector.
+func TestCancelDuringTLS(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	ours, theirs := net.Pipe()
+	defer theirs.Close()
+	dial := func(context.Context, string, string) (net.Conn, error) {
+		go cancel()
+		return ours, nil
+	}
+	start := time.Now()
+	probeAt(t, 10250).look(ctx, dial, "localhost", netip.MustParseAddr("127.0.0.1"))
+	if time.Since(start) > probeTimeout/2 {
+		t.Error("the probe went on after the cancel")
+	}
+}
+
+func TestAGuessIsSaidToBeOne(t *testing.T) {
+	a := netip.MustParseAddr("203.0.113.7")
+	for _, tt := range []struct {
+		svc  service
+		s    state
+		want finding.Confidence
+	}{
+		{kubelet, noLogin, finding.ConfidenceHigh},
+		{maybe(kubelet), reachable, finding.ConfidenceMedium},
+		{maybe(kubelet), unknown, finding.ConfidenceLow},
+		{probeAt(t, 3000).svc, reachable, finding.ConfidenceMedium},
+	} {
+		if f, _, err := judge(tt.svc, 1, a, tt.s); err != nil || f.Confidence != tt.want {
+			t.Errorf("%s, state %d: confidence %v, %v, want %v", tt.svc.name, tt.s, f.Confidence, err, tt.want)
+		}
+	}
+}
+
+// The report can say that the name was the trouble.
+func TestAnUnknownNameIsNoTarget(t *testing.T) {
+	if !errors.Is(errResolve, engine.ErrNoTarget) {
+		t.Error("errResolve does not say that there is no target")
 	}
 }
 

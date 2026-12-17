@@ -6,8 +6,9 @@
 //
 // It tries a short, fixed list of ports (see probes), each with one
 // connection and one harmless request that only asks the service what it
-// is. Where the answer shows that the port speaks TLS, it asks the same
-// once more over TLS, without checking the certificate. It never sends a
+// is. A port that gives no clear answer may speak TLS, so it gets a second
+// connection with the same question over TLS; the certificate is not
+// checked. It never sends a
 // user name or a password, never reads data the service holds, never
 // changes anything and never asks a second question to get further. The proof of "no login" is that the service answered a
 // question it would have refused. Port 9100 (node_exporter) is left out on
@@ -29,11 +30,18 @@
 // keys, for MinIO it would need the name of a bucket, and a web console
 // shows its sign-in page either way.
 //
-// The severity depends on the address: from the internet an open admin
-// service is critical; on a private address it is high; on this machine
-// itself it is medium, and a service that is only reachable is info. A web
-// console that is made to be opened with a login is never above medium;
-// Portainer and the RabbitMQ page never above high.
+// The severity depends on the address:
+//
+//	                  no login   reachable
+//	from the internet critical   high
+//	a private address high       medium
+//	this machine      medium     info
+//
+// Services that are often open on purpose or show a login page stop at
+// medium: Grafana, Argo CD, Keycloak, SonarQube, MinIO and Prometheus, also
+// Prometheus without a login. Portainer and the RabbitMQ page stop at high.
+// The confidence is medium where another program could give the same answer:
+// a Grafana health page and a kubelet that only says "Unauthorized".
 //
 // # What it does not see
 //
@@ -202,6 +210,9 @@ func judge(svc service, port int, a netip.Addr, s state) (finding.Finding, bool,
 		sev, conf = finding.SeverityInfo, finding.ConfidenceLow
 	default:
 		return finding.Finding{}, false, nil
+	}
+	if svc.guess && s != unknown {
+		conf = finding.ConfidenceMedium
 	}
 	where := net.JoinHostPort(a.String(), strconv.Itoa(port))
 	id, err := finding.ID(finding.KindService, rule, where, "")

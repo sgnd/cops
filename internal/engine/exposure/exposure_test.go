@@ -88,7 +88,7 @@ func question(port int) string {
 		9090: get("/api/v1/status/buildinfo"),
 		// Length 18; Metadata (3), version 1, number, name of 4, no topics.
 		9092: "\x00\x00\x00\x12" + "\x00\x03" + "\x00\x01" + "cops" + "\x00\x04cops" + "\x00\x00\x00\x00",
-		9200: get("/"), 9443: get("/"), 10250: get("/healthz"), 15672: get("/"),
+		9200: get("/"), 9443: get("/"), 10250: get("/healthz/syncloop"), 15672: get("/"),
 		// Length 55, number, OP_MSG (2013), no flags, one document of 34:
 		// {hostInfo: 1, $db: "admin"}.
 		27017: "\x37\x00\x00\x00" + "spoc" + "\x00\x00\x00\x00" + "\xdd\x07\x00\x00" + "\x00\x00\x00\x00" + "\x00" +
@@ -128,8 +128,8 @@ func TestProbes(t *testing.T) {
 		{"docker over TLS", 2376, http200(`{"ApiVersion":"1.47"}`), noLogin, ""},
 		{"etcd", 2379, http200(`{"etcdserver":"3.5.0"}`), reachable, ""},
 		{"grafana", 3000, http200("{\n  \"commit\": \"abc\",\n  \"database\": \"ok\",\n  \"version\": \"11.0.0\"\n}"), reachable, ""},
-		{"grafana, not healthy", 3000, httpAnswer("503 Service Unavailable", "", `{"commit":"a","database":"failing"}`), reachable, ""},
-		{"another app's health", 3000, http200(`{"database":"ok"}`), unknown, ""},
+		{"grafana, not healthy", 3000, httpAnswer("503 Service Unavailable", "", `{"commit":"a","database":"failing","version":"11.0.0"}`), reachable, ""},
+		{"another app's health", 3000, http200(`{"status":"up","database":"ok","commit":"abc"}`), unknown, ""},
 		{"mysql", 3306, "\x4a\x00\x00\x00\x0a8.0.36", reachable, ""},
 		{"mysql, host refused", 3306, "\x4a\x00\x00\x00\xff\x6a\x04", reachable, ""},
 		{"postgres with TLS", 5432, "S", reachable, ""},
@@ -152,12 +152,14 @@ func TestProbes(t *testing.T) {
 		{"kafka open", 9092, kafkaYes, noLogin, ""},
 		{"elasticsearch", 9200, http200(`{"cluster_name":"c","tagline":"You Know, for Search"}`), noLogin, ""},
 		{"elasticsearch with a login", 9200, httpAnswer("401 Unauthorized", `WWW-Authenticate: Basic realm="security", charset="UTF-8"`, `{"cluster_name":"c","tagline":"t"}`), reachable, ""},
+		{"elasticsearch with keys on", 9200, httpAnswer("401 Unauthorized", "WWW-Authenticate: ApiKey\r\n"+`WWW-Authenticate: Basic realm="security", charset="UTF-8"`, ""), reachable, ""},
 		{"opensearch with a login", 9200, httpAnswer("401 Unauthorized", `WWW-Authenticate: Basic realm="OpenSearch Security"`, "Unauthorized"), reachable, ""},
 		{"another login", 9200, httpAnswer("401 Unauthorized", `WWW-Authenticate: Basic realm="x"`, ""), unknown, ""},
 		{"portainer over TLS", 9443, http200(`<html ng-app="portainer">`), reachable, ""},
 		{"kubelet open", 10250, http200("ok"), noLogin, ""},
-		{"kubelet, anonymous but no rights", 10250, httpAnswer("403 Forbidden", "", "Forbidden (user=system:anonymous, verb=get, resource=nodes, subresource=healthz)"), reachable, ""},
+		{"kubelet, anonymous but no rights", 10250, httpAnswer("403 Forbidden", "", "Forbidden (user=system:anonymous, verb=get, resource=nodes, subresource(s)=[healthz proxy])\n"), reachable, ""},
 		{"kubelet with a login", 10250, httpAnswer("401 Unauthorized", "", "Unauthorized"), reachable, ""},
+		{"metrics-server", 10250, httpAnswer("403 Forbidden", "", `{"kind":"Status","message":"forbidden: User \"system:anonymous\" cannot get path \"/healthz/syncloop\""}`), unknown, ""},
 		{"a page that says ok", 10250, http200("<p>ok</p>"), unknown, ""},
 		{"rabbitmq page", 15672, http200("<title>RabbitMQ Management</title>"), reachable, ""},
 		{"mongodb open", 27017, mongoAnswer("\x01ok\x00\x00\x00\x00\x00\x00\x00\xf0\x3f"), noLogin, ""},
@@ -182,6 +184,9 @@ func TestProbes(t *testing.T) {
 			s, svc, n := p.look(context.Background(), dial, "localhost", netip.MustParseAddr("127.0.0.1"))
 			if s != tt.want || svc.name != want || n != 1 {
 				t.Errorf("state %d of %s with %d connections, want %d of %s with 1", s, svc.name, n, tt.want, want)
+			}
+			if guess := tt.port == 3000 || tt.name == "kubelet with a login"; svc.guess != guess {
+				t.Errorf("guess = %v, want %v", svc.guess, guess)
 			}
 			if req := next(t, got); req != question(tt.port) {
 				t.Errorf("the probe sent %q, want exactly %q", req, question(tt.port))
