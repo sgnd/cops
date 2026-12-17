@@ -3,9 +3,13 @@ package dependency
 import (
 	"bytes"
 	"errors"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
+
+// yarnCommentRe is the comment as Yarn 2 and later look for it.
+var yarnCommentRe = regexp.MustCompile(`(?i)^#\s+yarn\s+lockfile\s+v1$`)
 
 var errYarn = errors.New("dependency engine: a yarn.lock file does not parse")
 
@@ -17,6 +21,10 @@ func yarnPackages(src []byte, file string, s *Summary) ([]Package, error) {
 	src = bytes.ReplaceAll(src, []byte("\r\n"), []byte("\n"))
 	if yarnComment(src) {
 		return yarnClassic(src, file, s)
+	}
+	// Yarn 1 cannot read this line, so it refuses what Yarn 2 reads.
+	if !bytes.HasPrefix(src, []byte("__metadata:")) && !bytes.Contains(src, []byte("\n__metadata:")) {
+		return nil, errYarn
 	}
 	return yarnBerry(src, file, s)
 }
@@ -126,7 +134,7 @@ func yarnClassic(src []byte, file string, s *Summary) ([]Package, error) {
 func yarnComment(src []byte) bool {
 	for l := range strings.Lines(string(src)) {
 		l = strings.TrimRight(l, "\n")
-		if l == "# yarn lockfile v1" {
+		if yarnCommentRe.MatchString(l) {
 			return true
 		}
 		if l != "" && l[0] != '#' {

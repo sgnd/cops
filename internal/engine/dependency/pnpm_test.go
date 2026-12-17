@@ -123,8 +123,9 @@ packages:
 		"name field (6)":                     {"lockfileVersion: '6.0'\npackages:\n  /fake-safe@1.0.0:\n    resolution: {integrity: x}\n    name: fake-a\n    version: 1.2.3\n", []string{"fake-a@1.2.3", "fake-safe@1.0.0"}, 0},
 		"name field (5)":                     {"lockfileVersion: 5.4\npackages:\n  /fake-safe/1.0.0:\n    name: fake-a\n", []string{"fake-a@1.0.0", "fake-safe@1.0.0"}, 0},
 		"a snapshot alone":                   {"lockfileVersion: '9.0'\npackages: {}\nsnapshots:\n  fake-a@https://r.example.invalid/fake-a-1.2.3.tgz:\n    resolution: {tarball: https://r.example.invalid/fake-a-1.2.3.tgz}\n    version: 1.2.3\n", []string{"fake-a@1.2.3"}, 0},
+		"a runtime key, a version":           {"lockfileVersion: '9.0'\npackages:\n  fake-a@runtime:1.2.3:\n    resolution: {integrity: x}\n    version: 1.2.3\n", []string{"fake-a@1.2.3"}, 0},
 		"a named registry":                   {"lockfileVersion: '9.0'\npackages:\n  fake-a@work:1.2.3:\n    resolution: {integrity: x}\n", []string{"fake-a@1.2.3"}, 0},
-		"a runtime":                          {"lockfileVersion: '9.0'\npackages:\n  node@runtime:22.0.0:\n    hasBin: true\n", nil, 1},
+		"a runtime":                          {"lockfileVersion: '9.0'\npackages:\n  node@runtime:22.0.0:\n    hasBin: true\n    resolution:\n      type: variations\n", nil, 1},
 		"a host key (6)":                     {"lockfileVersion: '6.0'\npackages:\n  registry.example.invalid/fake-a@1.2.3:\n    resolution: {integrity: x}\n", []string{"fake-a@1.2.3"}, 0},
 		"a host key (5)":                     {"lockfileVersion: 5.4\npackages:\n  registry.example.invalid/fake-a/1.2.3:\n    resolution: {integrity: x}\n", []string{"fake-a@1.2.3"}, 0},
 		"inline specifiers":                  {"lockfileVersion: 5.4-inlineSpecifiers\npackages:\n  /fake-a/1.2.3: {}\n", []string{"fake-a@1.2.3"}, 0},
@@ -218,6 +219,7 @@ func TestPNPMLockRefused(t *testing.T) {
 		"a tag passed over":          "lockfileVersion: '9.0'\nsettings:\n  a: !!str b\n",
 		"a list sign in brackets":    head + "  fake-a@1.2.3:\n    os: [- a]\n",
 		"a bracket open at the end":  head + "  fake-a@1.2.3: {}\nsettings: [\n",
+		"a runtime key, no type":     head + "  fake-a@runtime:1.2.3:\n    resolution: {integrity: x}\n",
 		"version 5, no slash":        "lockfileVersion: 5.4\npackages:\n  /@fake-scope: {}\n",
 		"version 6, no name":         "lockfileVersion: '6.0'\npackages:\n  /: {}\n",
 	} {

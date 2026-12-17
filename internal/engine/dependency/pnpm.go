@@ -157,12 +157,10 @@ type pnpmEntry struct {
 	kind               string // the type of its resolution
 }
 
-// local says whether the entry is a folder, a git source, or a runtime such
-// as Node.js that pnpm installs.
-func (e pnpmEntry) local() bool {
-	_, source := splitAt(e.key)
-	return e.kind == "directory" || e.kind == "git" || (e.format == "9" && strings.HasPrefix(source, "runtime:"))
-}
+// local says whether the entry is not fetched from a registry: its
+// resolution has a type, such as directory, git, or variations for a runtime
+// like Node.js. What its key says does not count.
+func (e pnpmEntry) local() bool { return e.kind != "" && e.kind != "tarball" }
 
 // packages returns what the entry stands for: the package its key names,
 // and the one its fields name, unless it is local.
