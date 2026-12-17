@@ -1,10 +1,14 @@
 package cli
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
+	"github.com/sgnd/cops/internal/advisory"
 	"github.com/sgnd/cops/internal/engine/config"
 	"github.com/sgnd/cops/internal/engine/dependency"
 	"github.com/sgnd/cops/internal/engine/secret"
@@ -72,11 +76,34 @@ func runBlueCheck(c call) (Result, *out.Error) {
 	if _, err := os.Lstat(filepath.Join(root, ".git")); err == nil && !history && slices.Contains(kinds, finding.KindSecret) {
 		notes = append(notes, "secret: the git history was not checked, and a secret removed from a file is still in it; add --history")
 	}
+	dep := dependency.Config{Pack: advisories}
+	if advisories == "" && slices.Contains(kinds, finding.KindDependency) {
+		files, err := advisory.Find(advisory.Dir(dir))
+		if !errors.Is(err, advisory.ErrNone) {
+			dep = dependency.Config{Pack: files.Pack, Ecosystems: files.Ecosystems, KEV: files.KEV, EPSS: files.EPSS}
+			notes = append(notes, ageNote(files.Fetched, time.Now()))
+		}
+		if errors.Is(err, advisory.ErrPart) {
+			notes = append(notes, "dependency: a part of the advisory data is missing; run cops update --data")
+		}
+	}
 	return runCheck(TeamBlue, root, true, f, kinds, bluePlanned, notes,
 		secret.New(secret.Config{Key: key, History: history}),
-		dependency.New(dependency.Config{Pack: advisories}),
+		dependency.New(dep),
 		config.NewIaC(config.Config{}),
 		config.NewWorkflow(config.Config{}))
+}
+
+// ageNote says how old the advisory data is: what was found since is not in
+// it, so no finding means no more than that.
+func ageNote(fetched, now time.Time) string {
+	if fetched.IsZero() || fetched.After(now.Add(time.Hour)) {
+		return "dependency: it is not known how old the advisory data is; run cops update --data"
+	}
+	if days := int(now.Sub(fetched).Hours() / 24); days >= 7 {
+		return fmt.Sprintf("dependency: the advisory data is %d days old, and what was found since is not in it; run cops update --data", days)
+	}
+	return "dependency: the advisory data was fetched on " + fetched.UTC().Format(time.DateOnly)
 }
 
 // homeErr passes on an error of package home, whose texts are fixed.

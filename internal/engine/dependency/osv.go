@@ -52,10 +52,12 @@ type osvRange struct {
 // advisory is an OSV advisory as the matcher uses it: every text in it
 // has been checked or cleaned.
 type advisory struct {
-	id       string // the shape of advisoryIDRe
-	cve      string // "" or the shape of cveRe
-	title    string // cleaned by cleanTitle
+	id       string   // the shape of advisoryIDRe
+	cves     []string // the shape of cveRe, sorted
+	aliases  []string // as the data gives them; only compared
+	title    string   // cleaned by cleanTitle
 	severity finding.Severity
+	malware  bool       // the package is malware itself, or was for a time
 	affected []affected // Go and npm entries only
 }
 
@@ -63,6 +65,7 @@ type affected struct {
 	ecosystem, name string
 	ranges          [][]event
 	versions        []version
+	broken          bool // a range or a version of it does not parse, and is not in the two above
 }
 
 type eventKind int
@@ -84,22 +87,27 @@ type event struct {
 // passed over unchecked; ranges of a type other than SEMVER and
 // ECOSYSTEM (GIT) are passed over. In a Go or npm entry, an event that is
 // not exactly one of introduced, fixed, last_affected or limit, or a
-// version that does not parse, makes the advisory unreadable. A
-// withdrawn advisory parses with no entries.
+// version that does not parse, makes that entry broken. So does a range
+// without a start, and having neither ranges nor versions. A withdrawn
+// advisory parses with no entries.
 func parseAdvisory(src []byte) (*advisory, error) {
 	var f osvFile
 	if err := json.Unmarshal(src, &f); err != nil || !advisoryIDRe.MatchString(f.ID) {
 		return nil, errAdvisory
 	}
-	a := &advisory{id: f.ID, title: cleanTitle(f.Summary), severity: severityOf(f)}
+	a := &advisory{id: f.ID, title: cleanTitle(f.Summary), severity: severityOf(f), aliases: f.Aliases}
+	if a.malware = malicious(f); a.malware {
+		a.severity = finding.SeverityCritical // the data gives none, or that of a flaw
+	}
 	if a.title == "" {
 		a.title = "known vulnerability " + f.ID
 	}
 	for _, al := range append([]string{f.ID}, f.Aliases...) {
-		if cveRe.MatchString(al) && (a.cve == "" || al < a.cve) {
-			a.cve = al
+		if cveRe.MatchString(al) {
+			a.cves = append(a.cves, al)
 		}
 	}
+	slices.Sort(a.cves)
 	if f.Withdrawn != "" {
 		return a, nil
 	}
@@ -113,27 +121,47 @@ func parseAdvisory(src []byte) (*advisory, error) {
 		}
 		af := affected{ecosystem: eco, name: fa.Package.Name}
 		for _, r := range fa.Ranges {
+			if r.Type == "GIT" {
+				continue // the same in commits
+			}
 			if r.Type != "SEMVER" && r.Type != "ECOSYSTEM" {
+				af.broken = true
 				continue
 			}
 			evs, err := parseEvents(r.Events)
 			if err != nil {
-				return nil, err
+				af.broken = true
+				continue
 			}
-			if len(evs) > 0 {
-				af.ranges = append(af.ranges, evs)
+			if !slices.ContainsFunc(evs, func(e event) bool { return e.kind == introduced }) {
+				af.broken = true // it can cover nothing
+				continue
 			}
+			af.ranges = append(af.ranges, evs)
 		}
 		for _, s := range fa.Versions {
-			v, err := parseVersion(s)
+			v, _, err := parseLoose(s, false)
 			if err != nil {
-				return nil, errAdvisory
+				af.broken = true
+				continue
 			}
 			af.versions = append(af.versions, v)
 		}
+		af.broken = af.broken || len(af.ranges)+len(af.versions) == 0
 		a.affected = append(a.affected, af)
 	}
 	return a, nil
+}
+
+// malicious says whether an advisory is about a package that is malware, and
+// not one with a flaw: it is of the malicious packages database, or GitHub
+// gives it the weakness of embedded malicious code.
+func malicious(f osvFile) bool {
+	var db struct {
+		CWEs []string `json:"cwe_ids"`
+	}
+	_ = json.Unmarshal(f.DatabaseSpecific, &db) // another shape names no weakness
+	return strings.HasPrefix(f.ID, "MAL-") || slices.Contains(db.CWEs, finding.CWEMalware)
 }
 
 // parseEvents reads the events of one range and sorts them by version,
@@ -155,14 +183,14 @@ func parseEvents(in []map[string]string) ([]event, error) {
 			case "last_affected":
 				kind = lastAffected
 			case "limit":
-				if _, err := parseVersion(text); err != nil && text != "*" {
+				if _, _, err := parseLoose(text, false); err != nil && text != "*" {
 					return nil, errAdvisory
 				}
 				continue
 			default:
 				return nil, errAdvisory
 			}
-			v, err := parseVersion(text)
+			v, text, err := parseLoose(text, kind == lastAffected)
 			if err != nil || (v.zero && kind != introduced) {
 				return nil, errAdvisory
 			}
@@ -256,5 +284,5 @@ func (af affected) affects(v version) (bool, string) {
 	if fix == nil {
 		return hit, ""
 	}
-	return hit, strings.TrimSpace(fix.text)
+	return hit, fix.text
 }

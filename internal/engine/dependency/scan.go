@@ -21,7 +21,7 @@ var (
 	errWalk     = errors.New("dependency engine: a folder under the scan root cannot be read")
 	errRead     = errors.New("dependency engine: a lockfile cannot be read")
 	errPath     = errors.New("dependency engine: a file path cannot be made relative to the scan root")
-	errNoPack   = errors.New("dependency engine: no advisory data pack is set, and fetching the data is not supported")
+	errNoPack   = errors.New("dependency engine: no advisory data is given")
 	errPackRoot = errors.New("dependency engine: the advisory data pack is not a folder")
 	errPackRead = errors.New("dependency engine: a folder or file of the advisory data pack cannot be read")
 	errPackNone = errors.New("dependency engine: the advisory data pack holds no advisory that parses")
@@ -105,61 +105,76 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 		return nil, Summary{}, errNoPack
 	}
 	var sum Summary
-	index, perEco, err := loadPack(ctx, e.pack, e.maxAdv, &sum)
-	if err != nil {
-		return nil, Summary{}, err
-	}
-	packSkips := sum.TooLarge + sum.NotRegular // the pack's links, before the walk
 	pkgs, read, err := readLockfiles(ctx, root, e.maxLock, &sum)
 	if err != nil {
 		return nil, Summary{}, err
 	}
 	// Nothing read while something was found is not a clean scan.
-	if sum.Files == 0 && sum.TooLarge+sum.NotRegular > packSkips {
+	if sum.Files == 0 && sum.TooLarge+sum.NotRegular > 0 {
 		return nil, Summary{}, errSkipped
 	}
 	if sum.Files == 0 && sum.Unsupported > 0 {
 		return nil, Summary{}, errUnsupported
 	}
+	if sum.Files == 0 {
+		return nil, sum, nil // no package to look up
+	}
+	p, err := e.load(ctx, pkgs, &sum)
+	if err != nil {
+		return nil, Summary{}, err
+	}
 	for eco := range read {
-		if perEco[eco] == 0 {
+		if p.perEco[eco] == 0 || (e.ecos != nil && !slices.Contains(e.ecos, eco)) {
 			return nil, Summary{}, errPackEcosystem
 		}
 	}
 	var set finding.Set
-	for _, p := range pkgs {
+	for _, pkg := range pkgs {
 		if err := ctx.Err(); err != nil {
 			return nil, Summary{}, err
 		}
-		if err := matchPackage(p, index[p.Ecosystem+"\x00"+p.Name], &set); err != nil {
+		if err := p.match(pkg, &set); err != nil {
 			return nil, Summary{}, err
 		}
 	}
 	return set.List(), sum, nil
 }
 
-// matchPackage adds a finding for each advisory that covers p.
-func matchPackage(p Package, advs []*advisory, set *finding.Set) error {
-	v, err := parseVersion(p.Version)
+// hit is an advisory that covers a package, and the version that fixes it.
+type hit struct {
+	a   *advisory
+	fix string
+}
+
+// match adds a finding for each advisory that covers pkg.
+func (p *pack) match(pkg Package, set *finding.Set) error {
+	v, err := parseVersion(pkg.Version)
 	if err != nil {
 		return errRead // the readers have checked it; this does not happen
 	}
-	for _, a := range advs {
-		hit, fix := false, ""
+	var hits []hit
+	for _, a := range p.index[key(pkg.Ecosystem, pkg.Name)] {
+		h := hit{a: a}
+		covers := false
 		for _, af := range a.affected {
-			if af.ecosystem != p.Ecosystem || af.name != p.Name {
+			if af.ecosystem != pkg.Ecosystem || af.name != pkg.Name {
 				continue
 			}
-			h, f := af.affects(v)
-			hit = hit || h
-			if h && f != "" && (fix == "" || compareVersion(mustParse(f), mustParse(fix)) < 0) {
-				fix = f
+			in, f := af.affects(v)
+			covers = covers || in
+			if in && f != "" && (h.fix == "" || compareVersion(mustParse(f), mustParse(h.fix)) < 0) {
+				h.fix = f
 			}
 		}
-		if !hit {
+		if covers {
+			hits = append(hits, h)
+		}
+	}
+	for _, h := range hits {
+		if slices.ContainsFunc(hits, func(o hit) bool { return told(h.a, o.a) }) {
 			continue
 		}
-		f, err := newFinding(p, a, fix)
+		f, err := p.newFinding(pkg, h.a, h.fix)
 		if err != nil {
 			return err
 		}
@@ -168,6 +183,17 @@ func matchPackage(p Package, advs []*advisory, set *finding.Set) error {
 		}
 	}
 	return nil
+}
+
+// told says whether GitHub's advisory o tells the same as a, so that a need
+// not be a finding of its own: one of the two names the other, and o is not
+// less severe and has every CVE of a. GitHub's are kept since they have a severity. Two that only
+// share a third name stay apart, and malware is not told by an advisory
+// that does not call it so.
+func told(a, o *advisory) bool {
+	return strings.HasPrefix(o.id, "GHSA-") && !strings.HasPrefix(a.id, "GHSA-") && o.severity >= a.severity && (o.malware || !a.malware) &&
+		!slices.ContainsFunc(a.cves, func(c string) bool { return !slices.Contains(o.cves, c) }) &&
+		(slices.Contains(a.aliases, o.id) || slices.Contains(o.aliases, a.id))
 }
 
 // mustParse parses a version that has passed parseVersion before.
@@ -179,11 +205,16 @@ func mustParse(s string) version {
 // newFinding builds the finding of package p and advisory a. The place of
 // its ID is the lockfile; the content is the ecosystem, name, version and
 // advisory ID, so the same package in two lockfiles is two findings.
-func newFinding(p Package, a *advisory, fix string) (finding.Finding, error) {
+func (d *pack) newFinding(p Package, a *advisory, fix string) (finding.Finding, error) {
 	content := strings.Join([]string{p.Ecosystem, p.Name, p.Version, a.id}, "\x00")
 	id, err := finding.ID(finding.KindDependency, a.id, p.File, content)
 	if err != nil {
 		return finding.Finding{}, errPath
+	}
+	cve, kev, epss := d.threat(a)
+	cwe := ""
+	if a.malware {
+		cwe = finding.CWEMalware
 	}
 	return finding.Finding{
 		ID:         id,
@@ -192,10 +223,13 @@ func newFinding(p Package, a *advisory, fix string) (finding.Finding, error) {
 		Severity:   a.severity,
 		Confidence: finding.ConfidenceHigh,
 		Engines:    []string{Name},
-		CVE:        a.cve,
+		CVE:        cve,
 		Locations:  []finding.Location{{File: p.File, Package: p.Name, Version: p.Version}},
 		Title:      a.title,
-		Fix:        fixText(p.Ecosystem, fix),
+		Fix:        fixText(p.Ecosystem, p.Version, fix, a.malware),
+		CWE:        cwe,
+		KEV:        kev,
+		EPSS:       epss,
 		Reachable:  finding.ReachableUnknown,
 		Status:     finding.StatusNew,
 	}, nil
@@ -395,93 +429,6 @@ func readRegular(p string, info fs.FileInfo, max int64) ([]byte, bool, error) {
 		return nil, false, nil
 	}
 	return b, true, nil
-}
-
-// loadPack reads every .json file under the pack folder and indexes the
-// advisories by ecosystem and package name, and counts the advisories of
-// each ecosystem. Files are read in path order, so the index is the same
-// on every run. A link in the pack, to a file or a folder, is counted as
-// not regular and not followed.
-func loadPack(ctx context.Context, dir string, max int64, sum *Summary) (map[string][]*advisory, map[string]int, error) {
-	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() {
-		return nil, nil, errPackRoot
-	}
-	index := map[string][]*advisory{}
-	perEco := map[string]int{}
-	walkErr := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if cerr := ctx.Err(); cerr != nil {
-			return cerr
-		}
-		if err != nil {
-			return errPackRead
-		}
-		if d.IsDir() {
-			return nil
-		}
-		if !d.Type().IsRegular() {
-			sum.NotRegular++
-			return nil
-		}
-		if !strings.HasSuffix(d.Name(), ".json") {
-			return nil
-		}
-		a, err := readAdvisory(p, d, max)
-		if err != nil {
-			if errors.Is(err, errPackRead) {
-				return err
-			}
-			sum.Unreadable++
-			return nil
-		}
-		sum.Advisories++
-		seen := map[string]bool{}
-		for _, af := range a.affected {
-			k := af.ecosystem + "\x00" + af.name
-			if !seen[af.ecosystem] {
-				seen[af.ecosystem] = true
-				perEco[af.ecosystem]++
-			}
-			if !seen[k] {
-				seen[k] = true
-				index[k] = append(index[k], a)
-			}
-		}
-		return nil
-	})
-	if walkErr != nil {
-		if cerr := ctx.Err(); cerr != nil {
-			return nil, nil, cerr
-		}
-		return nil, nil, walkErr
-	}
-	if sum.Advisories == 0 {
-		return nil, nil, errPackNone
-	}
-	return index, perEco, nil
-}
-
-// errUnusable marks an advisory file that is counted and not used.
-var errUnusable = errors.New("dependency engine: an advisory file is not used")
-
-// readAdvisory reads and parses one regular advisory file. A file over
-// max is unusable; one that cannot be opened stops the load.
-func readAdvisory(p string, d fs.DirEntry, max int64) (*advisory, error) {
-	info, err := d.Info()
-	if err != nil {
-		return nil, errPackRead
-	}
-	if info.Size() > max {
-		return nil, errUnusable
-	}
-	src, ok, err := readRegular(p, info, max)
-	if err != nil {
-		return nil, errPackRead
-	}
-	if !ok {
-		return nil, errUnusable
-	}
-	return parseAdvisory(src)
 }
 
 // sortedKeys returns the keys of m in order.

@@ -54,6 +54,11 @@ func blank(r rune) bool {
 	return false
 }
 
+// npmHolding is the version npm gives the empty package it puts in the place
+// of one it took down. It is still reported: the project asks for a name that
+// was malware, and anybody could have used that version before npm did.
+const npmHolding = "0.0.1-security"
+
 // The shapes of what the engine takes from advisory data into a finding.
 var (
 	advisoryIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$`)
@@ -63,7 +68,13 @@ var (
 // fixText is the fix of a finding: the lowest fixed version the data
 // gives, which has passed parseVersion, so it holds only ASCII letters,
 // digits, '.', '-' and '+'. A Go version is written with its "v".
-func fixText(ecosystem, fixed string) string {
+func fixText(ecosystem, version, fixed string, malicious bool) string {
+	switch {
+	case malicious && ecosystem == ecosystemNPM && version == npmHolding:
+		return "remove the package; this version is the empty one npm puts in the place of malware, so look in the history of the lockfile whether an earlier one was installed"
+	case malicious:
+		return "remove the package; take every machine that installed it as broken into, and replace the passwords, keys and tokens that were on it, from another machine"
+	}
 	if fixed == "" {
 		return "no fixed version is listed in the advisory data"
 	}

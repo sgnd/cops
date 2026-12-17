@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -419,5 +420,26 @@ func TestMergeOrdersByCommit(t *testing.T) {
 	ba, err2 := Merge(mk("b"), mk("a"))
 	if err1 != nil || err2 != nil || len(ab.Locations) != 2 || !slices.Equal(ab.Locations, ba.Locations) {
 		t.Errorf("%d and %d places, %v %v", len(ab.Locations), len(ba.Locations), err1, err2)
+	}
+}
+
+// What to look at first is at the top.
+func TestSetListOrder(t *testing.T) {
+	var s Set
+	for i, f := range []Finding{
+		{Severity: SeverityHigh, EPSS: 0.9}, {Severity: SeverityHigh, EPSS: 0.1}, {Severity: SeverityCritical},
+		{Severity: SeverityMedium, KEV: true}, {Severity: SeverityLow, CWE: CWEMalware},
+	} {
+		f.ID, f.Kind, f.Rule = strings.Repeat(string(rune('5'-i)), 64), KindDependency, "r"
+		if err := s.Add(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got string
+	for _, f := range s.List() {
+		got += f.ID[:1]
+	}
+	if got != "12354" { // malware, exploited, critical, then the likelier of two high ones
+		t.Errorf("order = %s", got)
 	}
 }

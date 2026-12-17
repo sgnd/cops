@@ -59,7 +59,8 @@ func (r router) run(args []string, env Env) int {
 	case tier > TierChange && !asksItself[leaf.Key]:
 		return emit(env, leaf.Command(), Result{}, out.NeedsPerson("%s needs a person, and cannot ask for one yet", leaf.Command()), start)
 	}
-	res, herr := h(call{leaf: leaf, rest: rest, version: env.Version, agent: env.Agent, confirm: env.Confirm})
+	res, herr := h(call{leaf: leaf, rest: rest, version: env.Version, agent: env.Agent, confirm: env.Confirm,
+		say: func(s string) { fmt.Fprintln(env.Stderr, s) }})
 	return emit(env, leaf.Command(), res, herr, start)
 }
 

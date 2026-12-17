@@ -22,6 +22,7 @@ type call struct {
 	version string
 	agent   bool
 	confirm func(host, question string) bool
+	say     func(string) // a line for who waits, on stderr
 }
 
 type handler func(c call) (Result, *out.Error)
@@ -31,15 +32,17 @@ type handler func(c call) (Result, *out.Error)
 var handlers = map[Key]handler{
 	{Verb: "version"}: runVersion,
 	{Verb: "schema"}:  runSchema,
+	{Verb: "update"}:  runUpdate,
 
 	{Scope: TeamBlue, Verb: "check"}: runBlueCheck,
 	{Scope: TeamRed, Verb: "check"}:  runRedCheck,
 }
 
 // asksItself are the built commands above change tier whose own code stops
-// for a person. The router runs no other built command above change tier.
+// for a person, or does nothing yet that needs one. The router runs no other built command above change tier.
 var asksItself = map[Key]bool{
 	{Scope: TeamRed, Verb: "check"}: true, // runs without asking on this machine only
+	{Verb: "update"}:                true, // fetches data only; see runUpdate
 }
 
 func notBuilt(c call) (Result, *out.Error) {

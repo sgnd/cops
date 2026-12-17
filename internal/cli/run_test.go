@@ -79,7 +79,7 @@ func TestHelpFlagAsAValueIsNotHelp(t *testing.T) {
 // Every leaf the table has but no code behind answers NOT_BUILT, exit 1,
 // with the envelope of the command the caller typed.
 func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
-	built := map[string]bool{"version": true, "schema": true, "blue check": true, "red check": true}
+	built := map[string]bool{"version": true, "schema": true, "blue check": true, "red check": true, "update": true}
 	n := 0
 	for _, l := range Leaves() {
 		if built[l.Command()] {
