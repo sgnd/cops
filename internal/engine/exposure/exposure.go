@@ -6,7 +6,7 @@
 //
 // It tries a short, fixed list of ports (see probes), each with one
 // connection and one harmless request that only asks the service what it
-// is. A port that gives no clear answer may speak TLS, so it gets a second
+// is. A port that gives no clear answer may speak TLS, so it may get a second
 // connection with the same question over TLS; the certificate is not
 // checked. It never sends a
 // user name or a password, never reads data the service holds, never
@@ -52,7 +52,8 @@
 // not_seen, as is a port this machine has no way to, and a gate does not
 // pass on that. A service that wants a client certificate is unknown, as is
 // MongoDB before 3.6 and Keycloak before 17. A console behind a web server
-// on port 443 is not looked for.
+// on port 443 is not looked for. An open kubelet that reports itself as not
+// healthy is unknown.
 //
 // The caller decides whether the host may be touched. This package only
 // keeps to the host it is given.

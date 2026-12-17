@@ -54,7 +54,7 @@ func runRedCheck(c call) (Result, *out.Error) {
 var newExposure = exposure.New
 
 func redQuestion(host string) string {
-	return fmt.Sprintf("The red team will open one connection to each of %d ports of %s and ask what answers, and a second one, over TLS, to a port that gives no clear answer. It sends no login and changes nothing.\nGo on only when the host is yours, or its owner allowed this test in writing.", len(exposure.Ports()), host)
+	return fmt.Sprintf("The red team will open one connection to each of %d ports of %s and ask what answers, and may open a second one, over TLS, to a port that gives no clear answer. It sends no login and changes nothing.\nGo on only when the host is yours, or its owner allowed this test in writing.", len(exposure.Ports()), host)
 }
 
 var hostRe = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*$`)
