@@ -114,51 +114,70 @@
 // include and include:local, with * and **, and the same under trigger,
 // which starts a child pipeline. The repository begins at the nearest folder
 // with a .git, else at the scan root when it has a .gitlab-ci.yml, else at
-// the folder of the file. A path never leads out of the scan root. At most
-// 150 files make one pipeline, as in GitLab. An include that names no file,
-// or has a variable in its path, is counted as unsupported: part of the
-// pipeline was not read. Templates of GitLab itself are not read and not
-// counted.
+// the folder of the file. A path never leads out of the scan root.
+//
+// Counted as unsupported, which fails the default gate: a file that does not
+// parse, an include that names no file or has a variable in its path, files
+// past the 150 of one pipeline, and a pipeline with no job of its own whose
+// include is not read. At most 4 MiB of GitLab files are read in one scan;
+// the rest is counted as too large. Every include that is not read has a
+// finding. Templates of GitLab itself are the exception: they are not read
+// and not told.
 //
 // The YAML reader is the one above with what GitLab adds: merge keys, read
 // as Ruby reads them (they replace keys before them, not after), the tag
 // !reference, a key given twice (the last counts), and a first document with
 // spec. The limits are the same; brackets are counted on tokens, so the
-// colour codes in a script do not count. Its checks, which read hidden jobs
-// too and report each place once, where it is written:
+// colour codes in a script do not count.
+//
+// The checks read jobs, hidden jobs, default and the top of the file, and
+// what a !reference in them points at. Each place is reported once, where it
+// is written:
 //
 //   - gitlab-unpinned-image, gitlab-image-without-digest (info): an image or
 //     a service as in a Dockerfile. Variables with a fixed value at the top
-//     of the same file are filled in; an image with another variable is
-//     reported only when its tag is latest.
+//     of the same file are filled in to judge it and are not shown; an image
+//     with another variable is reported only when its tag is latest.
 //   - gitlab-docker-in-docker: a service from the image docker with a dind
 //     tag.
 //   - gitlab-privileged-container: docker, podman or nerdctl with
-//     --privileged in a script. gitlab-docker-socket: docker.sock in a script
-//     or in a variable. Whether the runner itself is privileged is in its
-//     own configuration, which is not here.
+//     --privileged in a script. gitlab-docker-socket: a path to docker.sock
+//     in a script or in a variable, but not the socket of a rootless Docker.
+//     Whether the runner itself is privileged is in its own configuration,
+//     which is not here.
 //   - gitlab-pipe-to-shell: as for a Dockerfile.
 //   - gitlab-secret-variable: a variable with a secret's name, as for a
-//     Dockerfile, and a fixed value that is not a number or a switch. A name
-//     that ends in _URL, _ID, _NAME and the like is about a secret and not
-//     reported, nor is SECRET_... set to words joined by dashes, which is the
-//     name of a secret elsewhere.
+//     Dockerfile, and a fixed value. Left alone: a value with a $, a number,
+//     a switch, and words like postgres, test or changeme, which databases
+//     that live as long as the job get; a name that ends in _URL, _ID, _NAME
+//     and the like, which is about a secret (so a VAULT_SECRET_ID is missed);
+//     SECRET_DETECTION_..., settings of GitLab; and SECRET_... set to words
+//     joined by dashes, which is the name of a secret elsewhere.
 //   - gitlab-prints-secret: echo, printf or printenv of a variable with a
-//     secret's name, or cat of an .env file, that goes to the job log and not
-//     into a pipe or a file. gitlab-prints-all-variables: env, printenv, set
-//     or export alone. The script is split into commands by quotes and
-//     separators; it is not a shell.
-//   - gitlab-debug-trace: CI_DEBUG_TRACE set to true.
+//     secret's name, or cat of an .env file, that goes to the job log, also
+//     through cat, tee, base64 and the like. gitlab-prints-all-variables:
+//     env, printenv, set or export alone. The script is split into commands
+//     by quotes, comments, separators, groups and redirects; it is not a
+//     shell. Missed are set -x, a here-document with a secret in it that is
+//     printed, and an echo inside $( ) that is printed.
+//   - gitlab-debug-trace: CI_DEBUG_TRACE switched on.
 //   - gitlab-deploy-from-any-branch: a job with an environment, or with
-//     deploy in its name or stage, that no rules, only, except or
-//     workflow:rules keeps to a branch or a tag. Files, extends and
-//     !reference are put together first. Where a part is not known (a job
-//     from another project, a condition on a variable of your own) it is not
-//     reported. A manual job is, since anyone who can push can start it.
-//     Whether the branch is protected is a setting of the project.
+//     deploy in its name or stage, that may run for a push to a branch
+//     nobody protects or for a merge request from one. Files, extends and
+//     !reference are put together, then workflow:rules and rules are walked
+//     in order, or only and except are read. A condition that names a branch,
+//     a pattern of names, a tag or a protected ref keeps such a branch out.
+//     A manual job is reported, since anyone who can push can start it. An
+//     environment for one branch or merge request (review/...) is not. Where
+//     the answer depends on something that is not here (a job from another
+//     project, a variable of your own, a condition with brackets) nothing is
+//     reported. Whether the branch is protected is a setting of the project.
 //   - gitlab-remote-include: an include from a web address without
-//     integrity. gitlab-include-not-read (info): an include from another
-//     project or a component.
+//     integrity, also not read. gitlab-include-not-read (info): an include
+//     from another project, a component, a web address with integrity, a file
+//     another job makes, or an entry cops does not know.
+//
+// Not checked are the steps under run.
 //
 // # The walk
 //

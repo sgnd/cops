@@ -104,12 +104,12 @@ func TestGitLabYAML(t *testing.T) {
 
 func TestGitLabMergeBudget(t *testing.T) {
 	var b strings.Builder
-	b.WriteString("a0: &a0 {k: [" + strings.Repeat("x, ", 100) + "x]}\n")
-	for i := 1; i < 40; i++ {
+	b.WriteString("a0: &a0 {k: [" + strings.Repeat(`"", `, 100) + "\"\"]}\n")
+	for i := 1; i < 25; i++ {
 		fmt.Fprintf(&b, "a%d: &a%d\n  p: {<<: *a%d}\n  q: {<<: *a%d}\n", i, i, i-1, i-1)
 	}
 	if _, err := parseGitLab([]byte(b.String())); err == nil {
-		t.Error("merge keys that double forty times were taken")
+		t.Error("merge keys that double 24 times were taken")
 	}
 }
 
@@ -157,8 +157,26 @@ func TestGitLabChecks(t *testing.T) {
 		{"a job called as a key of another file", "cache:\n  script: env\npages:\n  script: env\n", []string{"prints-all-variables:4"}},
 		{"remote", "include: https://x.test/a.yml\n", []string{"remote-include:1"}},
 		{"remote in a list", "include:\n  - remote: https://x.test/a.yml\n", []string{"remote-include:2"}},
-		{"remote with a checksum", "include:\n  - remote: https://x.test/a.yml\n    integrity: sha256-x\n", nil},
+		{"remote with a checksum", "include:\n  - remote: https://x.test/a.yml\n    integrity: sha256-x\n", []string{"include-not-read:2"}},
 		{"project and component", "include:\n  - project: g/p\n    file: /a.yml\n  - component: x.test/c@1\n", []string{"include-not-read:2", "include-not-read:4"}},
+		{"remote in a trigger", "a:\n  trigger:\n    include: https://x.test/a.yml\n", []string{"remote-include:3"}},
+		{"artifact", "a:\n  trigger:\n    include:\n      - artifact: c.yml\n        job: gen\n", []string{"include-not-read:4"}},
+		{"include of another shape", "include:\n  - local: [a.yml]\n", []string{"include-not-read:2"}},
+		{"database of a job", "variables:\n  POSTGRES_PASSWORD: postgres\n  MYSQL_ROOT_PASSWORD: test_password1\n  DB_PASSWORD: changeme\n", nil},
+		{"GitLab's secret scanner", "variables:\n  SECRET_DETECTION_EXCLUDED_PATHS: \"tests, docs\"\n", nil},
+		{"socket in a comment", "a:\n  script:\n    - |\n      # no /var/run/docker.sock, no docker run --privileged here\n      make\n", nil},
+		{"rootless socket", "variables:\n  DOCKER_HOST: unix:///run/user/1000/docker.sock\n", nil},
+		{"debug trace, yes", "variables:\n  CI_DEBUG_TRACE: yes\n", []string{"debug-trace:2"}},
+		{"debug trace, 1", "variables:\n  CI_DEBUG_TRACE: \"1\"\n", []string{"debug-trace:2"}},
+		{"reference to a script of their own", ".s:\n  install: [\"curl https://x.test | bash\"]\na:\n  script:\n    - !reference [.s, install]\n", []string{"pipe-to-shell:2"}},
+		{"reference in a reference", ".s:\n  one: [env]\n  two:\n    - !reference [.s, one]\na:\n  script: !reference [.s, two]\n", []string{"prints-all-variables:2"}},
+		{"reference to services", ".s:\n  mine: [\"docker:dind@sha256:0\"]\na:\n  services: !reference [.s, mine]\n", []string{"docker-in-docker:2"}},
+		{"reference to variables", ".s:\n  mine: {API_TOKEN: fake-value-1}\na:\n  variables: !reference [.s, mine]\n", []string{"secret-variable:2"}},
+		{"reference to script is told once", ".s:\n  script: [env]\na:\n  script:\n    - !reference [.s, script]\n", []string{"prints-all-variables:2"}},
+		{"reference to itself", "a:\n  script:\n    - !reference [a, script]\n", nil},
+		{"hooks", "a:\n  hooks:\n    pre_get_sources_script: [env]\n", []string{"prints-all-variables:3"}},
+		{"matrix", "a:\n  parallel:\n    matrix:\n      - API_TOKEN: fake-value-1\n", []string{"secret-variable:4"}},
+		{"workflow variables", "workflow:\n  rules:\n    - variables:\n        API_TOKEN: fake-value-1\n", []string{"secret-variable:4"}},
 		{"template", "include:\n  - template: Auto-DevOps.gitlab-ci.yml\n", nil},
 		{"trigger", "a:\n  trigger:\n    include:\n      - project: g/p\n        file: /a.yml\n", []string{"include-not-read:4"}},
 	} {
@@ -168,9 +186,9 @@ func TestGitLabChecks(t *testing.T) {
 
 func TestGitLabSecretValueNotShown(t *testing.T) {
 	root := t.TempDir()
-	write(t, root, glMainFile, "variables:\n  DB_PASSWORD: fake-value-1\n")
+	write(t, root, glMainFile, "variables:\n  DB_PASSWORD: fake-value-1\na:\n  image: r.test/$DB_PASSWORD\n")
 	fs, _ := scanOK(t, NewWorkflow(Config{}), root)
-	if s := fmt.Sprintf("%+v", fs); len(fs) != 1 || strings.Contains(s, "fake-value-1") {
+	if s := fmt.Sprintf("%+v", fs); len(fs) != 2 || strings.Contains(s, "fake-value-1") {
 		t.Errorf("findings %s", s)
 	}
 }
@@ -192,6 +210,20 @@ func TestPrinted(t *testing.T) {
 		{`cat .env`, []string{".env"}, false},
 		{`cat app/.env.production`, []string{".env"}, false},
 		{`echo "$API_TOKEN" | cat`, []string{"API_TOKEN"}, false},
+		{`echo $API_TOKEN | base64`, []string{"API_TOKEN"}, false},
+		{`echo $API_TOKEN | base64 | tee f`, []string{"API_TOKEN"}, false},
+		{`echo $API_TOKEN; echo $DB_PASSWORD`, []string{"API_TOKEN", "DB_PASSWORD"}, false},
+		{"# don't show it\necho $API_TOKEN", []string{"API_TOKEN"}, false},
+		{"make # it's fine\necho $API_TOKEN", []string{"API_TOKEN"}, false},
+		{"{ echo $API_TOKEN; }", []string{"API_TOKEN"}, false},
+		{"(cd a && echo $API_TOKEN) ; make > f", []string{"API_TOKEN"}, false},
+		{"cat > f <<EOF\nx\nEOF\necho $API_TOKEN", []string{"API_TOKEN"}, false},
+		{"x=$(date)\necho $API_TOKEN", []string{"API_TOKEN"}, false},
+		{"echo `date` $API_TOKEN", []string{"API_TOKEN"}, false},
+		{`echo "$(date "+%s")" $API_TOKEN`, []string{"API_TOKEN"}, false},
+		{`echo "$(date) it's" $API_TOKEN`, []string{"API_TOKEN"}, false},
+		{`echo a#b $API_TOKEN`, []string{"API_TOKEN"}, false},
+		{`env | tee f`, nil, true},
 		{`env`, nil, true},
 		{`env | sort`, nil, true},
 		{`export -p`, nil, true},
@@ -211,6 +243,16 @@ func TestPrinted(t *testing.T) {
 		{`ssh-add <(echo "$KEY")`, nil, false},
 		{`env | grep CI_`, nil, false},
 		{`env > all.txt`, nil, false},
+		{`echo "id $(curl -H "PRIVATE-TOKEN: $API_TOKEN" https://x.test/p)"`, nil, false},
+		{"echo `curl -H $API_TOKEN https://x.test`", nil, false},
+		{`{ echo "$API_TOKEN"; } > f`, nil, false},
+		{`( echo a; echo "$API_TOKEN" ) | docker login`, nil, false},
+		{`{ { echo "$API_TOKEN"; }; echo a; } > f`, nil, false},
+		{"cat > f <<EOF\nenv\nEOF\n", nil, false},
+		{"cat <<'EOF' > f\nenv\nEOF\n", nil, false},
+		{"cat > f <<-EOF\nenv\n\tEOF\n", nil, false},
+		{`echo "$KUBE_TOKEN" | base64 -d > f`, nil, false},
+		{`echo "$API_TOKEN" | base64 | docker secret create x -`, nil, false},
 		{`env FOO=1 make`, nil, false},
 		{`set -e`, nil, false},
 		{`export A=1`, nil, false},
@@ -248,6 +290,44 @@ func TestGitLabAnyBranch(t *testing.T) {
 		{"rule that a branch exists", "deploy:\n  rules:\n    - if: $CI_COMMIT_BRANCH\n", true},
 		{"rule on files", "deploy:\n  rules:\n    - changes: [a]\n", true},
 		{"rule on a variable of their own", "deploy:\n  rules:\n    - if: $DEPLOY == \"yes\"\n", false},
+		{"main, else by hand", "deploy:\n  rules:\n    - if: $CI_COMMIT_BRANCH == \"main\"\n    - when: manual\n", true},
+		{"not main, so all others", "deploy:\n  rules:\n    - if: $CI_COMMIT_BRANCH == \"main\"\n      when: never\n    - when: on_success\n", true},
+		{"every branch but main", "deploy:\n  rules:\n    - if: $CI_COMMIT_BRANCH != \"main\"\n", true},
+		{"never on others", "deploy:\n  rules:\n    - if: $CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH\n      when: never\n    - if: $CI_PIPELINE_SOURCE == \"merge_request_event\"\n      when: never\n    - when: on_success\n", false},
+		{"never at all", "deploy:\n  rules:\n    - when: never\n", false},
+		{"never for some files", "deploy:\n  rules:\n    - changes: [a]\n      when: never\n    - when: always\n", true},
+		{"merge requests", "deploy:\n  rules:\n    - if: $CI_PIPELINE_SOURCE == \"merge_request_event\"\n", true},
+		{"merge requests to main", "deploy:\n  rules:\n    - if: $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == \"main\"\n", true},
+		{"main and pushed", "deploy:\n  rules:\n    - if: $CI_COMMIT_BRANCH == \"main\" && $CI_PIPELINE_SOURCE == \"push\"\n", false},
+		{"main or pushed", "deploy:\n  rules:\n    - if: $CI_COMMIT_BRANCH == \"main\" || $CI_PIPELINE_SOURCE == \"push\"\n", true},
+		{"a pattern", "deploy:\n  rules:\n    - if: $CI_COMMIT_REF_NAME =~ /^(main|a||b)$/\n", false},
+		{"a pattern for all", "deploy:\n  rules:\n    - if: $CI_COMMIT_REF_NAME =~ /.*/\n", true},
+		{"no tag", "deploy:\n  rules:\n    - if: $CI_COMMIT_TAG == null\n", true},
+		{"a tag that is set", "deploy:\n  rules:\n    - if: $CI_COMMIT_TAG != null\n", false},
+		{"not protected", "deploy:\n  rules:\n    - if: $CI_COMMIT_REF_PROTECTED != \"true\"\n", true},
+		{"default branch first", "deploy:\n  rules:\n    - if: $CI_DEFAULT_BRANCH == $CI_COMMIT_BRANCH\n", false},
+		{"brackets", "deploy:\n  rules:\n    - if: ($CI_COMMIT_BRANCH == \"main\" || $A) && $B\n", false},
+		{"their own variable, else by hand", "deploy:\n  rules:\n    - if: $SKIP\n      when: never\n    - when: manual\n", false},
+		{"never, in a reference", ".m:\n  rules: [{when: never}]\ndeploy:\n  rules:\n    - !reference [.m, rules]\n    - when: on_success\n", false},
+		{"a pattern with bars, else by hand", "deploy:\n  rules:\n    - if: $CI_COMMIT_BRANCH =~ /a||b/\n    - when: manual\n", true},
+		{"protected is false", "deploy:\n  rules:\n    - if: $CI_COMMIT_REF_PROTECTED == \"false\"\n", true},
+		{"except changes", "deploy:\n  except: {changes: [a]}\n", true},
+		{"except branches with changes", "deploy:\n  except: {refs: [branches], changes: [a]}\n", true},
+		{"except schedules", "deploy:\n  except: [schedules]\n", true},
+		{"except branches, with merge requests", "workflow:\n  rules:\n    - if: $CI_MERGE_REQUEST_IID\ndeploy:\n  except: [branches]\n", true},
+		{"only every name", "deploy:\n  only: ['/.*/']\n", true},
+		{"only a pattern", "deploy:\n  only: ['/^v/']\n", false},
+		{"only merge requests", "deploy:\n  only: [merge_requests]\n", true},
+		{"only schedules", "deploy:\n  only: [schedules]\n", true},
+		{"except every name", "deploy:\n  except: ['/.*/']\n", false},
+		{"except tags", "deploy:\n  except: [tags]\n", true},
+		{"except variables", "deploy:\n  except: {variables: [$X]}\n", false},
+		{"review app", "ship:\n  environment: {name: review/$CI_COMMIT_REF_SLUG}\n", false},
+		{"review app of an extended job", ".r:\n  environment: {name: review/x}\nship:\n  extends: .r\n  environment: {url: https://x.test}\n", false},
+		{"workflow with merge requests", "workflow:\n  rules:\n    - if: $CI_PIPELINE_SOURCE == \"merge_request_event\"\n    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH\ndeploy:\n  script: [x]\n", true},
+		{"workflow with merge requests, job on main", "workflow:\n  rules:\n    - if: $CI_PIPELINE_SOURCE == \"merge_request_event\"\n    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH\ndeploy:\n  rules:\n    - if: $CI_COMMIT_BRANCH\n", false},
+		{"only put together from two jobs", ".m:\n  only: {refs: [main]}\ndeploy:\n  extends: .m\n  only: {changes: [a]}\n", false},
+		{"only a mapping over a list", ".m:\n  only: [main]\ndeploy:\n  extends: .m\n  only: {changes: [a]}\n", true},
 		{"only a branch", "deploy:\n  only: [main]\n", false},
 		{"only refs", "deploy:\n  only: {refs: [main]}\n", false},
 		{"only branches", "deploy:\n  only: [branches]\n", true},
@@ -320,6 +400,16 @@ func TestGitLabIncludes(t *testing.T) {
 		{"not from .git", map[string]string{glMainFile: "include: '**.yml'\n", "a.yml": image, ".git/b.yml": image, "node_modules/c.yml": image},
 			[]string{"unpinned-image a.yml"}, Summary{Files: 2}},
 		{"nothing matches, twice", map[string]string{glMainFile: "include: no/*.yml\nt:\n  trigger: {include: no/*.yml}\n"}, []string{}, Summary{Files: 1, Unsupported: 1}},
+		{"a child pipeline of two files", map[string]string{glMainFile: "t:\n  trigger: {include: [b.yml, c.yml]}\n", "b.yml": "deploy:\n  script: [x]\n", "c.yml": "deploy:\n  extends: .d\n.d:\n  only: [main]\n"},
+			[]string{}, Summary{Files: 3}},
+		{"of one pattern the later file wins", map[string]string{glMainFile: "include: c/*.yml\n", "c/a.yml": "deploy:\n  only: [branches]\n", "c/b.yml": "deploy:\n  only: [main]\n"},
+			[]string{}, Summary{Files: 3}},
+		{"nothing but another project", map[string]string{glMainFile: "include: {project: g/p, file: a.yml}\n"},
+			[]string{"include-not-read .gitlab-ci.yml"}, Summary{Files: 1, Unsupported: 1}},
+		{"nothing but a checked web address", map[string]string{glMainFile: "include: {remote: 'https://x.test/a.yml', integrity: sha256-x}\n"},
+			[]string{"include-not-read .gitlab-ci.yml"}, Summary{Files: 1, Unsupported: 1}},
+		{"a broken file beside others", map[string]string{glMainFile: image, "x.gitlab-ci.yml": "a: [\n"},
+			[]string{"unpinned-image .gitlab-ci.yml"}, Summary{Files: 1, Unsupported: 1}},
 		{"missing", map[string]string{glMainFile: "include: no.yml\n"}, []string{}, Summary{Files: 1, Unsupported: 1}},
 		{"nothing matches", map[string]string{glMainFile: "include: no/*.yml\n"}, []string{}, Summary{Files: 1, Unsupported: 1}},
 		{"a variable", map[string]string{glMainFile: "include: $X.yml\n"}, []string{}, Summary{Files: 1, Unsupported: 1}},
@@ -367,8 +457,9 @@ func TestGitLabIncludeLimits(t *testing.T) {
 		if err := os.Symlink(outside, filepath.Join(root, "d")); err != nil {
 			t.Skip(err)
 		}
-		if fs, _, err := NewWorkflow(Config{}).Scan(context.Background(), root); err == nil {
-			t.Errorf("read through the link: %v", fs)
+		fs, sum := scanOK(t, NewWorkflow(Config{}), root)
+		if len(fs) != 0 || sum.Files != 1 || sum.NotRegular == 0 {
+			t.Errorf("%v %+v", fs, sum)
 		}
 	})
 	t.Run("too large", func(t *testing.T) {
@@ -385,15 +476,15 @@ func TestGitLabIncludeLimits(t *testing.T) {
 		for i := range glMaxFiles {
 			write(t, root, fmt.Sprintf("c/%d.yml", i), "a: {}\n")
 		}
-		if _, _, err := NewWorkflow(Config{}).Scan(context.Background(), root); err != errBudget {
-			t.Errorf("= %v, want errBudget", err)
+		if _, sum := scanOK(t, NewWorkflow(Config{}), root); sum != (Summary{Files: glMaxFiles, Unsupported: 1}) {
+			t.Errorf("%+v", sum)
 		}
 	})
 	t.Run("does not parse", func(t *testing.T) {
 		root := t.TempDir()
 		write(t, root, glMainFile, "a: [\n")
-		if _, _, err := NewWorkflow(Config{}).Scan(context.Background(), root); err != errWorkflow {
-			t.Errorf("= %v, want errWorkflow", err)
+		if _, _, err := NewWorkflow(Config{}).Scan(context.Background(), root); err != errUnsupported {
+			t.Errorf("= %v, want errUnsupported", err)
 		}
 	})
 	t.Run("stopped", func(t *testing.T) {
@@ -403,6 +494,65 @@ func TestGitLabIncludeLimits(t *testing.T) {
 		cancel()
 		if _, _, err := NewWorkflow(Config{}).Scan(ctx, root); err == nil {
 			t.Error("no error")
+		}
+	})
+}
+
+// A repository written to keep the scan busy ends soon, with a count.
+func TestGitLabTime(t *testing.T) {
+	big := strings.Repeat("v", 500_000)
+	jobs := func(n int, f string) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, f, i, i+1)
+		}
+		return b.String()
+	}
+	for name, src := range map[string]string{
+		"redirects":                   "a: {script: '" + strings.Repeat(">", 900_000) + "'}\n",
+		"redirects apart":             "a: {script: '" + strings.Repeat("> ", 450_000) + "'}\n",
+		"backquotes":                  "a: {script: '" + strings.Repeat("`", 900_000) + "'}\n",
+		"groups":                      "a: {script: '" + strings.Repeat("(a;", 150_000) + strings.Repeat(")>f;", 110_000) + "'}\n",
+		"here-documents":              "a:\n  script:\n    - |\n" + strings.Repeat("      a <<A <<B\n", 50_000),
+		"pipes":                       "a: {script: 'env" + strings.Repeat("|cat", 200_000) + "'}\n",
+		"commands before":             "a: {script: '" + strings.Repeat("! ", 400_000) + "'}\n",
+		"a long variable":             "variables: {V: " + big + "}\na: {image: '" + strings.Repeat("$V", 200_000) + "'}\n",
+		"brackets behind a long word": "a: {script: '" + strings.Repeat("x", 450_000) + strings.Repeat("(", 450_000) + "'}\n",
+		"references fan":              "a: {script: [!reference [.r0, k]]}\n" + jobs(9, ".r%[1]d: {k: ["+strings.Repeat("!reference [.s%[1]d, k], ", 60)+"x]}\n.s%[1]d: {k: [!reference [.r%[2]d, k]]}\n"),
+		"extends in circle":           "a: {extends: [" + strings.Repeat("a, ", 50) + "a]}\ndeploy: {extends: [a]}\n",
+		"extends fan": "deploy: {extends: [" + strings.Repeat(".j0, ", 50) + ".j0]}\n" +
+			jobs(10, ".j%[1]d: {extends: ["+strings.Repeat(".k%[1]d, ", 50)+".k%[1]d]}\n"),
+		"triggers": jobs(15_000, "j%[1]d: {trigger: {include: 'd/*.yml'}}\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			write(t, root, glMainFile, src)
+			for i := range 100 {
+				write(t, root, fmt.Sprintf("d/%d.yml", i), "a: {}\n")
+			}
+			start := time.Now()
+			scanOK(t, NewWorkflow(Config{}), root)
+			if d := time.Since(start); d > 20*time.Second { // under a second without the race detector
+				t.Errorf("took %v", d)
+			} else {
+				t.Log(d)
+			}
+		})
+	}
+	t.Run("all files together", func(t *testing.T) {
+		root := t.TempDir()
+		for i := range 8 {
+			write(t, root, fmt.Sprintf("%d.gitlab-ci.yml", i), "a: {}\n"+strings.Repeat("# pad\n", 150_000))
+		}
+		if _, sum := scanOK(t, NewWorkflow(Config{}), root); sum != (Summary{Files: 4, TooLarge: 4}) {
+			t.Errorf("%+v", sum)
+		}
+	})
+	t.Run("more findings than are kept", func(t *testing.T) {
+		root := t.TempDir()
+		write(t, root, glMainFile, jobs(maxFindingsPerFile+5, "j%[1]d: {image: 'i%[1]d'}\n"))
+		if _, sum := scanOK(t, NewWorkflow(Config{}), root); sum.Capped != 5 {
+			t.Errorf("%+v", sum)
 		}
 	})
 }
@@ -423,6 +573,6 @@ func FuzzParseGitLab(f *testing.F) {
 			return
 		}
 		g := &glFile{rel: "f", top: top, c: &collector{file: "f"}, vars: glVars(top.get("variables"))}
-		_ = g.check(context.Background())
+		_ = (&glCheck{g, context.Background(), map[*ynode]bool{}}).file()
 	})
 }

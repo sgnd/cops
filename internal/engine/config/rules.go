@@ -175,8 +175,8 @@ var rules = map[string]rule{
 	},
 	ruleGLOtherProject: {
 		kind: finding.KindWorkflow, severity: finding.SeverityInfo, confidence: finding.ConfidenceHigh, cwe: "CWE-829",
-		title: "part of the pipeline comes from another project and was not read",
-		fix:   "check that project too, and include it at a tag or a commit",
+		title: "part of the pipeline is not in this repository and was not read",
+		fix:   "check it where it is kept, and include another project at a tag or a commit",
 	},
 }
 

@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -11,6 +12,7 @@ import (
 // put in several places is checked once, at the line it is written on.
 type glCheck struct {
 	*glFile
+	ctx  context.Context
 	seen map[*ynode]bool
 }
 
@@ -23,37 +25,32 @@ func (k *glCheck) first(n *ynode) bool {
 	return true
 }
 
-// check runs the checks that need only this file. Hidden jobs are checked
+// glChecked are the keys of a job, of default and of the top of a file that
+// are checked.
+var glChecked = []string{"image", "services", "variables", "rules", "hooks", "parallel", "before_script", "script", "after_script"}
+
+// file runs the checks that need only this file. Hidden jobs are checked
 // too: they are what other jobs are made of.
-func (f *glFile) check(ctx context.Context) error {
-	k := &glCheck{f, map[*ynode]bool{}}
-	incs, err := glIncludes(f.top.get("include"))
-	if err != nil {
+func (k *glCheck) file() error {
+	if err := k.includes(glIncludes(k.top.get("include"))); err != nil {
 		return err
 	}
-	if err := k.includes(incs); err != nil {
+	if err := k.key("rules", k.top.get("workflow").get("rules"), "workflow"); err != nil {
 		return err
 	}
-	// The old place of these keys is the top of the file.
-	if err := k.job("", f.top); err != nil {
+	// The old place of the keys of default is the top of the file.
+	if err := k.job("", k.top); err != nil {
 		return err
 	}
-	for i, name := range f.top.keys {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		v := f.top.vals[i]
+	for i, name := range k.top.keys {
+		v := k.top.vals[i]
 		if name != "default" && glReserved[name] || v.kind != yMapping {
 			continue
 		}
 		if err := k.job(name, v); err != nil {
 			return err
 		}
-		incs, err := glIncludes(v.get("trigger").get("include"))
-		if err != nil {
-			return err
-		}
-		if err := k.includes(incs); err != nil {
+		if err := k.includes(glIncludes(v.get("trigger").get("include"))); err != nil {
 			return err
 		}
 	}
@@ -64,7 +61,7 @@ func (k *glCheck) includes(incs []glInclude) error {
 	for _, inc := range incs {
 		var err error
 		switch {
-		case inc.remote != "" && !inc.checked:
+		case inc.remote != "":
 			err = k.c.add(ruleGLRemoteInclude, inc.line, "", inc.remote)
 		case inc.other != "":
 			err = k.c.add(ruleGLOtherProject, inc.line, inc.other, inc.other)
@@ -78,32 +75,55 @@ func (k *glCheck) includes(incs []glInclude) error {
 
 // job checks the keys of a job, of default, or of the top of the file.
 func (k *glCheck) job(name string, job *ynode) error {
-	if err := k.image(job.get("image"), false); err != nil {
-		return err
-	}
-	if s := job.get("services"); s != nil && s.kind == ySequence {
-		for _, it := range s.items {
-			if err := k.image(it, true); err != nil {
-				return err
-			}
-		}
-	}
-	if err := k.variables(job.get("variables")); err != nil {
-		return err
-	}
-	if r := job.get("rules"); r != nil && r.kind == ySequence {
-		for _, it := range r.items {
-			if err := k.variables(it.get("variables")); err != nil {
-				return err
-			}
-		}
-	}
-	for _, key := range []string{"before_script", "script", "after_script"} {
-		if err := k.script(job.get(key), name+"\x00"+key, 0); err != nil {
+	for _, key := range glChecked {
+		if err := k.key(key, job.get(key), name); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// key checks n as the value of a key in glChecked. where goes into the
+// fingerprint of a script's findings.
+func (k *glCheck) key(key string, n *ynode, where string) error {
+	if err := k.ctx.Err(); err != nil {
+		return err
+	}
+	items := []*ynode{n}
+	if n != nil && n.kind == ySequence {
+		items = n.items
+	}
+	switch key {
+	case "image":
+		return k.image(n, false)
+	case "variables":
+		return k.variables(n)
+	case "hooks":
+		return k.script(n.get("pre_get_sources_script"), where+"\x00"+key, 0)
+	case "parallel":
+		if m := n.get("matrix"); m != nil && m.kind == ySequence {
+			for _, it := range m.items {
+				if err := k.variables(it); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	case "services", "rules":
+		for _, it := range items {
+			var err error
+			if key == "services" {
+				err = k.image(it, true)
+			} else {
+				err = k.variables(it.get("variables"))
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return k.script(n, where+"\x00"+key, 0)
 }
 
 // dindRe is the image of a Docker daemon, from any registry.
@@ -118,12 +138,16 @@ func (k *glCheck) image(n *ynode, service bool) error {
 	if !ok || ref == "" || !k.first(n) {
 		return nil
 	}
-	full, known := expand(ref, k.vars)
+	// The text of a variable stays out of the finding: it may be a secret.
+	full, known := "", false
+	if len(ref) <= maxImageLen {
+		full, known = expand(ref, k.vars)
+	}
 	if !known {
 		full = ref
 	}
 	if service && dindRe.MatchString(full) {
-		if err := k.c.add(ruleGLDind, n.line, full, full); err != nil {
+		if err := k.c.add(ruleGLDind, n.line, ref, ref); err != nil {
 			return err
 		}
 	}
@@ -132,12 +156,16 @@ func (k *glCheck) image(n *ynode, service bool) error {
 	switch {
 	case digest != "":
 	case tag == "latest", known && tag == "":
-		return k.c.add(ruleGLUnpinnedImage, n.line, full, full)
+		return k.c.add(ruleGLUnpinnedImage, n.line, ref, ref)
 	case known:
-		return k.c.add(ruleGLImageNoDigest, n.line, full, full)
+		return k.c.add(ruleGLImageNoDigest, n.line, ref, ref)
 	}
 	return nil
 }
+
+// maxImageLen bounds an image name, and a variable filled into one, so that
+// filling in cannot make a long text out of a short one.
+const maxImageLen = 1024
 
 // glVars are the variables that have a fixed value.
 func glVars(n *ynode) map[string]string {
@@ -146,7 +174,7 @@ func glVars(n *ynode) map[string]string {
 		return out
 	}
 	for i, name := range n.keys {
-		if v, ok := glValue(n.vals[i]).str(); ok && !strings.Contains(v, "$") {
+		if v, ok := glValue(n.vals[i]).str(); ok && len(v) <= maxImageLen && !strings.Contains(v, "$") {
 			out[name] = v
 		}
 	}
@@ -162,8 +190,14 @@ func glValue(n *ynode) *ynode {
 }
 
 // plainRe is a value that is no secret whatever the name says: a number, a
-// switch or nothing.
-var plainRe = regexp.MustCompile(`(?i)^(?:[0-9]*|true|false|yes|no|on|off|null|none)$`)
+// switch, nothing, or the word everybody uses for a database that lives as
+// long as the job.
+var plainRe = regexp.MustCompile(`(?i)^(?:[0-9]*|true|false|yes|no|on|off|null|none|` +
+	`(?:(?:postgres|postgresql|mysql|mariadb|mongo|redis|rabbitmq|guest|root|admin|user|test|testing|password|passwd|pass|secret|token|example|change-?_?me|dummy|fake|ci|gitlab|runner|default|app|db)[-_]?)+[0-9]{0,4})$`)
+
+// traceRe is a switch that is on: YAML's words for true, and what the
+// runner takes.
+var traceRe = regexp.MustCompile(`(?i)^(?:true|yes|on|t|1)$`)
 
 // nameRe is words joined by dashes. In a variable called SECRET_SOMETHING
 // that is the name of a secret in a cluster or a vault.
@@ -183,9 +217,9 @@ func (k *glCheck) variables(n *ynode) error {
 		}
 		var err error
 		switch s = strings.TrimSpace(s); {
-		case name == "CI_DEBUG_TRACE" && strings.EqualFold(s, "true"):
+		case name == "CI_DEBUG_TRACE" && traceRe.MatchString(s):
 			err = k.c.add(ruleGLDebugTrace, v.line, "", "CI_DEBUG_TRACE")
-		case strings.Contains(s, "docker.sock"):
+		case rootSocket(s):
 			err = k.c.add(ruleGLDockerSocket, v.line, name, "variable\x00"+name)
 		case secretName(name) && !notSecret(name) && !strings.Contains(s, "$") && !plainRe.MatchString(s) &&
 			!(strings.HasPrefix(name, "SECRET_") && nameRe.MatchString(s)):
@@ -202,6 +236,9 @@ func (k *glCheck) variables(n *ynode) error {
 // secret and not the secret itself.
 func notSecret(name string) bool {
 	n := strings.ToUpper(name)
+	if strings.HasPrefix(n, "SECRET_DETECTION_") {
+		return true // settings of GitLab's own secret scanner
+	}
 	for _, s := range []string{"_URL", "_URI", "_NAME", "_ID", "_KEY_ID", "_TTL", "_EXPIRY", "_LENGTH", "_TYPE", "_USER", "_USERNAME", "_HEADER", "_ENDPOINT"} {
 		if strings.HasSuffix(n, s) {
 			return true
@@ -213,11 +250,23 @@ func notSecret(name string) bool {
 // The shapes of a script line that gives away the runner.
 var (
 	privilegedRe = regexp.MustCompile(`\b(?:docker|podman|nerdctl)\b[^\n;|&]*\s--privileged(?:\s|=true|$)`)
-	socketRe     = regexp.MustCompile(`docker\.sock\b`)
+	socketRe     = regexp.MustCompile(`[^\s:"'=,]*/docker\.sock\b`)
+	// userSockRe is the socket of a rootless Docker, which is not root.
+	userSockRe = regexp.MustCompile(`/user/|XDG_RUNTIME_DIR|HOME|~|/\.docker/`)
+	commentRe  = regexp.MustCompile(`(?m)^[ \t]*#.*$`)
 )
 
-// script checks a script: a string, or a list whose items may be lists. A
-// !reference in it is checked where its target is written.
+// rootSocket says whether s names the socket of a Docker that runs as root.
+func rootSocket(s string) bool {
+	for _, p := range socketRe.FindAllString(s, -1) {
+		if !userSockRe.MatchString(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// script checks a script: a string, or a list whose items may be lists.
 func (k *glCheck) script(n *ynode, where string, depth int) error {
 	if n == nil || depth > glMaxRefs {
 		return nil
@@ -234,6 +283,10 @@ func (k *glCheck) script(n *ynode, where string, depth int) error {
 	if !ok || !k.first(n) {
 		return nil
 	}
+	if err := k.ctx.Err(); err != nil {
+		return err
+	}
+	s = commentRe.ReplaceAllString(s, "")
 	s = strings.ReplaceAll(s, "\\\n", " ")
 	for _, t := range []struct {
 		rule string
@@ -241,7 +294,7 @@ func (k *glCheck) script(n *ynode, where string, depth int) error {
 	}{
 		{ruleGLPipeToShell, pipeToShell(s)},
 		{ruleGLPrivileged, privilegedRe.MatchString(s)},
-		{ruleGLDockerSocket, socketRe.MatchString(s)},
+		{ruleGLDockerSocket, rootSocket(s)},
 	} {
 		if t.hit {
 			if err := k.c.add(t.rule, n.line, "", where); err != nil {
@@ -261,63 +314,164 @@ func (k *glCheck) script(n *ynode, where string, depth int) error {
 	return nil
 }
 
-// command is one simple command of a script, with the text in single
-// quotes taken out, since a shell leaves it as it is.
+// command is one simple command of a script. Text in single quotes, and
+// what stands in $( ), <( ) and backquotes, is taken out: a shell leaves the
+// first as it is, and the second goes to the command and not to the log.
 type command struct {
 	text  string
-	piped bool // its output goes into another command
+	piped bool // its output goes into the next command
 	toLog bool // its output is not sent to a file
 }
 
+// maxGroups bounds the nesting of { } and ( ) that is followed.
+const maxGroups = 64
+
 // commands splits a script at newlines, ;, &, | and the like outside quotes.
-// It is no shell: a here-document is read as commands.
+// It knows comments, here-documents, and a redirect or a pipe behind { } or
+// ( ). It is no shell. It reads every character once.
 func commands(s string) []command {
 	var (
-		out   []command
-		b     strings.Builder
-		quote byte
+		out    []command
+		b      strings.Builder
+		quote  byte
+		inner  []byte   // the quote to go back to, for each open $( or ( in it
+		groups []int    // where the open { and ( began in out
+		closed = -1     // where the group that just closed began
+		docs   []string // the ends of here-documents that begin at the next line
 	)
 	toLog := true
 	end := func(piped bool) {
+		if closed >= 0 && (piped || !toLog) {
+			for i := closed; i < len(out); i++ {
+				out[i].toLog = out[i].toLog && toLog
+				// What goes into a pipe behind the group is not followed on.
+				out[i].toLog = out[i].toLog && !piped
+			}
+		}
+		closed = -1
 		if t := strings.TrimSpace(b.String()); t != "" {
 			out = append(out, command{t, piped, toLog})
 		}
 		b.Reset()
 		toLog = true
 	}
+	blank := func() bool { // nothing of a command yet
+		t := b.String()
+		return len(t) < 64 && strings.TrimSpace(leadRe.ReplaceAllString(strings.TrimSpace(t)+" ", "")) == ""
+	}
+	put := func(c byte) {
+		if len(inner) == 0 {
+			b.WriteByte(c)
+		}
+	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
+		next := byte(0)
+		if i+1 < len(s) {
+			next = s[i+1]
+		}
+		wordStart := i == 0 || strings.IndexByte(" \t\n;&|(", s[i-1]) >= 0
 		switch {
-		case c == '\\' && quote != '\'' && i+1 < len(s):
+		case c == '\\' && quote != '\'' && next != 0:
 			i++ // the next character stands for itself
-			if s[i] != '$' {
-				b.WriteByte(s[i])
+			if next != '$' {
+				put(next)
 			}
-		case quote == '\'' && c != '\'':
-			// text
-		case quote != 0 && c == quote:
+		case quote == '\'':
+			if c == '\'' {
+				quote = 0
+			}
+		case c == '`':
+			j := strings.IndexByte(s[i+1:], '`')
+			if j < 0 {
+				j = len(s) - i - 2
+			}
+			i += j + 1
+		case c == '$' && next == '(', quote == 0 && (c == '<' || c == '>') && next == '(':
+			inner = append(inner, quote)
 			quote = 0
-		case quote == 0 && (c == '\'' || c == '"'):
+			i++
+		case quote == '"':
+			if c == '"' {
+				quote = 0
+			} else {
+				put(c)
+			}
+		case c == '\'' || c == '"':
 			quote = c
-		case quote != 0:
-			b.WriteByte(c)
-		case c == '|' && i+1 < len(s) && s[i+1] == '|', c == '&' && i+1 < len(s) && s[i+1] == '&':
+		case c == '#' && wordStart:
+			for i+1 < len(s) && s[i+1] != '\n' {
+				i++
+			}
+		case len(inner) > 0:
+			switch c {
+			case '(':
+				inner = append(inner, 0)
+			case ')':
+				quote = inner[len(inner)-1]
+				inner = inner[:len(inner)-1]
+			}
+		case (c == '(' || c == '{' && (next == ' ' || next == '\n')) && blank() && len(groups) < maxGroups:
+			end(false)
+			groups = append(groups, len(out))
+		case (c == ')' || c == '}' && blank()) && len(groups) > 0:
+			end(false)
+			closed = groups[len(groups)-1]
+			groups = groups[:len(groups)-1]
+		case c == '<' && next == '<':
+			i++
+			if i+1 < len(s) && s[i+1] == '<' {
+				i++ // a here-string
+				break
+			}
+			j := i + 1
+			for j < len(s) && strings.IndexByte("- \t'\"\\", s[j]) >= 0 {
+				j++
+			}
+			k := j
+			for k < len(s) && strings.IndexByte(" \t\n'\";|&<>)", s[k]) < 0 {
+				k++
+			}
+			if k > j {
+				docs = append(docs, s[j:k])
+			}
+			for k < len(s) && (s[k] == '\'' || s[k] == '"') {
+				k++
+			}
+			i = k - 1
+		case c == '\n':
+			end(false)
+			for _, d := range docs {
+				for i+1 < len(s) {
+					line, _, _ := strings.Cut(s[i+1:], "\n")
+					i += len(line) + 1
+					if strings.TrimSpace(line) == d {
+						break
+					}
+				}
+			}
+			docs = nil
+		case c == '|' && next == '|', c == '&' && next == '&':
 			i++
 			end(false)
 		case c == '|':
+			if next == '&' {
+				i++
+			}
 			end(true)
-		case c == '>':
-			rest := strings.TrimLeft(s[i+1:], "> ")
-			if !strings.HasPrefix(rest, "&") && !strings.HasPrefix(rest, "/dev/std") && !strings.HasSuffix(b.String(), "2") {
+		case c == '>', c == '&' && next == '>':
+			stderr := strings.HasSuffix(b.String(), " 2")
+			for i+1 < len(s) && strings.IndexByte("> \t", s[i+1]) >= 0 {
+				i++
+			}
+			rest := s[i+1:]
+			if !stderr && !strings.HasPrefix(rest, "&") && !strings.HasPrefix(rest, "/dev/std") && !strings.HasPrefix(rest, "/dev/tty") {
 				toLog = false
 			}
-			b.WriteByte(c)
+			b.WriteByte('>')
 		case c == '&' && strings.HasSuffix(b.String(), ">"):
 			b.WriteByte(c)
-		case c == '&' && i+1 < len(s) && s[i+1] == '>':
-			toLog = false
-			i++
-		case c == '\n', c == ';', c == '&':
+		case c == ';', c == '&':
 			end(false)
 		default:
 			b.WriteByte(c)
@@ -340,18 +494,28 @@ var (
 	sampleRe = regexp.MustCompile(`\.env\.(?:example|sample|template|dist)\b`)
 )
 
+// passRe is a command that prints what it gets, as it is or in a form that is
+// easy to turn back.
+var passRe = regexp.MustCompile(`^(?:sort|cat|tee|base64|xxd|rev|uniq|nl)(?:\s|$)`)
+
 // printed returns the secrets a script writes to the job log, by name, and
 // whether it writes all variables there.
 func printed(s string) (names []string, all bool) {
 	cmds := commands(s)
-	for i, c := range cmds {
+	logged := false // whether the output of the command after this one is
+	for i := len(cmds) - 1; i >= 0; i-- {
+		c := cmds[i]
 		t := leadRe.ReplaceAllString(c.text, "")
-		if c.piped && i+1 < len(cmds) {
-			// sort and cat print what they get.
-			next, _, _ := strings.Cut(cmds[i+1].text, " ")
-			c.piped = next != "sort" && next != "cat" || cmds[i+1].piped || !cmds[i+1].toLog
+		if c.piped {
+			next := ""
+			if i+1 < len(cmds) {
+				next = cmds[i+1].text
+			}
+			logged = logged && c.toLog && passRe.MatchString(next)
+		} else {
+			logged = c.toLog
 		}
-		if c.piped || !c.toLog {
+		if !logged {
 			continue
 		}
 		word, _, _ := strings.Cut(t, " ")
@@ -374,5 +538,6 @@ func printed(s string) (names []string, all bool) {
 			names = append(names, ".env")
 		}
 	}
+	slices.Reverse(names)
 	return names, all
 }
