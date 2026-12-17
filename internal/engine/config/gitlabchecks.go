@@ -477,14 +477,15 @@ func commands(ctx context.Context, s string) []command {
 		case (c == '(' || c == '{' && (next == ' ' || next == '\n')) && blank() && len(groups) < maxGroups:
 			end(false)
 			groups = append(groups, len(out))
+		case c == ')' && strings.HasPrefix(b.String(), "case "):
+			end(false)
+		case c == ')' && len(blocks) > 0 && blocks[len(blocks)-1].isCase &&
+			(len(groups) == 0 || blocks[len(blocks)-1].start >= groups[len(groups)-1]):
+			b.Reset() // the pattern of an arm
 		case (c == ')' || c == '}' && blank()) && len(groups) > 0:
 			end(false)
 			closed = groups[len(groups)-1]
 			groups = groups[:len(groups)-1]
-		case c == ')' && strings.HasPrefix(b.String(), "case "):
-			end(false)
-		case c == ')' && len(blocks) > 0 && blocks[len(blocks)-1].isCase:
-			b.Reset() // the pattern of an arm
 		case c == '<' && next == '<':
 			i++
 			if i+1 < len(s) && s[i+1] == '<' {
@@ -527,7 +528,7 @@ func commands(ctx context.Context, s string) []command {
 			}
 			end(true)
 		case c == '>', c == '&' && next == '>':
-			stderr := strings.HasSuffix(b.String(), " 2")
+			stderr := b.String() == "2" || strings.HasSuffix(b.String(), " 2")
 			for i+1 < len(s) && strings.IndexByte("> \t", s[i+1]) >= 0 {
 				i++
 			}
