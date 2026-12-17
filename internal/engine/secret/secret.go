@@ -14,8 +14,8 @@
 //   - global: [allowlist] and [[allowlists]], with targetRules;
 //   - in an allowlist: description, condition (OR, the default, or AND),
 //     paths, regexes, regexTarget (secret, the default, match or line),
-//     stopwords, and commits (a folder scan has no commit, so a commit
-//     never matches).
+//     stopwords, and commits (full names; they match only in the git
+//     history).
 //
 // Not supported, and the load fails: [extend], requiredRules and
 // skipReport. A rule whose id is not a rule name (lowercase letters,
@@ -41,10 +41,20 @@
 // The .gitleaksignore file is read only when Config.UseIgnoreFile is set:
 // whoever wrote the change being scanned also wrote that file. A line of
 // the form file:rule-id:line drops that finding; a line with a commit in
-// front is for a git history scan and is counted only.
+// front drops it in that commit, and is counted only when the history is not
+// scanned.
 //
 // Every skip and every dropped finding is counted in the Summary, which
 // Run hands to the run report as counts.
+//
+// # The git history
+//
+// With Config.History every version of every file that the history of the
+// repository holds is checked too, with the same rules, limits and caps: a
+// secret taken out of a file is still in the commits before. A finding of
+// the history has the ID the same value has in the file itself, so it is one
+// finding; its place there names the first commit that held it. What package
+// githistory does not read is not seen, the text of commits among it.
 //
 // # The value
 //
@@ -54,8 +64,7 @@
 //
 // # Not here
 //
-// Git history is not scanned; that is a later change. A found secret is
-// never checked against its service, so the engine makes no network call
+// A found secret is never checked against its service, so the engine makes no network call
 // and starts no other program; a test reads its imports to keep it so.
 package secret
 
@@ -94,6 +103,9 @@ type Config struct {
 	// drops the findings it names. It is off by default: whoever wrote the
 	// change being scanned also wrote that file.
 	UseIgnoreFile bool
+	// History checks the git history of the scan root too. The root must
+	// then be the top folder of a repository, or the scan fails.
+	History bool
 }
 
 // Engine is the secret engine. It is safe for use by several goroutines
@@ -105,13 +117,14 @@ type Engine struct {
 	maxSize   int64
 	maxRule   int
 	useIgnore bool
+	history   bool
 }
 
 // New loads the rules and returns the engine. It does not fail: a rule
 // file that does not load, or a bad setting, makes every Run return the
 // error, so the runner reports the engine failed and never clean.
 func New(cfg Config) *Engine {
-	e := &Engine{key: cfg.Key, maxSize: cfg.MaxFileSize, maxRule: cfg.MaxPerRule, useIgnore: cfg.UseIgnoreFile}
+	e := &Engine{key: cfg.Key, maxSize: cfg.MaxFileSize, maxRule: cfg.MaxPerRule, useIgnore: cfg.UseIgnoreFile, history: cfg.History}
 	switch {
 	case cfg.MaxFileSize < 0:
 		e.err = errors.New("secret engine: the file size limit is negative")
@@ -167,6 +180,9 @@ type Summary struct {
 	Ignored     int `json:"ignored"`      // findings .gitleaksignore dropped
 	IgnoreOther int `json:"ignore_other"` // .gitleaksignore lines for history or not understood
 	UnknownKeys int `json:"unknown_keys"` // keys of the rule file that were ignored
+	Commits     int `json:"commits"`      // commits of the history
+	Versions    int `json:"versions"`     // versions of files in the history, read and checked
+	Missing     int `json:"missing"`      // objects of the history that are not here
 }
 
 // counts are the Summary as the run report's counts; a zero is left out.
@@ -177,6 +193,7 @@ func (s Summary) counts() map[engine.Count]int {
 		engine.CountCapped: s.Capped, engine.CountAllowed: s.Allowed,
 		engine.CountIgnored: s.Ignored, engine.CountIgnoreOther: s.IgnoreOther,
 		engine.CountUnknownKeys: s.UnknownKeys, engine.CountUnsupported: s.Unsupported,
+		engine.CountCommits: s.Commits, engine.CountVersions: s.Versions, engine.CountMissing: s.Missing,
 	}
 	out := map[engine.Count]int{}
 	for c, n := range all {

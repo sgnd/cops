@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -272,4 +273,75 @@ func TestUTF16TextIsNotAPass(t *testing.T) {
 	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || !strings.Contains(stdout, "UTF-16") {
 		t.Errorf("exit %d, gate %+v: %s", code, a.Gate, stdout)
 	}
+}
+
+func TestBlueCheckReadsTheGitHistory(t *testing.T) {
+	root := tree(t, map[string]string{"app.env": "T=" + fakeSecret() + "\n"})
+	gitIn(t, root, "init", "-q")
+	gitIn(t, root, "add", "-A")
+	gitIn(t, root, "commit", "-q", "-m", "one")
+	commit := gitIn(t, root, "rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(root, "app.env"), []byte("T=\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, root, "commit", "-q", "-a", "-m", "two")
+
+	// Without the flag the folder passes, and the answer says what it left.
+	code, a, stdout := check(t, "blue", "check", root)
+	if code != out.ExitOK || len(a.Findings) != 0 || !strings.Contains(stdout, "add --history") {
+		t.Errorf("without --history: exit %d, %s", code, stdout)
+	}
+	if _, _, stdout := check(t, "blue", "check", root, "--skip", "secret"); strings.Contains(stdout, "--history") {
+		t.Error("the note is there when secrets are not checked")
+	}
+	code, a, stdout = check(t, "blue", "check", "--history", root)
+	if code != out.ExitGateFailed || len(a.Findings) != 1 || !strings.Contains(stdout, `"commit":"`+commit+`"`) || strings.Contains(stdout, "add --history") {
+		t.Errorf("with --history: exit %d, %s", code, stdout)
+	}
+	r := run(t, false, "blue", "check", "--history", root)
+	if !strings.Contains(r.stdout, "at app.env:1 in commit "+commit+"\n") {
+		t.Errorf("person: %s", r.stdout)
+	}
+	if strings.Contains(stdout+r.stdout+r.stderr, fakeSecret()[4:16]) {
+		t.Error("the answer holds a part of the value")
+	}
+
+	// Half a history is not a clean one.
+	gitIn(t, root, "rm", "-q", "app.env")
+	gitIn(t, root, "commit", "-q", "-m", "three")
+	shallow := filepath.Join(t.TempDir(), "s")
+	gitIn(t, root, "clone", "-q", "--depth=1", "file://"+filepath.ToSlash(root), shallow)
+	code, a, stdout = check(t, "blue", "check", "--history", shallow)
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || !strings.Contains(stdout, "--unshallow") {
+		t.Errorf("shallow: exit %d, %s", code, stdout)
+	}
+
+	// No repository: said plainly, not a clean answer.
+	r = run(t, true, "blue", "check", "--history", tree(t, nil))
+	if e := decode(t, r.stdout); r.code != out.ExitError || e.Error == nil || e.Error.Code != "HISTORY" {
+		t.Errorf("no repository: %+v", r)
+	}
+	r = run(t, true, "blue", "check", "--history", "--only", "iac", root)
+	if r.code != out.ExitUsage {
+		t.Errorf("--history without secrets: %+v", r)
+	}
+}
+
+// gitIn runs git to make a repository for a test; cops itself never does.
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	for _, e := range os.Environ() {
+		if !strings.HasPrefix(e, "GIT_") {
+			cmd.Env = append(cmd.Env, e)
+		}
+	}
+	cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.invalid", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.invalid")
+	b, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return strings.TrimSpace(string(b))
 }

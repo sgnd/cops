@@ -136,7 +136,7 @@ type checkData struct {
 }
 
 // runCheck runs the engines over root and judges the report.
-func runCheck(team, root string, offline bool, f *checkFlags, kinds, planned []finding.Kind, engines ...engine.Engine) (Result, *out.Error) {
+func runCheck(team, root string, offline bool, f *checkFlags, kinds, planned []finding.Kind, notes []string, engines ...engine.Engine) (Result, *out.Error) {
 	r, err := engine.New(0, engines...)
 	if err != nil {
 		return Result{}, internalErr(err)
@@ -145,7 +145,7 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, planned []f
 	if err != nil {
 		return Result{}, internalErr(err)
 	}
-	d := checkData{Team: team, NotBuilt: planned, Findings: rep.Findings, Notes: []string{}}
+	d := checkData{Team: team, NotBuilt: planned, Findings: rep.Findings, Notes: append([]string{}, notes...)}
 	var named []finding.Kind
 	if f.only != "" {
 		named = kinds
@@ -160,6 +160,9 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, planned []f
 		}
 		if k.Kind == finding.KindSecret && k.Counts[engine.CountUnsupported] > 0 {
 			d.Notes = append(d.Notes, "secret: text files in UTF-16 are not read yet; save them as UTF-8 to check them")
+		}
+		if k.Kind == finding.KindSecret && k.Counts[engine.CountMissing] > 0 {
+			d.Notes = append(d.Notes, "secret: part of the git history is not in this folder, as in a shallow clone; get all of it (git fetch --unshallow) to check it")
 		}
 		if k.Kind == finding.KindService && k.Counts[engine.CountNotSeen] > 0 {
 			d.Notes = append(d.Notes, "service: some ports could not be judged: the host is down, a firewall drops everything from here, or there is no way to it")
@@ -222,6 +225,9 @@ func place(l finding.Location) string {
 		p := l.File
 		if l.Line > 0 {
 			p = fmt.Sprintf("%s:%d", p, l.Line)
+		}
+		if l.Commit != "" {
+			p += " in commit " + l.Commit
 		}
 		parts = append(parts, p)
 	}
