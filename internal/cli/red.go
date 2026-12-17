@@ -47,8 +47,11 @@ func runRedCheck(c call) (Result, *out.Error) {
 		}
 	}
 	return runCheck(TeamRed, host, false, f, kinds, redPlanned,
-		exposure.New(exposure.Config{OnlyLoopback: own}))
+		newExposure(exposure.Config{OnlyLoopback: own}))
 }
+
+// newExposure is a variable so a test can read the setting it gets.
+var newExposure = exposure.New
 
 func redQuestion(host string) string {
 	return fmt.Sprintf("The red team will open one connection to each of %d ports of %s and ask what answers. It sends no login and changes nothing.\nGo on only when the host is yours, or its owner allowed this test in writing.", len(exposure.Ports()), host)

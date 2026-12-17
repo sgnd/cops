@@ -29,7 +29,7 @@
 //
 // The engine walks the folder without following symbolic links (a scan
 // root that is a link is refused) and skips the .git folder at the root,
-// files that are not regular, binary files (a NUL byte in the first 8000
+// files that are not regular, UTF-16 text (counted as unsupported), binary files (a NUL byte in the first 8000
 // bytes, whatever their size) and other files over the size limit. For every rule a file goes
 // through the keywords (case-insensitive, any one), then the path and the
 // regex, then the entropy, then the allowlists. Line numbers start at 1; a
@@ -161,6 +161,7 @@ type Summary struct {
 	TooLarge    int `json:"too_large"`    // files over the size limit, not read
 	Binary      int `json:"binary"`       // binary files, not checked
 	NotRegular  int `json:"not_regular"`  // symbolic links, devices and the like
+	Unsupported int `json:"unsupported"`  // UTF-16 text, not checked yet
 	Capped      int `json:"capped"`       // findings over the cap of a rule in a file
 	Allowed     int `json:"allowed"`      // matches, and files by path, an allowlist let through
 	Ignored     int `json:"ignored"`      // findings .gitleaksignore dropped
@@ -175,7 +176,7 @@ func (s Summary) counts() map[engine.Count]int {
 		engine.CountBinary: s.Binary, engine.CountNotRegular: s.NotRegular,
 		engine.CountCapped: s.Capped, engine.CountAllowed: s.Allowed,
 		engine.CountIgnored: s.Ignored, engine.CountIgnoreOther: s.IgnoreOther,
-		engine.CountUnknownKeys: s.UnknownKeys,
+		engine.CountUnknownKeys: s.UnknownKeys, engine.CountUnsupported: s.Unsupported,
 	}
 	out := map[engine.Count]int{}
 	for c, n := range all {

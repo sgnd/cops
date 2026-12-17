@@ -9,7 +9,10 @@
 // is. It never sends a user name or a password, never reads data the
 // service holds, never changes anything and never tries a second request to
 // get further. The proof of "no login" is that the service answered a
-// question it would have refused.
+// question it would have refused. Port 9100 (node_exporter) is left out on
+// purpose: it is also the raw port of printers, which would print the
+// question. A MySQL server counts a connection that ends after its greeting
+// as a connection error, and may block a machine that makes very many.
 //
 // # What it reports
 //
@@ -17,19 +20,23 @@
 //   - SERVICE-reachable: the service is there and may ask for a login, but
 //     a data store or an admin port has no business being reachable;
 //   - unknown-service: the port is open and the answer is not one the
-//     engine knows.
+//     engine knows, or is none at all.
+//
+// The probes of etcd, MySQL, PostgreSQL and MongoDB show only that the
+// service can be reached, never that it has no login.
 //
 // The severity depends on the address: from the internet an open admin
 // service is critical; on a private address it is high; on this machine
-// itself it is medium, and a service that is only reachable is not
-// reported there at all.
+// itself it is medium, and a service that is only reachable is info.
 //
 // # What it does not see
 //
 // Only the listed ports over TCP, from where cops runs: a firewall may
 // answer another network differently. A port that gives no answer at all is
-// counted as no_answer: a firewall that drops and a host that is down look
-// the same. When this machine has no way to the host, the engine fails. Services behind TLS on these ports are reported as unknown.
+// counted as no_answer. When no port of an address answers, a firewall that
+// drops and a host that is down look the same: its ports are counted as
+// not_seen, as is a port this machine has no way to, and a gate does not
+// pass on that. Services behind TLS on these ports are reported as unknown.
 //
 // The caller decides whether the host may be touched. This package only
 // keeps to the host it is given.
@@ -59,7 +66,6 @@ const (
 // The scan's errors. They are fixed text: no host, no answer.
 var (
 	errResolve  = errors.New("exposure engine: the host name does not resolve")
-	errNoRoute  = errors.New("exposure engine: this machine has no way to the host")
 	errLoopback = errors.New("exposure engine: the host is not this machine")
 )
 
@@ -75,12 +81,13 @@ type Config struct {
 type Engine struct {
 	onlyLoopback bool
 	probes       []probe
+	dial         dialFunc
 	resolve      func(ctx context.Context, host string) ([]netip.Addr, error)
 }
 
 // New returns the engine.
 func New(cfg Config) *Engine {
-	return &Engine{onlyLoopback: cfg.OnlyLoopback, probes: probes, resolve: resolve}
+	return &Engine{onlyLoopback: cfg.OnlyLoopback, probes: probes, dial: dial, resolve: resolve}
 }
 
 // Ports are the ports the engine tries, in order.
@@ -95,6 +102,13 @@ func Ports() []int {
 // Spec says the engine checks the service kind, over the network.
 func (e *Engine) Spec() engine.Spec {
 	return engine.Spec{Name: Name, Kinds: []finding.Kind{finding.KindService}, Network: true}
+}
+
+type dialFunc func(ctx context.Context, network, address string) (net.Conn, error)
+
+func dial(ctx context.Context, network, address string) (net.Conn, error) {
+	d := net.Dialer{Timeout: dialTimeout}
+	return d.DialContext(ctx, network, address)
 }
 
 func resolve(ctx context.Context, host string) ([]netip.Addr, error) {
@@ -122,22 +136,23 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 		addrs = addrs[:maxAddresses]
 	}
 	var fs []finding.Finding
-	lost := 0
 	for _, a := range addrs {
+		silentHere := 0
 		for _, p := range e.probes {
 			if err := ctx.Err(); err != nil {
 				return engine.Result{}, err
 			}
 			counts[engine.CountRequests]++
-			s := p.look(ctx, t.Root, a)
+			s := p.look(ctx, e.dial, t.Root, a)
 			if err := ctx.Err(); err != nil {
 				return engine.Result{}, err // cut short, so "closed" may be untrue
 			}
 			switch s {
 			case silent:
 				counts[engine.CountNoAnswer]++
+				silentHere++
 			case noRoute:
-				lost++
+				counts[engine.CountNotSeen]++
 			}
 			f, ok, err := judge(p, a, s)
 			if err != nil {
@@ -147,10 +162,9 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 				fs = append(fs, f)
 			}
 		}
-	}
-	// Also when one address of several is lost: part of the host was not seen.
-	if lost > 0 {
-		return engine.Result{}, errNoRoute
+		if silentHere == len(e.probes) {
+			counts[engine.CountNotSeen] += silentHere
+		}
 	}
 	return engine.Result{Findings: fs, Counts: counts}, nil
 }
@@ -169,20 +183,11 @@ func judge(p probe, a netip.Addr, s state) (finding.Finding, bool, error) {
 		sev = [...]finding.Severity{finding.SeverityMedium, finding.SeverityHigh, finding.SeverityCritical}[n]
 		sev = min(sev, p.most)
 	case reachable:
-		if n == here {
-			return finding.Finding{}, false, nil
-		}
 		rule, title = p.service+"-reachable", p.title+" can be reached"
 		fix = "let only the machines that use it reach the port, with a firewall rule or a private network"
-		sev = finding.SeverityMedium
-		if n == internet {
-			sev = finding.SeverityHigh
-		}
+		sev = [...]finding.Severity{finding.SeverityInfo, finding.SeverityMedium, finding.SeverityHigh}[n]
 		sev = min(sev, p.most)
 	case unknown:
-		if n == here {
-			return finding.Finding{}, false, nil
-		}
 		rule, title = "unknown-service", "an open port answers with something cops does not know"
 		fix = "find out what listens on the port and close it if nobody needs it"
 		sev, conf = finding.SeverityInfo, finding.ConfidenceLow

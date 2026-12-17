@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 func TestExitCodesAreTheContract(t *testing.T) {
@@ -116,5 +117,23 @@ func TestErrorMessageIsNotHTMLEscaped(t *testing.T) {
 	}
 	if !strings.Contains(b.String(), "a<b") {
 		t.Fatalf("html was escaped: %q", b.String())
+	}
+}
+
+// What does not print is escaped, and reads back as it was.
+func TestWriteEscapesWhatDoesNotPrint(t *testing.T) {
+	const name = "a\u009b2J\u202eb\x7f\U000e0001\u2028é日"
+	var b bytes.Buffer
+	if err := Write(&b, Envelope{OK: true, Data: name}, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range strings.TrimSuffix(b.String(), "\n") {
+		if !unicode.IsPrint(r) {
+			t.Errorf("the envelope holds %U", r)
+		}
+	}
+	var e struct{ Data string }
+	if err := json.Unmarshal(b.Bytes(), &e); err != nil || e.Data != name {
+		t.Errorf("read back %q (%v), want %q", e.Data, err, name)
 	}
 }

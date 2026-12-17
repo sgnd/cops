@@ -90,6 +90,7 @@ const (
 	CountUnsupported Count = "unsupported"  // manifests, lockfiles, CI and infrastructure files no engine reads yet
 	CountRequests    Count = "requests"     // requests and connections made to the target
 	CountNoAnswer    Count = "no_answer"    // of those, the ones nothing answered at all
+	CountNotSeen     Count = "not_seen"     // ports that could not be judged: no way there, or a host that is silent
 	CountNotFound    Count = "not_found"    // 1 when the scan root has no file the engine reads, and none it could not
 )
 
@@ -97,7 +98,7 @@ var counts = []Count{
 	CountFiles, CountTooLarge, CountBinary, CountNotRegular, CountCapped,
 	CountAllowed, CountIgnored, CountIgnoreOther, CountUnknownKeys,
 	CountPackages, CountNotRegistry, CountAdvisories, CountUnreadable, CountUnsupported,
-	CountRequests, CountNoAnswer, CountNotFound,
+	CountRequests, CountNoAnswer, CountNotSeen, CountNotFound,
 }
 
 // Counts returns the closed list of counts, in their fixed order. The slice

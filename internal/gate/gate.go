@@ -14,6 +14,7 @@ import (
 const (
 	RuleFailed     = "kind-failed"     // a kind failed, or nothing was checked
 	RuleIncomplete = "kind-incomplete" // a kind left out files or findings
+	RuleSkipped    = "kind-skipped"    // a kind asked for by name was skipped
 	RuleSecret     = "secret-found"    // any new secret, whatever its severity
 	RuleSeverity   = "severity-high"   // a new finding of severity high or critical
 	RuleExploited  = "known-exploited" // a vulnerability that is being exploited
@@ -27,8 +28,9 @@ type Verdict struct {
 	FailedRules []string `json:"failed_rules"`
 }
 
-// Default judges a report against the built-in policy.
-func Default(r engine.Report) Verdict {
+// Default judges a report against the built-in policy. named are the kinds
+// the caller asked for by name: those may not be skipped.
+func Default(r engine.Report, named []finding.Kind) Verdict {
 	v := Verdict{Policy: "default", FailedRules: []string{}}
 	fail := func(rule string, broken bool) {
 		if broken {
@@ -42,6 +44,7 @@ func Default(r engine.Report) Verdict {
 	}
 	fail(RuleFailed, r.Failed())
 	fail(RuleIncomplete, len(r.Incomplete()) > 0)
+	fail(RuleSkipped, slices.ContainsFunc(r.Skipped(), func(k finding.Kind) bool { return slices.Contains(named, k) }))
 	fail(RuleSecret, found(func(f finding.Finding) bool { return f.Kind == finding.KindSecret }))
 	fail(RuleSeverity, found(func(f finding.Finding) bool { return f.Severity >= finding.SeverityHigh }))
 	fail(RuleExploited, found(func(f finding.Finding) bool { return f.KEV }))

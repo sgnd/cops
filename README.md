@@ -34,13 +34,13 @@ Results go out in the formats other tools read: SARIF, CycloneDX, SPDX and VEX. 
 | Command | What it checks |
 |---|---|
 | `cops blue check` | the current folder, or the one you name: leaked secrets, Go and npm packages with known vulnerabilities, Dockerfiles, GitHub Actions workflows |
-| `cops red check localhost` | services of a host that others can reach, above all the ones that answer without a login: Docker, etcd, MySQL, PostgreSQL, Redis, the Kong admin API, Prometheus, Kafka, node_exporter, Elasticsearch, MongoDB |
+| `cops red check HOST` | services of that host that others can reach. Shown to answer without a login: Docker, Redis, the Kong admin API, Prometheus, Kafka, Elasticsearch. Shown to be reachable only, login not tested: etcd, MySQL, PostgreSQL, MongoDB |
 
 Both take `--only`, `--skip` and `--timeout`. The answer ends with what was not checked.
 
-- **Blue** makes no network call. Packages are checked only when you give a folder of OSV advisories with `--advisories`; without it that kind is skipped, and the answer says so.
-- **Red** opens one connection to each of a short list of ports and asks one harmless question. It tries no login, reads no data and changes nothing. Your own machine needs no permission. For any other host a person types its name at the terminal to say the test is allowed; an AI agent gets `NEEDS_PERSON`.
-- Exit code 0 means the gate passed, 9 that it failed. It fails on any secret, on a finding of severity high or critical, on a vulnerability known to be exploited, on a check that failed, and on a check that had to leave files out. A vulnerability without a severity counts as medium and does not fail the gate yet.
+- **Blue** makes no network call. Packages are checked only when you give a folder of OSV advisories with `--advisories`; without it that kind is skipped, and the answer says so. A kind you name with `--only` may not be skipped: the gate then fails.
+- **Red** opens one connection to each of a short list of ports and asks one harmless question. It tries no login, reads no data and changes nothing. A MySQL server counts each look as a connection error, so do not repeat it many times in a row. Your own machine needs no permission. For any other host a person types its name at the terminal to say the test is allowed; an AI agent gets `NEEDS_PERSON`. That stops an agent that runs cops as a program; it does not stop one that opens a terminal of its own and types the name.
+- Exit code 0 means the gate passed, 9 that it failed. It fails on any secret, on a finding of severity high or critical, on a vulnerability known to be exploited, on a check that failed, and on a check that had to leave something out, such as a lockfile it cannot read or a host that does not answer. A vulnerability without a severity counts as medium and does not fail the gate yet.
 - cops keeps one file, the key for the fingerprints of found secrets, in `~/.cops` (or the folder `COPS_HOME` names).
 
 ## Commands

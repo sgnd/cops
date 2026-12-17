@@ -6,7 +6,9 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sgnd/cops/internal/engine"
@@ -56,6 +58,23 @@ func probeOf(t *testing.T, service string) probe {
 	return probes[i]
 }
 
+// question is every byte a probe may send. It is written out here, by hand,
+// so that a probe that asks more, or something else, fails.
+func question(service string) string {
+	get := func(path string) string {
+		return "GET " + path + " HTTP/1.1\r\nHost: localhost\r\nUser-Agent: cops\r\nConnection: close\r\n\r\n"
+	}
+	return map[string]string{
+		"docker": get("/version"), "etcd": get("/version"), "kong-admin": get("/"),
+		"prometheus": get("/api/v1/status/buildinfo"), "elasticsearch": get("/"), "mongodb": get("/"),
+		"redis":    "PING\r\n",
+		"postgres": "\x00\x00\x00\x08\x04\xd2\x16\x2f", // SSLRequest
+		"mysql":    "",
+		// Length 18; Metadata (3), version 1, number, name of 4, no topics.
+		"kafka": "\x00\x00\x00\x12" + "\x00\x03" + "\x00\x01" + "cops" + "\x00\x04cops" + "\x00\x00\x00\x00",
+	}[service]
+}
+
 func TestProbes(t *testing.T) {
 	kafkaYes := "\x00\x00\x00\x10cops" + strings.Repeat("\x00", 12)
 	tests := []struct {
@@ -75,7 +94,6 @@ func TestProbes(t *testing.T) {
 		{"prometheus", "prometheus", http200(`{"data":{"goVersion":"go1.22"}}`), noLogin},
 		{"kafka open", "kafka", kafkaYes, noLogin},
 		{"kafka with a login", "kafka", "", unknown},
-		{"node_exporter", "node-exporter", http200("# HELP node_load1 x\n"), noLogin},
 		{"elasticsearch", "elasticsearch", http200(`{"cluster_name":"c","tagline":"You Know, for Search"}`), noLogin},
 		{"elasticsearch with a login", "elasticsearch", "HTTP/1.1 401 Unauthorized\r\n\r\n" + `{"cluster_name":"c","tagline":"t"}`, unknown},
 		{"mongodb", "mongodb", http200("It looks like you are trying to access MongoDB over HTTP on the native driver port."), reachable},
@@ -88,14 +106,12 @@ func TestProbes(t *testing.T) {
 			p := probeOf(t, tt.service)
 			port, got := serve(t, tt.service == "mysql", tt.reply)
 			p.port = port
-			if s := p.look(context.Background(), "localhost", netip.MustParseAddr("127.0.0.1")); s != tt.want {
+			if s := p.look(context.Background(), dial, "localhost", netip.MustParseAddr("127.0.0.1")); s != tt.want {
 				t.Errorf("state = %d, want %d", s, tt.want)
 			}
 			req := <-got
-			for _, bad := range []string{"Authorization", "AUTH", "Cookie", "POST", "PUT", "DELETE"} {
-				if strings.Contains(req, bad) {
-					t.Errorf("the request holds %q", bad)
-				}
+			if want := question(tt.service); req != want {
+				t.Errorf("the probe sent %q, want exactly %q", req, want)
 			}
 			if len(got) != 0 {
 				t.Error("the probe made a second connection")
@@ -112,7 +128,7 @@ func TestLookAtAClosedPort(t *testing.T) {
 	p := probeOf(t, "redis")
 	p.port = l.Addr().(*net.TCPAddr).Port
 	l.Close()
-	if s := p.look(context.Background(), "localhost", netip.MustParseAddr("127.0.0.1")); s != closed {
+	if s := p.look(context.Background(), dial, "localhost", netip.MustParseAddr("127.0.0.1")); s != closed {
 		t.Errorf("state = %d, want closed", s)
 	}
 }
@@ -132,10 +148,10 @@ func TestSeverityFollowsTheAddress(t *testing.T) {
 		{"postgres", "203.0.113.7", reachable, finding.SeverityHigh},
 		{"postgres", "2001:db8::7", reachable, finding.SeverityHigh},
 		{"postgres", "192.168.1.7", reachable, finding.SeverityMedium},
-		{"postgres", "127.0.0.1", reachable, 0},
-		{"node-exporter", "203.0.113.7", noLogin, finding.SeverityMedium},
+		{"postgres", "127.0.0.1", reachable, finding.SeverityInfo},
+		{"prometheus", "203.0.113.7", noLogin, finding.SeverityMedium},
 		{"redis", "203.0.113.7", unknown, finding.SeverityInfo},
-		{"redis", "127.0.0.1", unknown, 0},
+		{"redis", "127.0.0.1", unknown, finding.SeverityInfo},
 		{"redis", "203.0.113.7", closed, 0},
 	}
 	for _, tt := range tests {
@@ -169,8 +185,8 @@ func TestRunThroughTheRunner(t *testing.T) {
 	if err != nil || rep.Failed() {
 		t.Fatalf("report = %+v, %v", rep.Kinds, err)
 	}
-	if len(rep.Findings) != 1 || rep.Findings[0].Rule != "redis-no-login" {
-		t.Errorf("findings = %v, want redis-no-login only", rep.Findings)
+	if len(rep.Findings) != 2 || rep.Findings[0].Rule != "redis-no-login" || rep.Findings[1].Rule != "postgres-reachable" {
+		t.Errorf("findings = %v, want redis-no-login, then postgres-reachable", rep.Findings)
 	}
 	for _, k := range rep.Kinds {
 		if k.Kind == finding.KindService && k.Counts[engine.CountRequests] != 2 {
@@ -209,5 +225,86 @@ func TestRunFailsWhenItCannotLook(t *testing.T) {
 	e = New(Config{})
 	if _, err := e.Run(ctx, engine.Target{Root: "127.0.0.1"}); err == nil {
 		t.Error("a canceled run ended without an error")
+	}
+}
+
+// Port 9100 is also the raw port of printers: they would print the question.
+func TestNoProbeOfAPrinterPort(t *testing.T) {
+	for _, p := range Ports() {
+		if p >= 9100 && p <= 9107 {
+			t.Errorf("port %d is probed", p)
+		}
+	}
+}
+
+// runWith runs the engine against addrs with dials that end as dial says.
+func runWith(t *testing.T, addrs []string, dial func(ctx context.Context, network, address string) (net.Conn, error)) engine.Result {
+	t.Helper()
+	e := New(Config{})
+	e.dial = dial
+	e.resolve = func(context.Context, string) ([]netip.Addr, error) {
+		var as []netip.Addr
+		for _, a := range addrs {
+			as = append(as, netip.MustParseAddr(a))
+		}
+		return as, nil
+	}
+	res, err := e.Run(context.Background(), engine.Target{Root: "host.invalid"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+type timeoutErr struct{}
+
+func (timeoutErr) Error() string   { return "timeout" }
+func (timeoutErr) Timeout() bool   { return true }
+func (timeoutErr) Temporary() bool { return true }
+
+// A host that is silent on every port was not seen; one that refuses was.
+func TestASilentHostIsNotSeen(t *testing.T) {
+	n := len(probes)
+	res := runWith(t, []string{"203.0.113.7"}, func(context.Context, string, string) (net.Conn, error) { return nil, timeoutErr{} })
+	if res.Counts[engine.CountNoAnswer] != n || res.Counts[engine.CountNotSeen] != n {
+		t.Errorf("silent host: counts = %v, want %d no_answer and not_seen", res.Counts, n)
+	}
+	res = runWith(t, []string{"203.0.113.7"}, func(_ context.Context, _, address string) (net.Conn, error) {
+		if strings.HasSuffix(address, ":6379") {
+			return nil, syscall.ECONNREFUSED
+		}
+		return nil, timeoutErr{}
+	})
+	if res.Counts[engine.CountNoAnswer] != n-1 || res.Counts[engine.CountNotSeen] != 0 {
+		t.Errorf("one port refuses: counts = %v, want %d no_answer and none not_seen", res.Counts, n-1)
+	}
+}
+
+// A port there is no way to is counted, and costs no finding of the others.
+func TestALostPortKeepsTheOtherFindings(t *testing.T) {
+	port, _ := serve(t, false, "+PONG\r\n")
+	res := runWith(t, []string{"203.0.113.7"}, func(ctx context.Context, network, address string) (net.Conn, error) {
+		switch {
+		case strings.HasSuffix(address, ":6379"):
+			var d net.Dialer
+			return d.DialContext(ctx, network, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		case strings.HasSuffix(address, ":5432"):
+			return nil, syscall.EHOSTUNREACH
+		}
+		return nil, syscall.ECONNREFUSED
+	})
+	if len(res.Findings) != 1 || res.Findings[0].Rule != "redis-no-login" || res.Counts[engine.CountNotSeen] != 1 {
+		t.Errorf("findings %v, counts %v", res.Findings, res.Counts)
+	}
+}
+
+func TestAddressesOverTheCapAreCounted(t *testing.T) {
+	var addrs []string
+	for i := range maxAddresses + 2 {
+		addrs = append(addrs, "203.0.113."+strconv.Itoa(i+1))
+	}
+	res := runWith(t, addrs, func(context.Context, string, string) (net.Conn, error) { return nil, syscall.ECONNREFUSED })
+	if res.Counts[engine.CountCapped] != 2 || res.Counts[engine.CountRequests] != maxAddresses*len(probes) {
+		t.Errorf("counts = %v", res.Counts)
 	}
 }

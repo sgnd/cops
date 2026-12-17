@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sgnd/cops/internal/engine/exposure"
+	"github.com/sgnd/cops/internal/finding"
 	"github.com/sgnd/cops/internal/out"
 )
 
@@ -136,7 +138,7 @@ func TestCheckUsageErrors(t *testing.T) {
 	for _, args := range [][]string{
 		{"blue", "check", "--only", typed}, {"blue", "check", "--only", "service"},
 		{"blue", "check", "--" + typed}, {"blue", "check", "--timeout", typed},
-		{"blue", "check", "--timeout", "-1s"}, {"blue", "check", "a", typed},
+		{"blue", "check", "--timeout", "-1s"}, {"blue", "check", "a", typed}, {"blue", "check", ""}, {"red", "check", ""},
 		{"blue", "check", "--skip", "secret,dependency,iac,workflow"},
 		{"red", "check"}, {"red", "check", "--only", "secret", "localhost"},
 	} {
@@ -156,6 +158,11 @@ func TestCheckUsageErrors(t *testing.T) {
 
 // Text from what is scanned cannot steer the terminal.
 func TestCleanTakesOutWhatDoesNotPrint(t *testing.T) {
+	d := checkData{Findings: []finding.Finding{{Title: "t\x1b[1m", Fix: "f\x1b[1m",
+		Locations: []finding.Location{{File: "a\x1b[2Jb"}, {Package: "p\x1b[2J"}}}}}
+	if strings.Contains(d.text(), "\x1b") {
+		t.Errorf("the text holds an escape code: %q", d.text())
+	}
 	if got := clean("a\x1b[2Jb\u009bc‮d\ne é"); got != "a?[2Jb?c?d?e é" {
 		t.Errorf("clean = %q", got)
 	}
@@ -194,7 +201,13 @@ func TestRedCheckSendsNothingWithoutTheYes(t *testing.T) {
 
 // This machine itself needs no yes.
 func TestRedCheckOfThisMachine(t *testing.T) {
+	var got []exposure.Config
+	newExposure = func(c exposure.Config) *exposure.Engine { got = append(got, c); return exposure.New(c) }
+	t.Cleanup(func() { newExposure = exposure.New })
 	_, a, _ := check(t, "red", "check", "127.0.0.1")
+	if len(got) != 1 || !got[0].OnlyLoopback {
+		t.Errorf("the engine got %+v, want it held to loopback", got)
+	}
 	if a.Team != "red" || len(a.Kinds) != 1 || a.Kinds[0].Kind != "service" || a.Kinds[0].Status != "ok" {
 		t.Errorf("answer = %+v", a)
 	}
@@ -241,5 +254,22 @@ func TestTheRouterStopsABuiltCommandThatDoesNotAsk(t *testing.T) {
 		if tier, ok := TierOf(k); !ok || tier <= TierChange || handlers[k] == nil {
 			t.Errorf("asksItself names %+v, which is not a built command above change tier", k)
 		}
+	}
+}
+
+// Packages somebody asked to check by name were not, so the gate fails and
+// the answer says what to give.
+func TestNamingDependencyWithoutAdvisoriesFails(t *testing.T) {
+	code, a, stdout := check(t, "blue", "check", "--only", "secret,dependency", tree(t, nil))
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-skipped"}) || !strings.Contains(stdout, "--advisories") {
+		t.Errorf("exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+}
+
+// Text in UTF-16 is not read yet, and that is not a pass.
+func TestUTF16TextIsNotAPass(t *testing.T) {
+	code, a, _ := check(t, "blue", "check", "--only", "secret", tree(t, map[string]string{"a.txt": "\xff\xfeT\x00=\x00"}))
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) {
+		t.Errorf("exit %d, gate %+v", code, a.Gate)
 	}
 }

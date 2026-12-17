@@ -108,7 +108,9 @@ func (e *Engine) scanFile(ctx context.Context, p, rel string, d fs.DirEntry, ign
 		if err != nil {
 			return err
 		}
-		if bytes.IndexByte(head, 0) >= 0 {
+		if isUTF16(head) {
+			sum.Unsupported++
+		} else if bytes.IndexByte(head, 0) >= 0 {
 			sum.Binary++
 		} else {
 			sum.TooLarge++
@@ -121,6 +123,10 @@ func (e *Engine) scanFile(ctx context.Context, p, rel string, d fs.DirEntry, ign
 	}
 	if !ok {
 		sum.TooLarge++
+		return nil
+	}
+	if isUTF16(content) {
+		sum.Unsupported++
 		return nil
 	}
 	if bytes.IndexByte(content[:min(len(content), binaryWindow)], 0) >= 0 {
@@ -138,6 +144,12 @@ func (e *Engine) scanFile(ctx context.Context, p, rel string, d fs.DirEntry, ign
 		}
 	}
 	return nil
+}
+
+// isUTF16 says whether b starts with the byte-order mark of UTF-16. Such a
+// file is text the rules cannot read yet, not a binary file.
+func isUTF16(b []byte) bool {
+	return bytes.HasPrefix(b, []byte{0xff, 0xfe}) || bytes.HasPrefix(b, []byte{0xfe, 0xff})
 }
 
 // readRegular reads the file at p, which the walk saw as info. It refuses

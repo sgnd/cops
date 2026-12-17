@@ -79,3 +79,18 @@ func TestDir(t *testing.T) {
 		t.Errorf("Dir = %q, %v", d, err)
 	}
 }
+
+// A link in the key's place could point at a file somebody else knows.
+func TestSecretKeyRefusesALink(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(t.TempDir(), "k")
+	if err := os.WriteFile(real, append(make([]byte, 31), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(dir, keyFile)); err != nil {
+		t.Skip("no links here")
+	}
+	if _, err := SecretKey(dir); err == nil {
+		t.Error("followed the link")
+	}
+}

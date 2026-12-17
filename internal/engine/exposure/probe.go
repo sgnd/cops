@@ -53,15 +53,13 @@ var probes = []probe{
 	{8001, "kong-admin", "the Kong admin API", finding.SeverityCritical, askHTTP("/", noLogin, `"tagline"`, "Welcome to kong")},
 	{9090, "prometheus", "the Prometheus server", finding.SeverityMedium, askHTTP("/api/v1/status/buildinfo", noLogin, `"goVersion"`)},
 	{9092, "kafka", "a Kafka broker", finding.SeverityCritical, askKafka},
-	{9100, "node-exporter", "the metrics of the machine (node_exporter)", finding.SeverityMedium, askHTTP("/metrics", noLogin, "# HELP ")},
 	{9200, "elasticsearch", "an Elasticsearch or OpenSearch store", finding.SeverityCritical, askHTTP("/", noLogin, `"cluster_name"`, `"tagline"`)},
 	{27017, "mongodb", "a MongoDB database", finding.SeverityCritical, askHTTP("/", reachable, "MongoDB over HTTP")},
 }
 
 // look opens one connection to the port at a and asks the question.
-func (p probe) look(ctx context.Context, host string, a netip.Addr) state {
-	d := net.Dialer{Timeout: dialTimeout}
-	c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(a.String(), strconv.Itoa(p.port)))
+func (p probe) look(ctx context.Context, dial dialFunc, host string, a netip.Addr) state {
+	c, err := dial(ctx, "tcp", net.JoinHostPort(a.String(), strconv.Itoa(p.port)))
 	if err != nil {
 		var ne net.Error
 		switch {

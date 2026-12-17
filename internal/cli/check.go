@@ -61,6 +61,9 @@ func (f *checkFlags) parse(rest []string) (string, *out.Error) {
 	if len(words) == 0 {
 		return "", nil
 	}
+	if words[0] == "" {
+		return "", out.Usage("the target is empty; leave it out, or give one")
+	}
 	return words[0], nil
 }
 
@@ -129,6 +132,7 @@ type checkData struct {
 	Kinds    []engine.KindReport `json:"kinds"`     // the kinds that were asked for
 	NotBuilt []finding.Kind      `json:"not_built"` // kinds of the team cops cannot check yet
 	Findings []finding.Finding   `json:"findings"`
+	Notes    []string            `json:"notes"` // what to do about a kind that was not checked
 }
 
 // runCheck runs the engines over root and judges the report.
@@ -141,10 +145,21 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, planned []f
 	if err != nil {
 		return Result{}, internalErr(err)
 	}
-	d := checkData{Team: team, Gate: gate.Default(rep), NotBuilt: planned, Findings: rep.Findings}
+	d := checkData{Team: team, NotBuilt: planned, Findings: rep.Findings, Notes: []string{}}
+	var named []finding.Kind
+	if f.only != "" {
+		named = kinds
+	}
+	d.Gate = gate.Default(rep, named)
 	for _, k := range rep.Kinds {
 		if k.Reason != engine.ReasonNotAsked {
 			d.Kinds = append(d.Kinds, k)
+		}
+		if k.Kind == finding.KindDependency && k.Reason == engine.ReasonOffline {
+			d.Notes = append(d.Notes, "dependency: give a folder of OSV advisory files with --advisories to check packages")
+		}
+		if k.Kind == finding.KindService && k.Counts[engine.CountNotSeen] > 0 {
+			d.Notes = append(d.Notes, "service: some ports could not be judged: the host is down, a firewall drops everything from here, or there is no way to it")
 		}
 	}
 	res := Result{Data: d, Text: d.text()}
@@ -188,6 +203,9 @@ func (d checkData) text() string {
 			}
 		}
 		b.WriteString("\n")
+	}
+	for _, n := range d.Notes {
+		fmt.Fprintf(&b, "note: %s\n", n)
 	}
 	if len(d.NotBuilt) > 0 {
 		fmt.Fprintf(&b, "not checked, not built yet: %s\n", join(d.NotBuilt))

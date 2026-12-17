@@ -35,6 +35,7 @@ func TestDefault(t *testing.T) {
 		{"a linked lockfile", count(finding.KindDependency, engine.CountNotRegular), []string{RuleIncomplete}},
 		{"a large text file", count(finding.KindSecret, engine.CountTooLarge), []string{RuleIncomplete}},
 		{"capped findings", count(finding.KindWorkflow, engine.CountCapped), []string{RuleIncomplete}},
+		{"a host that is silent", count(finding.KindService, engine.CountNotSeen), []string{RuleIncomplete}},
 		{"a link in the tree", count(finding.KindSecret, engine.CountNotRegular), nil},
 		{"a picture in the tree", count(finding.KindSecret, engine.CountBinary), nil},
 		{"medium", with(finding.Finding{Kind: finding.KindIaC, Severity: finding.SeverityMedium}), nil},
@@ -44,7 +45,7 @@ func TestDefault(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			v := Default(tt.rep)
+			v := Default(tt.rep, nil)
 			if !slices.Equal(v.FailedRules, tt.want) {
 				t.Errorf("failed rules = %v, want %v", v.FailedRules, tt.want)
 			}
@@ -52,5 +53,19 @@ func TestDefault(t *testing.T) {
 				t.Errorf("passed = %v with failed rules %v", v.Passed, v.FailedRules)
 			}
 		})
+	}
+}
+
+// A kind somebody asked for by name may not be skipped quietly.
+func TestANamedKindMayNotBeSkipped(t *testing.T) {
+	rep := engine.Report{Kinds: []engine.KindReport{
+		{Kind: finding.KindSecret, Status: engine.StatusOK},
+		{Kind: finding.KindDependency, Status: engine.StatusSkipped, Reason: engine.ReasonOffline},
+	}}
+	if v := Default(rep, []finding.Kind{finding.KindSecret}); !v.Passed {
+		t.Errorf("a skipped kind nobody named failed the gate: %v", v.FailedRules)
+	}
+	if v := Default(rep, []finding.Kind{finding.KindSecret, finding.KindDependency}); !slices.Equal(v.FailedRules, []string{RuleSkipped}) {
+		t.Errorf("failed rules = %v, want %s", v.FailedRules, RuleSkipped)
 	}
 }
