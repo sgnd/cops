@@ -334,9 +334,9 @@ func TestUnsupportedFilesAreCounted(t *testing.T) {
 func TestOnlyUnsupportedFails(t *testing.T) {
 	_, pack := fixture(t)
 	for name, files := range map[string][]string{
-		"yarn only":         {"yarn.lock", "package.json"},
+		"bun only":          {"bun.lock", "package.json"},
 		"package.json only": {"package.json"},
-		"pnpm deep":         {"a/b/pnpm-lock.yaml"},
+		"pnpm deep":         {"a/b/PNPM-lock.yaml"},
 		"other ecosystems":  {"Cargo.lock", "poetry.lock", "Gemfile.lock", "composer.lock", "pom.xml"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -416,7 +416,7 @@ func TestGoSumDecoyDoesNotHideTheBuiltVersion(t *testing.T) {
 // case, and by pattern where a project names them freely.
 func TestUnsupportedFileNames(t *testing.T) {
 	names := []string{
-		"yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "deno.lock",
+		"bun.lock", "bun.lockb", "deno.lock",
 		"Cargo.toml", "Cargo.lock",
 		"requirements.txt", "requirements-dev.txt", "requirements_prod.txt", "requirements/prod.txt", "deps/requirements/base.txt",
 		"Pipfile", "Pipfile.lock", "poetry.lock", "pyproject.toml", "uv.lock", "pdm.lock", "setup.py", "setup.cfg",
@@ -428,7 +428,7 @@ func TestUnsupportedFileNames(t *testing.T) {
 		"Package.swift", "Package.resolved", "Podfile", "Podfile.lock",
 		"conanfile.txt", "conanfile.py", "conan.lock", "vcpkg.json",
 		"go.work", "Gopkg.lock", "glide.lock", "Directory.Packages.props", "build.sbt", "deps.edn",
-		"fake.gemspec", "environment.yml",
+		"fake.gemspec", "environment.yml", "pnpm-lock.main.yaml",
 	}
 	for _, n := range names {
 		for _, v := range []string{n, strings.ToUpper(n), strings.ToLower(n)} {
@@ -438,7 +438,7 @@ func TestUnsupportedFileNames(t *testing.T) {
 		}
 	}
 	// Supported lockfiles in another case are not read, so they count.
-	for _, n := range []string{"GO.MOD", "Package-Lock.json", "NPM-SHRINKWRAP.JSON"} {
+	for _, n := range []string{"GO.MOD", "Package-Lock.json", "NPM-SHRINKWRAP.JSON", "Yarn.lock", "PNPM-LOCK.YAML"} {
 		if !unsupportedFile(filepath.FromSlash("sub/" + n)) {
 			t.Errorf("%s is not counted as unsupported", n)
 		}

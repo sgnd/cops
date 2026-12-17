@@ -1,6 +1,7 @@
 package dependency
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -33,13 +34,17 @@ var (
 )
 
 // lockfileNames are the files the walk reads, and the ecosystem of each.
-var lockfileNames = map[string]string{"go.mod": ecosystemGo, "package-lock.json": ecosystemNPM, "npm-shrinkwrap.json": ecosystemNPM}
+var lockfileNames = map[string]string{
+	"go.mod":            ecosystemGo,
+	"package-lock.json": ecosystemNPM, "npm-shrinkwrap.json": ecosystemNPM,
+	"pnpm-lock.yaml": ecosystemNPM, "yarn.lock": ecosystemNPM,
+}
 
 // unsupportedNames are manifests and lockfiles the engine does not read
 // yet, in lower case. Each one the walk meets is counted, so a scan that
 // left them out says so. unsupportedFile adds the patterns.
 var unsupportedNames = map[string]bool{
-	"yarn.lock": true, "pnpm-lock.yaml": true, "bun.lock": true, "bun.lockb": true, "deno.lock": true,
+	"bun.lock": true, "bun.lockb": true, "deno.lock": true,
 	"cargo.toml": true, "cargo.lock": true,
 	"pipfile": true, "pipfile.lock": true, "poetry.lock": true, "pyproject.toml": true,
 	"uv.lock": true, "pdm.lock": true, "setup.py": true, "setup.cfg": true,
@@ -57,7 +62,7 @@ var unsupportedNames = map[string]bool{
 // unsupportedFile says whether the file at rel, relative to the scan
 // root, is a manifest or lockfile the engine does not read yet. Names
 // match without case. Patterns: requirements*.txt, any .txt under a
-// folder named requirements, and *.csproj, *.fsproj, *.vbproj, *.gemspec. A
+// folder named requirements, and *.csproj, *.fsproj, *.vbproj, *.gemspec, pnpm-lock.<branch>.yaml. A
 // lockfile the engine reads, named in another case, is not read, so it
 // counts here.
 func unsupportedFile(rel string) bool {
@@ -69,6 +74,9 @@ func unsupportedFile(rel string) bool {
 	}
 	if unsupportedNames[name] {
 		return true
+	}
+	if strings.HasPrefix(name, "pnpm-lock.") && strings.HasSuffix(name, ".yaml") {
+		return true // pnpm-lock.<branch>.yaml
 	}
 	switch path.Ext(name) {
 	case ".csproj", ".fsproj", ".vbproj", ".gemspec":
@@ -360,9 +368,20 @@ func readLockfile(p, rel string, d fs.DirEntry, max int64, sum *Summary) ([]Pack
 		sum.TooLarge++
 		return nil, nil
 	}
+	if d.Name() == "yarn.lock" && len(bytes.TrimSpace(src)) == 0 {
+		// Made by hand to mark the root of a project: it says nothing about
+		// its packages.
+		sum.Unsupported++
+		return nil, nil
+	}
 	sum.Files++
-	if d.Name() != "go.mod" {
+	switch d.Name() {
+	case "package-lock.json", "npm-shrinkwrap.json":
 		return npmPackages(src, rel, sum)
+	case "pnpm-lock.yaml":
+		return pnpmPackages(src, rel, sum)
+	case "yarn.lock":
+		return yarnPackages(src, rel, sum)
 	}
 	mf, err := parseGoMod(src)
 	if err != nil {

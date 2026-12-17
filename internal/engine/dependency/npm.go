@@ -19,6 +19,15 @@ const maxNPMName = 214
 
 func npmName(n string) bool { return len(n) <= maxNPMName && npmNameRe.MatchString(n) }
 
+// npmPackage is the package name@ver of the npm registry, and false when
+// one of the two is out of shape.
+func npmPackage(name, ver, file string) (Package, bool) {
+	if _, err := parseVersion(ver); err != nil || strings.HasPrefix(ver, "v") || !npmName(name) {
+		return Package{}, false
+	}
+	return Package{Ecosystem: ecosystemNPM, Name: name, Version: ver, PURL: purlOf(ecosystemNPM, name, ver), File: file}, true
+}
+
 // npmLock is what the engine reads from a package-lock.json or
 // npm-shrinkwrap.json file. The v1 tree is decoded only for version 1.
 type npmLock struct {
@@ -64,13 +73,11 @@ func npmPackages(src []byte, file string, s *Summary) ([]Package, error) {
 	}
 	var out []Package
 	add := func(name, ver string) error {
-		if !npmName(name) {
+		p, ok := npmPackage(name, ver, file)
+		if !ok {
 			return errNPM
 		}
-		if _, err := parseVersion(ver); err != nil || strings.HasPrefix(ver, "v") {
-			return errNPM
-		}
-		out = append(out, Package{Ecosystem: ecosystemNPM, Name: name, Version: ver, PURL: purlOf(ecosystemNPM, name, ver), File: file})
+		out = append(out, p)
 		return nil
 	}
 	switch *lock.LockfileVersion {

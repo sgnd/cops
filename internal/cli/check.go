@@ -160,7 +160,7 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, planned []f
 			d.Notes = append(d.Notes, "dependency: no package was checked; run cops update --data once to fetch the public advisory data, or give a folder of OSV files with --advisories")
 		}
 		if k.Kind == finding.KindDependency && k.Status == engine.StatusFailed {
-			d.Notes = append(d.Notes, "dependency: packages were not checked; cops cannot read the lockfiles here (it reads go.mod, package-lock.json and npm-shrinkwrap.json), or the advisory data is missing or damaged (cops update --data fetches it again), or the time was up")
+			d.Notes = append(d.Notes, "dependency: packages were not checked; cops cannot read the lockfiles here (it reads go.mod, package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml and yarn.lock), or the advisory data is missing or damaged (cops update --data fetches it again), or the time was up")
 		}
 		if k.Kind == finding.KindSecret && k.Counts[engine.CountUnsupported] > 0 {
 			d.Notes = append(d.Notes, "secret: text files in UTF-16 are not read yet; save them as UTF-8 to check them")
