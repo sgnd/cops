@@ -15,6 +15,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -105,6 +106,10 @@ var counts = []Count{
 // is a copy.
 func Counts() []Count { return slices.Clone(counts) }
 
+// ErrNoTarget is what an engine wraps when there is nothing to look at: the
+// report then says so instead of naming an error of the engine.
+var ErrNoTarget = errors.New("the target was not found")
+
 // Status is how a kind, or one engine for a kind, ended.
 type Status string
 
@@ -123,6 +128,7 @@ type Reason string
 const (
 	ReasonNoEngine   Reason = "no engine covers this kind"
 	ReasonError      Reason = "the engine returned an error"
+	ReasonNoTarget   Reason = "the target was not found, or its name does not resolve"
 	ReasonPanic      Reason = "the engine stopped without returning"
 	ReasonTimeout    Reason = "the engine ran past its timeout"
 	ReasonCanceled   Reason = "the run was canceled"
