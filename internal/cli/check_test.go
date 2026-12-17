@@ -1,0 +1,275 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sgnd/cops/internal/engine/exposure"
+	"github.com/sgnd/cops/internal/finding"
+	"github.com/sgnd/cops/internal/out"
+)
+
+// No test reads or writes the cops folder of the person who runs it.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "cops-home-")
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("COPS_HOME", dir); err != nil {
+		panic(err)
+	}
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+// fakeSecret is built from parts, so this file holds no whole value.
+func fakeSecret() string { return "gh" + "p_" + "FAKEtestTOKENnotREAL" + strings.Repeat("Z", 16) }
+
+func tree(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	for name, content := range files {
+		p := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+type checkAnswer struct {
+	Team string
+	Gate struct {
+		Passed      bool
+		Policy      string
+		FailedRules []string `json:"failed_rules"`
+	}
+	Kinds    []struct{ Kind, Status, Reason string }
+	NotBuilt []string `json:"not_built"`
+	Findings []struct{ ID, Kind, Rule string }
+}
+
+func check(t *testing.T, args ...string) (int, checkAnswer, string) {
+	t.Helper()
+	r := run(t, true, args...)
+	e := decode(t, r.stdout)
+	if !e.OK {
+		t.Fatalf("%v: the command did not run: %s", args, r.stdout)
+	}
+	var a checkAnswer
+	if err := json.Unmarshal(e.Data, &a); err != nil {
+		t.Fatal(err)
+	}
+	return r.code, a, r.stdout
+}
+
+func TestBlueCheckPassesACleanFolder(t *testing.T) {
+	code, a, _ := check(t, "blue", "check", tree(t, map[string]string{"README.md": "hello\n"}))
+	if code != out.ExitOK || !a.Gate.Passed || a.Team != "blue" || len(a.Findings) != 0 {
+		t.Errorf("exit %d, answer %+v", code, a)
+	}
+	// What was not checked is said, not left out.
+	if !slices.Equal(a.NotBuilt, []string{"code", "package", "license"}) {
+		t.Errorf("not built = %v", a.NotBuilt)
+	}
+	for _, k := range a.Kinds {
+		if k.Kind == "dependency" && (k.Status != "skipped" || k.Reason == "") {
+			t.Errorf("dependency without advisories = %+v, want skipped with a reason", k)
+		}
+	}
+}
+
+func TestBlueCheckFailsOnASecretAndNeverPrintsIt(t *testing.T) {
+	root := tree(t, map[string]string{"conf/app.env": "T=" + fakeSecret() + "\n"})
+	code, a, stdout := check(t, "blue", "check", root)
+	if code != out.ExitGateFailed || a.Gate.Passed || !slices.Contains(a.Gate.FailedRules, "secret-found") {
+		t.Errorf("exit %d, gate %+v", code, a.Gate)
+	}
+	if strings.Contains(stdout, fakeSecret()[4:16]) {
+		t.Error("the envelope holds a part of the value")
+	}
+	// The ID stays the same between runs: the key is kept.
+	_, again, _ := check(t, "blue", "check", root)
+	if len(a.Findings) != 1 || len(again.Findings) != 1 || a.Findings[0].ID != again.Findings[0].ID {
+		t.Errorf("findings %v then %v, want one with a lasting ID", a.Findings, again.Findings)
+	}
+
+	r := run(t, false, "blue", "check", root)
+	if r.code != out.ExitGateFailed || !strings.Contains(r.stdout, "blue team: FAILED") || !strings.Contains(r.stdout, "conf/app.env:1") {
+		t.Errorf("person: %+v", r)
+	}
+	if strings.Contains(r.stdout+r.stderr, fakeSecret()[4:16]) {
+		t.Error("the text holds a part of the value")
+	}
+}
+
+// A lockfile cops cannot read is not a clean project.
+func TestBlueCheckFailsWhenItLeftSomethingOut(t *testing.T) {
+	pack := tree(t, map[string]string{"a.json": `{"id":"GO-1","modified":"2026-01-01T00:00:00Z","affected":[{"package":{"ecosystem":"Go","name":"example.com/x"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"1.0.0"}]}]}]}`})
+	root := tree(t, map[string]string{
+		"go.mod":             "module example.com/m\n\ngo 1.27\n",
+		"web/pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+	})
+	code, a, _ := check(t, "blue", "check", root, "--only", "dependency", "--advisories", pack)
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) {
+		t.Errorf("exit %d, gate %+v, kinds %+v", code, a.Gate, a.Kinds)
+	}
+}
+
+// A kind that is asked for and not built fails; it is not left out quietly.
+func TestAskingForAnUnbuiltKindFails(t *testing.T) {
+	code, a, _ := check(t, "blue", "check", "--only=code", tree(t, nil))
+	if code != out.ExitGateFailed || !slices.Contains(a.Gate.FailedRules, "kind-failed") {
+		t.Errorf("exit %d, gate %+v", code, a.Gate)
+	}
+}
+
+func TestCheckUsageErrors(t *testing.T) {
+	const typed = "hunter2hunter2"
+	for _, args := range [][]string{
+		{"blue", "check", "--only", typed}, {"blue", "check", "--only", "service"},
+		{"blue", "check", "--" + typed}, {"blue", "check", "--timeout", typed},
+		{"blue", "check", "--timeout", "-1s"}, {"blue", "check", "a", typed}, {"blue", "check", ""}, {"red", "check", ""},
+		{"blue", "check", "--skip", "secret,dependency,iac,workflow"},
+		{"red", "check"}, {"red", "check", "--only", "secret", "localhost"},
+	} {
+		r := run(t, true, args...)
+		if e := decode(t, r.stdout); r.code != out.ExitUsage || e.Error == nil || e.Error.Code != "USAGE" {
+			t.Errorf("%v: %+v", args, r)
+		}
+		if strings.Contains(r.stdout+r.stderr, typed) {
+			t.Errorf("%v: the typed word is echoed", args)
+		}
+	}
+	r := run(t, true, "blue", "check", filepath.Join(t.TempDir(), typed))
+	if r.code != out.ExitNotFound || strings.Contains(r.stdout, typed) {
+		t.Errorf("missing folder: %+v", r)
+	}
+}
+
+// Text from what is scanned cannot steer the terminal.
+func TestCleanTakesOutWhatDoesNotPrint(t *testing.T) {
+	d := checkData{Findings: []finding.Finding{{Title: "t\x1b[1m", Fix: "f\x1b[1m",
+		Locations: []finding.Location{{File: "a\x1b[2Jb"}, {Package: "p\x1b[2J"}}}}}
+	if strings.Contains(d.text(), "\x1b") {
+		t.Errorf("the text holds an escape code: %q", d.text())
+	}
+	if got := clean("a\x1b[2Jb\u009bc‮d\ne é"); got != "a?[2Jb?c?d?e é" {
+		t.Errorf("clean = %q", got)
+	}
+}
+
+// An agent cannot point the red team at another machine, whatever it types.
+func TestAnAgentCannotLookAtAnotherMachine(t *testing.T) {
+	for _, host := range []string{"example.com", "203.0.113.7", "10.0.0.1", "2001:db8::1", "localhost.example.com"} {
+		r := run(t, true, "red", "check", host)
+		if e := decode(t, r.stdout); r.code != out.ExitPolicy || e.Error == nil || e.Error.Code != "NEEDS_PERSON" {
+			t.Errorf("%s: %+v", host, r)
+		}
+	}
+	// Not even when there is a person to ask: the agent's run is not theirs.
+	var stdout, stderr bytes.Buffer
+	asked := false
+	code := Run([]string{"red", "check", "203.0.113.7"}, Env{Stdout: &stdout, Stderr: &stderr, Agent: true,
+		Confirm: func(string, string) bool { asked = true; return true }})
+	if code != out.ExitPolicy || asked {
+		t.Errorf("exit %d, asked %v", code, asked)
+	}
+}
+
+func TestRedCheckSendsNothingWithoutTheYes(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	var host, question string
+	code := Run([]string{"red", "check", "Example.COM"}, Env{Stdout: &stdout, Stderr: &stderr,
+		Confirm: func(h, q string) bool { host, question = h, q; return false }})
+	if code != out.ExitPolicy || !strings.Contains(stderr.String(), "NEEDS_PERSON") {
+		t.Errorf("exit %d, stderr %q", code, stderr.String())
+	}
+	if host != "example.com" || !strings.Contains(question, "example.com") {
+		t.Errorf("asked about %q: %q", host, question)
+	}
+}
+
+// This machine itself needs no yes.
+func TestRedCheckOfThisMachine(t *testing.T) {
+	var got []exposure.Config
+	newExposure = func(c exposure.Config) *exposure.Engine { got = append(got, c); return exposure.New(c) }
+	t.Cleanup(func() { newExposure = exposure.New })
+	_, a, _ := check(t, "red", "check", "127.0.0.1")
+	if len(got) != 1 || !got[0].OnlyLoopback {
+		t.Errorf("the engine got %+v, want it held to loopback", got)
+	}
+	if a.Team != "red" || len(a.Kinds) != 1 || a.Kinds[0].Kind != "service" || a.Kinds[0].Status != "ok" {
+		t.Errorf("answer = %+v", a)
+	}
+}
+
+func TestParseHost(t *testing.T) {
+	for _, tt := range []struct {
+		in, host string
+		own, ok  bool
+	}{
+		{"localhost", "localhost", true, true}, {"127.0.0.1", "127.0.0.1", true, true},
+		{"::1", "::1", true, true}, {"::ffff:127.0.0.1", "127.0.0.1", true, true},
+		{"App.Example.com.", "app.example.com", false, true}, {"203.0.113.7", "203.0.113.7", false, true},
+		{"::ffff:203.0.113.7", "203.0.113.7", false, true},
+		{"localhost.example.com", "localhost.example.com", false, true},
+		{"0.0.0.0", "", false, false}, {"::", "", false, false}, {"224.0.0.1", "", false, false},
+		{"127.1", "", false, false}, {"2130706433", "", false, false}, {"0x7f000001", "", false, false},
+		{"fe80::1%en0", "", false, false}, {"10.0.0.0/8", "", false, false},
+		{"https://example.com", "", false, false}, {"example.com:80", "", false, false},
+		{"user@example.com", "", false, false}, {"example.com/x", "", false, false},
+		{"a\r\nb", "", false, false}, {"exаmple.com", "", false, false}, {"", "", false, false},
+	} {
+		host, own, ok := parseHost(tt.in)
+		if host != tt.host || own != tt.own || ok != tt.ok {
+			t.Errorf("parseHost(%q) = %q, %v, %v; want %q, %v, %v", tt.in, host, own, ok, tt.host, tt.own, tt.ok)
+		}
+	}
+}
+
+// A built command above change tier runs only when its own code asks.
+func TestTheRouterStopsABuiltCommandThatDoesNotAsk(t *testing.T) {
+	ran := false
+	k := Key{Verb: "fake"}
+	rt := router{
+		tree:     buildTree([]Leaf{{Path: []string{"fake"}, Key: k}}),
+		tierOf:   func(Key) (Tier, bool) { return TierDangerous, true },
+		handlers: map[Key]handler{k: func(call) (Result, *out.Error) { ran = true; return Result{}, nil }},
+	}
+	var stdout, stderr bytes.Buffer
+	if code := rt.run([]string{"fake"}, Env{Stdout: &stdout, Stderr: &stderr}); code != out.ExitPolicy || ran {
+		t.Errorf("exit %d, ran %v", code, ran)
+	}
+	for k := range asksItself {
+		if tier, ok := TierOf(k); !ok || tier <= TierChange || handlers[k] == nil {
+			t.Errorf("asksItself names %+v, which is not a built command above change tier", k)
+		}
+	}
+}
+
+// Packages somebody asked to check by name were not, so the gate fails and
+// the answer says what to give.
+func TestNamingDependencyWithoutAdvisoriesFails(t *testing.T) {
+	code, a, stdout := check(t, "blue", "check", "--only", "secret,dependency", tree(t, nil))
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-skipped"}) || !strings.Contains(stdout, "--advisories") {
+		t.Errorf("exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+}
+
+// Text in UTF-16 is not read yet, and that is not a pass.
+func TestUTF16TextIsNotAPass(t *testing.T) {
+	code, a, stdout := check(t, "blue", "check", "--only", "secret", tree(t, map[string]string{"a.txt": "\xff\xfeT\x00=\x00"}))
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || !strings.Contains(stdout, "UTF-16") {
+		t.Errorf("exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+}

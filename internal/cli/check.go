@@ -1,0 +1,247 @@
+package cli
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/sgnd/cops/internal/engine"
+	"github.com/sgnd/cops/internal/finding"
+	"github.com/sgnd/cops/internal/gate"
+	"github.com/sgnd/cops/internal/out"
+)
+
+// checkFlags are the flags both teams' checks have.
+type checkFlags struct {
+	set        *flag.FlagSet
+	only, skip string
+	timeout    time.Duration
+}
+
+func newCheckFlags() *checkFlags {
+	f := &checkFlags{set: flag.NewFlagSet("check", flag.ContinueOnError)}
+	f.set.SetOutput(io.Discard) // its messages repeat what was typed
+	f.set.StringVar(&f.only, "only", "", "")
+	f.set.StringVar(&f.skip, "skip", "", "")
+	f.set.DurationVar(&f.timeout, "timeout", engine.DefaultTimeout, "")
+	return f
+}
+
+// parse reads the flags, before and after the target, and returns the
+// target or "". Its errors never repeat a word that was typed.
+func (f *checkFlags) parse(rest []string) (string, *out.Error) {
+	var words []string
+	for len(rest) > 0 {
+		if err := f.set.Parse(rest); err != nil {
+			var names []string
+			f.set.VisitAll(func(fl *flag.Flag) { names = append(names, "--"+fl.Name) })
+			return "", out.Usage("a flag is not known, or its value is missing or wrong; the flags are %s", strings.Join(names, ", "))
+		}
+		left := f.set.Args()
+		if len(left) < len(rest) && rest[len(rest)-len(left)-1] == "--" {
+			words = append(words, left...)
+			break
+		}
+		if len(left) == 0 {
+			break
+		}
+		words = append(words, left[0])
+		rest = left[1:]
+	}
+	if len(words) > 1 {
+		return "", out.Usage("more than one target; give one")
+	}
+	if f.timeout <= 0 {
+		return "", out.Usage("--timeout is not above zero")
+	}
+	if len(words) == 0 {
+		return "", nil
+	}
+	if words[0] == "" {
+		return "", out.Usage("the target is empty; leave it out, or give one")
+	}
+	return words[0], nil
+}
+
+// kinds are the kinds to check out of those the team has, after --only and
+// --skip. A kind of the team that is not built may be named: it then fails
+// the run, as it was asked for and not checked.
+func (f *checkFlags) kinds(built, planned []finding.Kind) ([]finding.Kind, *out.Error) {
+	has := func(ks []finding.Kind, k finding.Kind) bool {
+		for _, x := range ks {
+			if x == k {
+				return true
+			}
+		}
+		return false
+	}
+	read := func(flagName, list string) ([]finding.Kind, *out.Error) {
+		var ks []finding.Kind
+		if list == "" {
+			return nil, nil
+		}
+		for _, w := range strings.Split(list, ",") {
+			k, err := finding.ParseKind(strings.TrimSpace(w))
+			if err != nil || !has(built, k) && !has(planned, k) {
+				return nil, out.Usage("%s names a kind this team does not check; the kinds are %s", flagName, join(append(append([]finding.Kind{}, built...), planned...)))
+			}
+			ks = append(ks, k)
+		}
+		return ks, nil
+	}
+	only, err := read("--only", f.only)
+	if err != nil {
+		return nil, err
+	}
+	skip, err := read("--skip", f.skip)
+	if err != nil {
+		return nil, err
+	}
+	if len(only) == 0 {
+		only = built
+	}
+	var ks []finding.Kind
+	for _, k := range only {
+		if !has(skip, k) {
+			ks = append(ks, k)
+		}
+	}
+	if len(ks) == 0 {
+		return nil, out.Usage("--only and --skip leave nothing to check")
+	}
+	return ks, nil
+}
+
+func join(ks []finding.Kind) string {
+	ws := make([]string, len(ks))
+	for i, k := range ks {
+		ws[i] = string(k)
+	}
+	return strings.Join(ws, ", ")
+}
+
+// checkData is what a check answers. Its JSON is part of the output
+// contract; fields are only added.
+type checkData struct {
+	Team     string              `json:"team"`
+	Gate     gate.Verdict        `json:"gate"`
+	Kinds    []engine.KindReport `json:"kinds"`     // the kinds that were asked for
+	NotBuilt []finding.Kind      `json:"not_built"` // kinds of the team cops cannot check yet
+	Findings []finding.Finding   `json:"findings"`
+	Notes    []string            `json:"notes"` // what to do about what was not checked
+}
+
+// runCheck runs the engines over root and judges the report.
+func runCheck(team, root string, offline bool, f *checkFlags, kinds, planned []finding.Kind, engines ...engine.Engine) (Result, *out.Error) {
+	r, err := engine.New(0, engines...)
+	if err != nil {
+		return Result{}, internalErr(err)
+	}
+	rep, err := r.Run(context.Background(), engine.Options{Root: root, Only: kinds, Offline: offline, Timeout: f.timeout})
+	if err != nil {
+		return Result{}, internalErr(err)
+	}
+	d := checkData{Team: team, NotBuilt: planned, Findings: rep.Findings, Notes: []string{}}
+	var named []finding.Kind
+	if f.only != "" {
+		named = kinds
+	}
+	d.Gate = gate.Default(rep, named)
+	for _, k := range rep.Kinds {
+		if k.Reason != engine.ReasonNotAsked {
+			d.Kinds = append(d.Kinds, k)
+		}
+		if k.Kind == finding.KindDependency && k.Reason == engine.ReasonOffline {
+			d.Notes = append(d.Notes, "dependency: give a folder of OSV advisory files with --advisories to check packages")
+		}
+		if k.Kind == finding.KindSecret && k.Counts[engine.CountUnsupported] > 0 {
+			d.Notes = append(d.Notes, "secret: text files in UTF-16 are not read yet; save them as UTF-8 to check them")
+		}
+		if k.Kind == finding.KindService && k.Counts[engine.CountNotSeen] > 0 {
+			d.Notes = append(d.Notes, "service: some ports could not be judged: the host is down, a firewall drops everything from here, or there is no way to it")
+		}
+	}
+	res := Result{Data: d, Text: d.text()}
+	if !d.Gate.Passed {
+		res.Exit = out.ExitGateFailed
+	}
+	return res, nil
+}
+
+func internalErr(err error) *out.Error {
+	return out.Errf(out.ExitError, "INTERNAL", "this is a bug in cops; report it", "the check could not start: %v", err)
+}
+
+// text is the answer for a person: the verdict, the findings, then what was
+// and was not checked.
+func (d checkData) text() string {
+	var b strings.Builder
+	if d.Gate.Passed {
+		fmt.Fprintf(&b, "%s team: passed\n", d.Team)
+	} else {
+		fmt.Fprintf(&b, "%s team: FAILED (%s)\n", d.Team, strings.Join(d.Gate.FailedRules, ", "))
+	}
+	for _, f := range d.Findings {
+		fmt.Fprintf(&b, "\n%-8s %s  %s\n", f.Severity, f.Kind, clean(f.Title))
+		for _, l := range f.Locations {
+			fmt.Fprintf(&b, "         at %s\n", clean(place(l)))
+		}
+		if f.Fix != "" {
+			fmt.Fprintf(&b, "         fix: %s\n", clean(f.Fix))
+		}
+	}
+	b.WriteString("\n")
+	for _, k := range d.Kinds {
+		fmt.Fprintf(&b, "%-10s %s", k.Kind, k.Status)
+		if k.Reason != "" {
+			fmt.Fprintf(&b, ": %s", k.Reason)
+		}
+		for _, c := range engine.Counts() {
+			if n := k.Counts[c]; n > 0 {
+				fmt.Fprintf(&b, ", %s %d", c, n)
+			}
+		}
+		b.WriteString("\n")
+	}
+	for _, n := range d.Notes {
+		fmt.Fprintf(&b, "note: %s\n", n)
+	}
+	if len(d.NotBuilt) > 0 {
+		fmt.Fprintf(&b, "not checked, not built yet: %s\n", join(d.NotBuilt))
+	}
+	return b.String()
+}
+
+func place(l finding.Location) string {
+	var parts []string
+	if l.File != "" {
+		p := l.File
+		if l.Line > 0 {
+			p = fmt.Sprintf("%s:%d", p, l.Line)
+		}
+		parts = append(parts, p)
+	}
+	if l.Package != "" {
+		parts = append(parts, strings.TrimSpace(l.Package+" "+l.Version))
+	}
+	if l.URL != "" {
+		parts = append(parts, l.URL)
+	}
+	return strings.Join(parts, " ")
+}
+
+// clean replaces every character that does not print. File names and
+// advisory texts come from what is scanned, and an escape code in one could
+// rewrite the terminal.
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return '?'
+	}, s)
+}

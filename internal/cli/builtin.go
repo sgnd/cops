@@ -8,16 +8,20 @@ import (
 )
 
 // Result is what a command that ran returns: Data for the envelope, Text for
-// a person.
+// a person. Exit is the exit code of a command that ran and says no, such
+// as a failed gate; it is zero for everything else.
 type Result struct {
 	Data any
 	Text string
+	Exit int
 }
 
 type call struct {
 	leaf    Leaf
 	rest    []string
 	version string
+	agent   bool
+	confirm func(host, question string) bool
 }
 
 type handler func(c call) (Result, *out.Error)
@@ -27,6 +31,15 @@ type handler func(c call) (Result, *out.Error)
 var handlers = map[Key]handler{
 	{Verb: "version"}: runVersion,
 	{Verb: "schema"}:  runSchema,
+
+	{Scope: TeamBlue, Verb: "check"}: runBlueCheck,
+	{Scope: TeamRed, Verb: "check"}:  runRedCheck,
+}
+
+// asksItself are the built commands above change tier whose own code stops
+// for a person. The router runs no other built command above change tier.
+var asksItself = map[Key]bool{
+	{Scope: TeamRed, Verb: "check"}: true, // runs without asking on this machine only
 }
 
 func notBuilt(c call) (Result, *out.Error) {

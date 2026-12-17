@@ -36,6 +36,14 @@ func TierOf(k Key) (Tier, bool) {
 	return t, ok
 }
 
+// teamTier is the tier of the check each team runs on a target that is not
+// saved. A blue check only reads what is on this machine. A red check sends
+// requests to a target, and nothing says yet that it may: only a person can.
+var teamTier = map[Key]Tier{
+	{TeamBlue, "", "check"}: TierChange,
+	{TeamRed, "", "check"}:  TierPerson,
+}
+
 // typeVerbTier is the tier of each provider verb, for every type.
 var typeVerbTier = map[string]Tier{
 	"add": TierChange, "edit": TierChange, "rename": TierChange,
@@ -43,6 +51,11 @@ var typeVerbTier = map[string]Tier{
 	"test": TierChange, "check": TierChange,
 	"remove": TierDangerous,
 }
+
+// redVerbTier is what is stricter for a type of the red team. A saved entry
+// carries the permission to touch the target, so writing one gives that
+// permission.
+var redVerbTier = map[string]Tier{"add": TierSafety, "edit": TierSafety}
 
 // areaTier is the tier of each (type, area, verb).
 var areaTier = map[Key]Tier{
@@ -118,7 +131,7 @@ var nounTier = map[Key]Tier{
 
 // builtinTier is the tier of each top-level verb.
 var builtinTier = map[string]Tier{
-	"check": TierChange, "test": TierChange,
+	"test":   TierChange,
 	"update": TierSafety, // it fetches code that cops then runs
 	"export": TierChange, // deferred: where the export may go is a later row; it holds no secret value
 	"import": TierPerson, // it can bring waivers and policies, and only a person writes a waiver
@@ -126,7 +139,7 @@ var builtinTier = map[string]Tier{
 	"status": TierRead, "doctor": TierRead,
 }
 
-// tierRows joins the four tables into one map by key.
+// tierRows joins the tables into one map by key.
 func tierRows() map[Key]Tier {
 	rows := map[Key]Tier{}
 	for v, t := range builtinTier {
@@ -136,6 +149,14 @@ func tierRows() map[Key]Tier {
 		for v, t := range typeVerbTier {
 			rows[Key{Scope: td.name, Verb: v}] = t
 		}
+		if td.team == TeamRed {
+			for v, t := range redVerbTier {
+				rows[Key{Scope: td.name, Verb: v}] = t
+			}
+		}
+	}
+	for k, t := range teamTier {
+		rows[k] = t
 	}
 	for k, t := range areaTier {
 		rows[k] = t

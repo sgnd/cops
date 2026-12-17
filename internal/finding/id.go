@@ -1,6 +1,7 @@
 package finding
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -14,7 +15,7 @@ import (
 // findings by it. A change to it is a new version tag, never a silent edit.
 const (
 	idTag     = "cops/finding/v1\x00"
-	secretTag = "cops/secret/v1\x00"
+	secretTag = "cops/secret/v2\x00"
 )
 
 // The fixed text of every secret finding. Nothing taken from the match is
@@ -63,6 +64,11 @@ func CodeID(rule, file, snippet string) (string, error) {
 	return idOf(KindCode, rule, p, []byte(normaliseSnippet(snippet))), nil
 }
 
+// SecretKey keys the fingerprints of found secrets. Without it a short
+// password could be guessed from its finding's ID by hashing candidates. It
+// stays on the machine: IDs made with another key do not match.
+type SecretKey [32]byte
+
 // NewSecret builds the finding for a found secret: the kind, the rule, the
 // file, the line and a fingerprint, with fixed text. The value is read here,
 // once, to compute the fingerprint, and goes nowhere else; Finding has no
@@ -73,16 +79,21 @@ func CodeID(rule, file, snippet string) (string, error) {
 //
 // The rule and the file must come from the engine's rule list and the file
 // walk, never from the matched text.
-func NewSecret(rule, file string, line int, value []byte) (Finding, error) {
+//
+// An all-zero key is refused: it would be a key everybody has.
+func NewSecret(key SecretKey, rule, file string, line int, value []byte) (Finding, error) {
 	p, err := scanPath(file)
 	if err != nil {
 		return Finding{}, err
+	}
+	if key == (SecretKey{}) {
+		return Finding{}, errors.New("the key for secret fingerprints is not set")
 	}
 	if !nameRe.MatchString(rule) {
 		return Finding{}, errors.New("secret rule is not a rule name")
 	}
 	return Finding{
-		ID:        secretID(rule, p, value),
+		ID:        secretID(key, rule, p, value),
 		Kind:      KindSecret,
 		Rule:      rule,
 		CWE:       secretCWE,
@@ -94,12 +105,12 @@ func NewSecret(rule, file string, line int, value []byte) (Finding, error) {
 	}, nil
 }
 
-// secretID is the one function that reads a secret's value. It hashes the
-// value with its own tag and passes only that digest on as the content, so
+// secretID is the one function that reads a secret's value. It takes
+// the HMAC-SHA256 of its own tag and the value, and passes only that on as the content, so
 // the ID is the same recipe as every other kind and the value is not kept,
 // logged or returned.
-func secretID(rule, file string, value []byte) string {
-	h := sha256.New()
+func secretID(key SecretKey, rule, file string, value []byte) string {
+	h := hmac.New(sha256.New, key[:])
 	h.Write([]byte(secretTag))
 	h.Write(value)
 	return idOf(KindSecret, rule, file, h.Sum(nil))

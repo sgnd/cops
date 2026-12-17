@@ -1,12 +1,15 @@
 package finding
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"regexp"
 	"testing"
 )
+
+var testKey = SecretKey{1, 2, 3}
 
 var hex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -55,18 +58,39 @@ func TestIDRecipe(t *testing.T) {
 	}
 }
 
-// A secret's content field is the SHA-256 of a tag and the value, never the
+// A secret's content field is the keyed hash of a tag and the value, never the
 // value itself.
 func TestSecretIDRecipe(t *testing.T) {
 	value := []byte("fake-test-value")
-	inner := sha256.Sum256(append([]byte("cops/secret/v1\x00"), value...))
-	want := idOf(KindSecret, "r", "a.env", inner[:])
-	f, err := NewSecret("r", "a.env", 1, value)
+	mac := hmac.New(sha256.New, testKey[:])
+	mac.Write(append([]byte("cops/secret/v2\x00"), value...))
+	want := idOf(KindSecret, "r", "a.env", mac.Sum(nil))
+	f, err := NewSecret(testKey, "r", "a.env", 1, value)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if f.ID != want {
 		t.Errorf("secret ID = %s, want %s", f.ID, want)
+	}
+}
+
+// A value cannot be guessed from its ID without the key, and an unset key
+// is an error, never a key everybody has.
+func TestSecretIDNeedsTheKey(t *testing.T) {
+	value := []byte("fake-test-value")
+	a, err := NewSecret(testKey, "r", "a.env", 1, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := NewSecret(SecretKey{9}, "r", "a.env", 1, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ID == b.ID {
+		t.Error("two keys gave one ID")
+	}
+	if _, err := NewSecret(SecretKey{}, "r", "a.env", 1, value); err == nil {
+		t.Error("NewSecret took an unset key")
 	}
 }
 
@@ -128,7 +152,7 @@ func TestColonInAFileName(t *testing.T) {
 		if _, err := CodeID("r", p, "x"); err != nil {
 			t.Errorf("CodeID refused %q: %v", p, err)
 		}
-		if _, err := NewSecret("r", p, 1, []byte(fakeSecrets[0])); err != nil {
+		if _, err := NewSecret(testKey, "r", p, 1, []byte(fakeSecrets[0])); err != nil {
 			t.Errorf("NewSecret refused %q: %v", p, err)
 		}
 	}

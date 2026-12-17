@@ -100,11 +100,17 @@ func TestCredentialLeavesAreNotReadTierExceptList(t *testing.T) {
 // until someone decides its tier and adds it here.
 var belowSafety = map[string]bool{
 	// Built-ins.
-	"check": true, "test": true, "export": true,
+	"test": true, "export": true,
 	"list": true, "version": true, "schema": true, "status": true, "doctor": true,
-	// Every type's provider verbs (the target, not the gate).
-	"TYPE add": true, "TYPE edit": true, "TYPE rename": true, "TYPE list": true,
-	"TYPE show": true, "TYPE test": true, "TYPE check": true, "TYPE remove": true,
+	// Blue: what is on this machine, and every type's provider verbs (the
+	// target, not the gate).
+	"blue check":    true,
+	"blue TYPE add": true, "blue TYPE edit": true, "blue TYPE rename": true, "blue TYPE list": true,
+	"blue TYPE show": true, "blue TYPE test": true, "blue TYPE check": true, "blue TYPE remove": true,
+	// Red: no check of an unsaved target, and no add or edit: those give the
+	// permission to touch a target.
+	"red TYPE rename": true, "red TYPE list": true, "red TYPE show": true,
+	"red TYPE test": true, "red TYPE check": true, "red TYPE remove": true,
 	"project hook install": true, "project hook list": true, "image signature check": true,
 	// cops's own nouns.
 	"credential add": true, "credential edit": true, "credential rename": true,
@@ -120,12 +126,12 @@ var belowSafety = map[string]bool{
 	"agent skill install": true, "agent mcp stop": true,
 }
 
-// allowKey is how belowSafety names a key: a type's scope is "TYPE".
+// allowKey is how belowSafety names a key: a type's scope is its team and "TYPE".
 func allowKey(k Key) string {
 	scope := k.Scope
 	for _, td := range types {
 		if td.name == scope && k.Area == "" {
-			scope = "TYPE"
+			scope = td.team + " TYPE"
 		}
 	}
 	return strings.Join(slices.DeleteFunc([]string{scope, k.Area, k.Verb}, func(s string) bool { return s == "" }), " ")
@@ -204,5 +210,22 @@ func TestRemovingACheckIsAtLeastSafety(t *testing.T) {
 	}
 	if n < 2 {
 		t.Fatalf("only %d uninstall leaves found; the rule matches too little", n)
+	}
+}
+
+// A red check of a target nobody gave permission for is person-only, and so
+// is nothing an agent can arrange: an entry that carries the permission is
+// safety tier or stricter to write.
+func TestAnAgentCannotGiveItselfARedTarget(t *testing.T) {
+	for path, least := range map[string]Tier{
+		"red check": TierPerson, "red site http add": TierSafety, "red site http edit": TierSafety,
+	} {
+		l, ok := leafByCommand(path)
+		if !ok {
+			t.Fatalf("%q is missing", path)
+		}
+		if got := tierOf(t, l); got < least {
+			t.Errorf("%q tier = %v, want %v or stricter", path, got, least)
+		}
 	}
 }

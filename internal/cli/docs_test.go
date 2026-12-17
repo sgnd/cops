@@ -75,13 +75,13 @@ func TestUnknownCommandsFlagsABareName(t *testing.T) {
 }
 
 func TestUnknownCommandsFindsWhatIsNotInTheTable(t *testing.T) {
-	doc := "Run `cops check` or `cops scan --changed`, then `cops project git check api`.\n" +
+	doc := "Run `cops blue check` or `cops blue scan --changed`, then `cops blue project git check api`.\n" +
 		"```\n$ cops --version\ncops waiver finding create 7f3a --reason x\n```\n"
 	if got := unknownCommands(doc); len(got) != 0 {
 		t.Errorf("real commands flagged: %v", got)
 	}
-	bad := "`cops frobnicate`, `cops project git delete api`, and `cops project`.\n```\ncops finding remove 7f3a\n```\n"
-	want := []string{"cops frobnicate", "cops project git delete api", "cops project", "cops finding remove 7f3a"}
+	bad := "`cops frobnicate`, `cops blue project git delete api`, and `cops blue project`.\n```\ncops finding remove 7f3a\n```\n"
+	want := []string{"cops frobnicate", "cops blue project git delete api", "cops blue project", "cops finding remove 7f3a"}
 	if got := unknownCommands(bad); !slices.Equal(got, want) {
 		t.Errorf("flagged = %v, want %v", got, want)
 	}

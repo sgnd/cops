@@ -22,6 +22,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		Stderr:  stderr,
 		Version: version,
 		Agent:   isAgent(stdout, os.Getenv("COPS_AGENT")),
+		Confirm: confirm,
 	})
 }
 

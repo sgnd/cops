@@ -8,6 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // Exit codes are part of the public contract. Agents may branch on them.
@@ -93,6 +96,11 @@ func Usage(format string, a ...any) *Error {
 	return Errf(ExitUsage, "USAGE", UsageHint, format, a...)
 }
 
+// NeedsPerson makes the stop for a step only a person may start.
+func NeedsPerson(format string, a ...any) *Error {
+	return Errf(ExitPolicy, "NEEDS_PERSON", "", format, a...)
+}
+
 // Envelope is the single JSON object printed on stdout for every command.
 type Envelope struct {
 	OK      bool   `json:"ok"`
@@ -117,10 +125,35 @@ type Meta struct {
 // always set here, so no caller can forget it.
 func Write(w io.Writer, env Envelope, pretty bool) error {
 	env.Meta.Contract = Contract
-	enc := json.NewEncoder(w)
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
 	if pretty {
 		enc.SetIndent("", "  ")
 	}
-	return enc.Encode(env)
+	if err := enc.Encode(env); err != nil {
+		return err
+	}
+	_, err := w.Write(escape(b.Bytes()))
+	return err
+}
+
+// escape writes every character that does not print as a JSON escape, so
+// text from what was scanned cannot steer a terminal that shows the
+// envelope. The encoder escapes those of ASCII itself, all but DEL; any
+// other is inside a JSON string, where an escape means the same.
+func escape(b []byte) []byte {
+	o := make([]byte, 0, len(b))
+	for _, r := range string(b) {
+		switch {
+		case r < 0x7f || unicode.IsPrint(r):
+			o = utf8.AppendRune(o, r)
+		case r > 0xffff:
+			hi, lo := utf16.EncodeRune(r)
+			o = fmt.Appendf(o, `\u%04x\u%04x`, hi, lo)
+		default:
+			o = fmt.Appendf(o, `\u%04x`, r)
+		}
+	}
+	return o
 }
