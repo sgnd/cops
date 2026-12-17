@@ -46,6 +46,7 @@ const (
 	classNone fileClass = iota
 	classDockerfile
 	classWorkflow
+	classGitLab
 	classUnsupportedIaC
 	classUnsupportedCI
 	classSniff // a YAML or JSON file that may be unsupported infrastructure code
@@ -54,7 +55,7 @@ const (
 // unsupportedCI are files of other CI systems, in lower case, by path
 // relative to their folder.
 var unsupportedCI = map[string]bool{
-	".gitlab-ci.yml": true, ".gitlab-ci.yaml": true, "jenkinsfile": true,
+	".gitlab-ci.yaml": true, "jenkinsfile": true,
 	"azure-pipelines.yml": true, "azure-pipelines.yaml": true,
 	"bitbucket-pipelines.yml": true, "bitbucket-pipelines.yaml": true,
 }
@@ -81,6 +82,10 @@ func classify(rel string) fileClass {
 		return classWorkflow
 	case strings.EqualFold(path.Base(dir), "workflows") && strings.EqualFold(path.Base(path.Dir(dir)), ".github") && yaml:
 		return classUnsupportedCI // a folder named in another case is not read by GitHub
+	case name == ".gitlab-ci.yml" && base != name:
+		return classUnsupportedCI // GitLab reads the name in lower case only
+	case strings.HasSuffix(base, ".gitlab-ci.yml"):
+		return classGitLab
 	case unsupportedCI[name], (name == "action.yml" || name == "action.yaml"):
 		return classUnsupportedCI // other CI systems, and composite actions
 	case strings.EqualFold(path.Base(dir), ".circleci") && (name == "config.yml" || name == "config.yaml"):
@@ -148,7 +153,7 @@ func kindOf(c fileClass) finding.Kind {
 	switch c {
 	case classDockerfile, classUnsupportedIaC, classSniff:
 		return finding.KindIaC
-	case classWorkflow, classUnsupportedCI:
+	case classWorkflow, classGitLab, classUnsupportedCI:
 		return finding.KindWorkflow
 	}
 	return ""
@@ -172,6 +177,7 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 	var (
 		sum Summary
 		set finding.Set
+		gl  []string // GitLab CI files, read after the walk
 	)
 	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if cerr := ctx.Err(); cerr != nil {
@@ -220,6 +226,10 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 			}
 			return nil
 		}
+		if class == classGitLab {
+			gl = append(gl, rel)
+			return nil
+		}
 		if info.Size() > e.maxSize {
 			sum.TooLarge++
 			return nil
@@ -253,6 +263,9 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 		}
 		return nil
 	})
+	if walkErr == nil && len(gl) > 0 {
+		walkErr = e.scanGitLab(ctx, clean, gl, &sum, &set)
+	}
 	if walkErr != nil {
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, Summary{}, cerr
@@ -303,6 +316,21 @@ func readFile(p string, info fs.FileInfo, n int64) ([]byte, error) {
 	if err != nil {
 		return nil, errRead
 	}
+	return readHandle(f, info, n)
+}
+
+// readOpen is readRegular for a file that is open; it closes it.
+func readOpen(f *os.File, info fs.FileInfo, max int64) ([]byte, bool, error) {
+	b, err := readHandle(f, info, max+1)
+	if err != nil || int64(len(b)) > max {
+		return nil, false, err
+	}
+	return b, true, nil
+}
+
+// readHandle reads at most n bytes of f, which must be the file info is
+// about, and closes it.
+func readHandle(f *os.File, info fs.FileInfo, n int64) ([]byte, error) {
 	defer f.Close()
 	now, err := f.Stat()
 	if err != nil || !now.Mode().IsRegular() || !os.SameFile(info, now) {

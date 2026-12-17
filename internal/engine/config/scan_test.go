@@ -88,7 +88,7 @@ func TestEnginesAreSeparate(t *testing.T) {
 // files fails.
 func TestUnsupportedFiles(t *testing.T) {
 	ci := []string{
-		".gitlab-ci.yml", "JENKINSFILE", "azure-pipelines.yml", ".circleci/config.yml",
+		".gitlab-ci.yaml", ".GitLab-CI.yml", "JENKINSFILE", "azure-pipelines.yml", ".circleci/config.yml",
 		"Bitbucket-Pipelines.yml", ".github/workflows/Release.YML", "other/.GitHub/Workflows/ci.yml",
 		".github/actions/fake/action.yml", "Action.YAML",
 	}
@@ -126,7 +126,7 @@ func TestUnsupportedFiles(t *testing.T) {
 	})
 	t.Run("only CI files of other systems", func(t *testing.T) {
 		root := t.TempDir()
-		write(t, root, ".gitlab-ci.yml", "")
+		write(t, root, "Jenkinsfile", "")
 		write(t, root, "Dockerfile", cleanDockerfile)
 		if _, _, err := NewWorkflow(Config{}).Scan(context.Background(), root); err != errUnsupported {
 			t.Errorf("workflow = %v, want errUnsupported", err)

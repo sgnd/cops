@@ -1,6 +1,6 @@
 // Package config holds two engines of cops: the iac engine reads
-// Dockerfiles and the workflow engine reads GitHub Actions workflow files
-// under a folder, and each reports insecure settings as findings of its
+// Dockerfiles and the workflow engine reads the files of
+// GitHub Actions and GitLab CI under a folder, and each reports insecure settings as findings of its
 // kind. One engine per kind keeps each kind's counts its own, and a
 // failure of one kind never fails the other. They are written for cops.
 // They only read files: they never run Docker, a CI system or another
@@ -53,7 +53,7 @@
 //     finding names the variable and the line; the value is never read
 //     past the check that it is not empty, and goes nowhere.
 //
-// # Workflows
+// # GitHub Actions workflows
 //
 // Files ending in .yml or .yaml directly inside a .github/workflows
 // folder, at any depth of the scan root, are read. YAML is parsed with
@@ -107,12 +107,65 @@
 //     pull_request_target. A runs-on from a matrix value or an
 //     expression, and a runner group without labels, are not covered.
 //
+// # GitLab CI
+//
+// Read are every .gitlab-ci.yml, where a pipeline starts, every other file
+// ending in .gitlab-ci.yml, and the files of the repository they include:
+// include and include:local, with * and **, and the same under trigger,
+// which starts a child pipeline. The repository begins at the nearest folder
+// with a .git, else at the scan root when it has a .gitlab-ci.yml, else at
+// the folder of the file. A path never leads out of the scan root. At most
+// 150 files make one pipeline, as in GitLab. An include that names no file,
+// or has a variable in its path, is counted as unsupported: part of the
+// pipeline was not read. Templates of GitLab itself are not read and not
+// counted.
+//
+// The YAML reader is the one above with what GitLab adds: merge keys, read
+// as Ruby reads them (they replace keys before them, not after), the tag
+// !reference, a key given twice (the last counts), and a first document with
+// spec. The limits are the same; brackets are counted on tokens, so the
+// colour codes in a script do not count. Its checks, which read hidden jobs
+// too and report each place once, where it is written:
+//
+//   - gitlab-unpinned-image, gitlab-image-without-digest (info): an image or
+//     a service as in a Dockerfile. Variables with a fixed value at the top
+//     of the same file are filled in; an image with another variable is
+//     reported only when its tag is latest.
+//   - gitlab-docker-in-docker: a service from the image docker with a dind
+//     tag.
+//   - gitlab-privileged-container: docker, podman or nerdctl with
+//     --privileged in a script. gitlab-docker-socket: docker.sock in a script
+//     or in a variable. Whether the runner itself is privileged is in its
+//     own configuration, which is not here.
+//   - gitlab-pipe-to-shell: as for a Dockerfile.
+//   - gitlab-secret-variable: a variable with a secret's name, as for a
+//     Dockerfile, and a fixed value that is not a number or a switch. A name
+//     that ends in _URL, _ID, _NAME and the like is about a secret and not
+//     reported, nor is SECRET_... set to words joined by dashes, which is the
+//     name of a secret elsewhere.
+//   - gitlab-prints-secret: echo, printf or printenv of a variable with a
+//     secret's name, or cat of an .env file, that goes to the job log and not
+//     into a pipe or a file. gitlab-prints-all-variables: env, printenv, set
+//     or export alone. The script is split into commands by quotes and
+//     separators; it is not a shell.
+//   - gitlab-debug-trace: CI_DEBUG_TRACE set to true.
+//   - gitlab-deploy-from-any-branch: a job with an environment, or with
+//     deploy in its name or stage, that no rules, only, except or
+//     workflow:rules keeps to a branch or a tag. Files, extends and
+//     !reference are put together first. Where a part is not known (a job
+//     from another project, a condition on a variable of your own) it is not
+//     reported. A manual job is, since anyone who can push can start it.
+//     Whether the branch is protected is a setting of the project.
+//   - gitlab-remote-include: an include from a web address without
+//     integrity. gitlab-include-not-read (info): an include from another
+//     project or a component.
+//
 // # The walk
 //
 // The walk does not follow symbolic links (a scan root that is a link is
 // refused), skips the .git folder at the root and every node_modules
 // folder, and counts files over the size limit and files that are not
-// regular. Files of other CI systems (.gitlab-ci.yml, Jenkinsfile,
+// regular. Files of other CI systems (Jenkinsfile,
 // azure-pipelines.yml, .circleci/config.yml, bitbucket-pipelines.yml) and
 // composite actions (action.yml) count as unsupported for the workflow
 // engine; other infrastructure code (*.tf, *.tf.json, Helm's Chart.yaml,
