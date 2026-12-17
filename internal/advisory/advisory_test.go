@@ -1,0 +1,218 @@
+package advisory
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// number reads a file that holds its number of entries.
+func number(_ context.Context, p string) (int, error) {
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(strings.TrimSpace(string(b)))
+}
+
+// server answers each path with what handle does, over TLS.
+func server(t *testing.T, handle http.HandlerFunc) (*httptest.Server, *http.Client) {
+	t.Helper()
+	s := httptest.NewTLSServer(handle)
+	t.Cleanup(s.Close)
+	c := newClient()
+	c.Transport = s.Client().Transport
+	return s, c
+}
+
+func quiet(string) {}
+
+func read(t *testing.T, p string) string {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestUpdatePutsAFileInPlace(t *testing.T) {
+	var asked *http.Request
+	s, c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/now" {
+			http.Redirect(w, r, "/dated", http.StatusFound)
+			return
+		}
+		asked = r
+		io.WriteString(w, "12")
+	})
+	dir := filepath.Join(t.TempDir(), "data")
+	var said []string
+	rs, err := update(context.Background(), c, []source{{"fake", s.URL + "/now", "osv/f", 100, number}}, dir, func(l string) { said = append(said, l) })
+	if err != nil || len(rs) != 1 || rs[0].Entries != 12 || rs[0].Error != "" || read(t, filepath.Join(dir, "osv", "f")) != "12" {
+		t.Fatalf("%+v, %v", rs, err)
+	}
+	if len(said) != 1 || !strings.Contains(said[0], "fake") {
+		t.Errorf("said %q", said)
+	}
+	// Nothing of this machine goes out.
+	if asked.URL.RawQuery != "" || asked.Header.Get("User-Agent") != "cops" || asked.Header.Get("Referer") != "" && !strings.HasPrefix(asked.Header.Get("Referer"), s.URL) || asked.Header.Get("Cookie") != "" {
+		t.Errorf("asked %v %v", asked.URL, asked.Header)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, tempName)); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
+}
+
+// Whatever goes wrong, the file that was there stays, the next source still
+// goes on, and no word of the server is repeated.
+func TestAFailedFetchKeepsWhatWasThere(t *testing.T) {
+	other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "100") }))
+	defer other.Close()
+	s, c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/good":
+			io.WriteString(w, "100")
+		case "/error":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			io.WriteString(w, "100")
+		case "/damaged":
+			io.WriteString(w, "hostile")
+		case "/cut":
+			w.Header().Set("Content-Length", "50")
+			io.WriteString(w, "100")
+		case "/large":
+			io.WriteString(w, strings.Repeat("1", 200))
+		case "/larger":
+			w.(http.Flusher).Flush() // no length is told
+			io.WriteString(w, "100"+strings.Repeat(" ", 200))
+		case "/shrunk":
+			io.WriteString(w, "49")
+		case "/away":
+			http.Redirect(w, r, other.URL, http.StatusFound)
+		case "/plain":
+			http.Redirect(w, r, "http://"+r.Host+"/good", http.StatusFound)
+		case "/loop":
+			http.Redirect(w, r, "/loop", http.StatusFound)
+		}
+	})
+	for _, path := range []string{"/error", "/damaged", "/cut", "/large", "/larger", "/shrunk", "/away", "/plain", "/loop"} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "f"), []byte("100"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rs, err := update(context.Background(), c, []source{{"bad", s.URL + path, "f", 100, number}, {"good", s.URL + "/good", "g", 100, number}}, dir, quiet)
+		if err == nil || len(rs) != 2 || rs[0].Error == "" || rs[0].Entries != 0 || strings.Contains(rs[0].Error, "hostile") || rs[1].Entries != 100 {
+			t.Errorf("%s: %+v, %v", path, rs, err)
+		}
+		if read(t, filepath.Join(dir, "f")) != "100" {
+			t.Errorf("%s: the file that was there is gone", path)
+		}
+		if left, _ := filepath.Glob(filepath.Join(dir, tempName)); len(left) != 0 {
+			t.Errorf("%s: left behind: %v", path, left)
+		}
+	}
+	// Half of what was there is still taken, and a damaged one is replaced.
+	for before, answer := range map[string]string{"200": "100", "damaged": "100"} {
+		dir := t.TempDir()
+		_ = os.WriteFile(filepath.Join(dir, "f"), []byte(before), 0o600)
+		if _, err := update(context.Background(), c, []source{{"good", s.URL + "/good", "f", 100, number}}, dir, quiet); err != nil || read(t, filepath.Join(dir, "f")) != answer {
+			t.Errorf("%s before: %v", before, err)
+		}
+	}
+}
+
+func TestRedirectsStayWithTheSource(t *testing.T) {
+	first := httptest.NewRequest(http.MethodGet, "https://example.com/a", nil)
+	for to, want := range map[string]bool{"https://example.com/b": true, "http://example.com/b": false, "https://example.com.evil.test/b": false, "https://example.com:8443/b": false} {
+		if err := sameHost(httptest.NewRequest(http.MethodGet, to, nil), []*http.Request{first}); (err == nil) != want {
+			t.Errorf("%s = %v", to, err)
+		}
+	}
+}
+
+func TestUpdateStopsWhenTheTimeIsUp(t *testing.T) {
+	s, c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	rs, err := update(ctx, c, []source{{"slow", s.URL, "f", 100, number}}, t.TempDir(), quiet)
+	if err == nil || !strings.Contains(rs[0].Error, "--timeout") || time.Since(start) > 5*time.Second {
+		t.Errorf("%+v, %v", rs, err)
+	}
+}
+
+func TestWhatAStoppedRunLeftIsRemoved(t *testing.T) {
+	dir := t.TempDir()
+	for name, age := range map[string]time.Duration{"download-old": 25 * time.Hour, "download-new": time.Hour, "mine": 99 * time.Hour} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, time.Time{}, time.Now().Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := update(context.Background(), newClient(), nil, dir, quiet); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"download-old": false, "download-new": true, "mine": true} {
+		if _, err := os.Stat(filepath.Join(dir, name)); (err == nil) != want {
+			t.Errorf("%s is there: %v, want %v", name, err == nil, want)
+		}
+	}
+}
+
+func TestFind(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Find(dir); !errors.Is(err, ErrNone) {
+		t.Errorf("an empty folder = %v", err)
+	}
+	old := time.Now().Add(-50 * time.Hour).Truncate(time.Second)
+	for i, s := range sources {
+		p := filepath.Join(dir, filepath.FromSlash(s.file))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if i == 1 {
+			if err := os.Chtimes(p, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := Find(dir); i < len(sources)-1 && !errors.Is(err, ErrPart) {
+			t.Errorf("%d of the files = %v", i+1, err)
+		}
+	}
+	f, err := Find(dir)
+	if err != nil || !f.Fetched.Equal(old) || f.Pack != filepath.Join(dir, "osv") {
+		t.Errorf("Find = %+v, %v", f, err)
+	}
+	for _, p := range []string{f.KEV, f.EPSS} {
+		if _, err := os.Stat(p); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// Every source is asked for over TLS, at an address that says nothing.
+func TestSources(t *testing.T) {
+	for _, s := range sources {
+		if !strings.HasPrefix(s.url, "https://") || strings.Contains(s.url, "?") || s.max <= 0 || s.count == nil {
+			t.Errorf("source %s", s.name)
+		}
+	}
+}

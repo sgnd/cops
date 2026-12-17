@@ -45,13 +45,13 @@ func FuzzCleanTitle(f *testing.F) {
 }
 
 func TestFixText(t *testing.T) {
-	if got := fixText(ecosystemGo, "1.2.3"); got != "upgrade to v1.2.3 or later" {
+	if got := fixText(ecosystemGo, "1.0.0", "1.2.3", false); got != "upgrade to v1.2.3 or later" {
 		t.Errorf("go fix = %q", got)
 	}
-	if got := fixText(ecosystemNPM, "1.2.3"); got != "upgrade to 1.2.3 or later" {
+	if got := fixText(ecosystemNPM, "1.0.0", "1.2.3", false); got != "upgrade to 1.2.3 or later" {
 		t.Errorf("npm fix = %q", got)
 	}
-	if got := fixText(ecosystemNPM, ""); !strings.HasPrefix(got, "no fixed version") {
+	if got := fixText(ecosystemNPM, "1.0.0", "", false); !strings.HasPrefix(got, "no fixed version") {
 		t.Errorf("no fix = %q", got)
 	}
 }

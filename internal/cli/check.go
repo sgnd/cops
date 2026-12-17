@@ -157,7 +157,7 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, planned []f
 			d.Kinds = append(d.Kinds, k)
 		}
 		if k.Kind == finding.KindDependency && k.Reason == engine.ReasonOffline {
-			d.Notes = append(d.Notes, "dependency: give a folder of OSV advisory files with --advisories to check packages")
+			d.Notes = append(d.Notes, "dependency: no package was checked; run cops update --data once to fetch the public advisory data, or give a folder of OSV files with --advisories")
 		}
 		if k.Kind == finding.KindSecret && k.Counts[engine.CountUnsupported] > 0 {
 			d.Notes = append(d.Notes, "secret: text files in UTF-16 are not read yet; save them as UTF-8 to check them")

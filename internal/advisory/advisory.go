@@ -1,0 +1,215 @@
+// Package advisory fetches the public data the dependency engine looks
+// packages up in, and keeps it in the cops folder. It asks for whole files
+// at fixed addresses, so nobody learns which packages a project has. It is
+// the only place of cops that fetches data, and runs only for cops update.
+//
+// A fetched file takes the place of the one before only when it arrived
+// whole, can be read as a scan reads it, and is not less than half of what
+// was there: a data set that shrinks so is more likely broken than right,
+// and would make packages look clean.
+package advisory
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/sgnd/cops/internal/engine/dependency"
+)
+
+// Files are the places of the data on this machine.
+type Files struct {
+	Pack, KEV, EPSS string
+	Fetched         time.Time // when the oldest of them was fetched
+}
+
+var (
+	// ErrNone is for a cops folder without the data.
+	ErrNone = errors.New("there is no advisory data on this machine yet")
+	// ErrPart is for data of which a part is missing.
+	ErrPart = errors.New("a part of the advisory data is missing")
+)
+
+// source is one file that is fetched.
+type source struct {
+	name  string // for a person
+	url   string
+	file  string // below the folder, with forward slashes
+	max   int64
+	count func(ctx context.Context, p string) (int, error) // reads all of it
+}
+
+func osv(ecosystem string) func(context.Context, string) (int, error) {
+	return func(ctx context.Context, p string) (int, error) { return dependency.CheckPack(ctx, p, ecosystem) }
+}
+
+var sources = []source{
+	{"Go advisories (OSV)", "https://osv-vulnerabilities.storage.googleapis.com/Go/all.zip", "osv/Go.zip", 1 << 30, osv("Go")},
+	{"npm advisories (OSV)", "https://osv-vulnerabilities.storage.googleapis.com/npm/all.zip", "osv/npm.zip", 4 << 30, osv("npm")},
+	{"known exploited vulnerabilities (CISA)", "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json", "kev.json", 64 << 20,
+		func(_ context.Context, p string) (int, error) { return dependency.CheckKEV(p) }},
+	{"exploit scores (EPSS, FIRST)", "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz", "epss.csv.gz", 64 << 20, dependency.CheckEPSS},
+}
+
+// Dir is the folder of the data below the cops folder.
+func Dir(home string) string { return filepath.Join(home, "data") }
+
+// Find returns the places of the data in dir. It does not read it.
+func Find(dir string) (Files, error) {
+	f := Files{Pack: filepath.Join(dir, "osv"), KEV: filepath.Join(dir, "kev.json"), EPSS: filepath.Join(dir, "epss.csv.gz")}
+	missing := 0
+	for _, s := range sources {
+		info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(s.file)))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			missing++
+		case err != nil || !info.Mode().IsRegular():
+			return Files{}, errors.New("the advisory data cannot be read")
+		case f.Fetched.IsZero() || info.ModTime().Before(f.Fetched):
+			f.Fetched = info.ModTime()
+		}
+	}
+	switch missing {
+	case 0:
+		return f, nil
+	case len(sources):
+		return Files{}, ErrNone
+	}
+	return Files{}, ErrPart
+}
+
+// Result is how one file went.
+type Result struct {
+	Name    string `json:"name"`
+	Source  string `json:"source"`
+	Entries int    `json:"entries"` // 0 when it was not replaced
+	Error   string `json:"error,omitempty"`
+}
+
+// Update fetches every file into dir and says what it is doing with say. A
+// file that fails leaves the one before in place, and the others go on. It
+// returns an error when one failed.
+func Update(ctx context.Context, dir string, say func(string)) ([]Result, error) {
+	return update(ctx, newClient(), sources, dir, say)
+}
+
+func newClient() *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	t.ResponseHeaderTimeout = 30 * time.Second
+	t.DisableCompression = true // the length that arrives is then the one that was told
+	return &http.Client{Transport: t, CheckRedirect: sameHost}
+}
+
+// sameHost lets a source name a newer file, but not send cops elsewhere.
+func sameHost(r *http.Request, via []*http.Request) error {
+	if len(via) > 3 || r.URL.Scheme != "https" || r.URL.Host != via[0].URL.Host {
+		return errors.New("a redirect to another place")
+	}
+	return nil
+}
+
+func update(ctx context.Context, c *http.Client, from []source, dir string, say func(string)) ([]Result, error) {
+	if err := os.MkdirAll(filepath.Join(dir, "osv"), 0o700); err != nil {
+		return nil, errors.New("the data folder cannot be made in the cops folder")
+	}
+	removeLeft(dir)
+	rs := make([]Result, 0, len(from))
+	failed := 0
+	for _, s := range from {
+		n, err := s.fetch(ctx, c, dir, say)
+		r := Result{Name: s.name, Source: s.url, Entries: n}
+		if err != nil {
+			failed++
+			r.Entries, r.Error = 0, err.Error()
+		}
+		rs = append(rs, r)
+	}
+	if failed > 0 {
+		return rs, fmt.Errorf("%d of %d files were not updated", failed, len(from))
+	}
+	return rs, nil
+}
+
+const tempName = "download-*"
+
+// removeLeft removes what a run that was stopped a day ago or more left.
+func removeLeft(dir string) {
+	left, _ := filepath.Glob(filepath.Join(dir, tempName))
+	for _, p := range left {
+		if info, err := os.Lstat(p); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) > 24*time.Hour {
+			os.Remove(p)
+		}
+	}
+}
+
+// fetch replaces the file of s below dir. The texts of its errors are fixed:
+// what a server answers is not repeated.
+func (s source) fetch(ctx context.Context, c *http.Client, dir string, say func(string)) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.url, nil)
+	if err != nil {
+		return 0, errors.New("the address is not valid")
+	}
+	req.Header.Set("User-Agent", "cops")
+	resp, err := c.Do(req)
+	if err != nil {
+		return 0, fail(ctx, "the server cannot be reached, or sends elsewhere")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("the server answered %d", resp.StatusCode)
+	}
+	if resp.ContentLength > s.max {
+		return 0, errors.New("the file is larger than cops accepts")
+	}
+	if resp.ContentLength > 0 {
+		say(fmt.Sprintf("fetching %s, %.1f MB", s.name, float64(resp.ContentLength)/1e6))
+	} else {
+		say("fetching " + s.name)
+	}
+	f, err := os.CreateTemp(dir, tempName) // mode 0600
+	if err != nil {
+		return 0, errors.New("a file cannot be made in the data folder")
+	}
+	defer os.Remove(f.Name()) // gone already when it went well
+	n, err := io.Copy(f, io.LimitReader(resp.Body, s.max+1))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	switch {
+	case err != nil:
+		return 0, fail(ctx, "the file did not arrive whole, or the disk is full")
+	case n > s.max:
+		return 0, errors.New("the file is larger than cops accepts")
+	}
+	entries, err := s.count(ctx, f.Name())
+	if err != nil {
+		return 0, fail(ctx, "the file that arrived cannot be read")
+	}
+	to := filepath.Join(dir, filepath.FromSlash(s.file))
+	if before, err := s.count(ctx, to); err == nil && entries < before/2 {
+		return 0, fmt.Errorf("the new file has %d entries and the one here %d; to take it all the same, delete the data folder first", entries, before)
+	}
+	if ctx.Err() != nil {
+		return 0, fail(ctx, "")
+	}
+	if err := os.Rename(f.Name(), to); err != nil {
+		return 0, errors.New("the new file cannot be put in its place")
+	}
+	return entries, nil
+}
+
+// fail is an error with text, or with the reason the run ended.
+func fail(ctx context.Context, text string) error {
+	if ctx.Err() != nil {
+		return errors.New("the time is up; give more with --timeout")
+	}
+	return errors.New(text)
+}

@@ -132,7 +132,7 @@ var nounTier = map[Key]Tier{
 // builtinTier is the tier of each top-level verb.
 var builtinTier = map[string]Tier{
 	"test":   TierChange,
-	"update": TierSafety, // it fetches code that cops then runs
+	"update": TierSafety, // it fetches code that cops then runs; --data alone does not
 	"export": TierChange, // deferred: where the export may go is a later row; it holds no secret value
 	"import": TierPerson, // it can bring waivers and policies, and only a person writes a waiver
 	"list":   TierRead, "version": TierRead, "schema": TierRead,

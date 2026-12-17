@@ -204,7 +204,10 @@ func TestPackProblems(t *testing.T) {
 func TestUnreadableAdvisoriesAreCounted(t *testing.T) {
 	root, pack := fixture(t)
 	write(t, pack, "bad/not-json.json", `{"id": `)
-	write(t, pack, "bad/bad-event.json", adv("GHSA-fake-fake-dddd", `"ranges": [{"type": "SEMVER", "events": [{"introduced": "x"}]}]`))
+	// About a package in a lockfile, so it counts; its other entry is used.
+	write(t, pack, "bad/bad-event.json", strings.ReplaceAll(adv("GHSA-fake-fake-dddd", `"versions": ["1.0.0"], "ranges": [{"type": "SEMVER", "events": [{"introduced": "x"}]}]`), "fake-pkg", "fake-b"))
+	// About a package nobody here uses, so it does not.
+	write(t, pack, "bad/not-used.json", adv("GHSA-fake-fake-eeee", `"versions": ["x"]`))
 	sparse(t, pack, "bad/huge.json", 100<<20)
 	if err := os.Symlink(filepath.Join(pack, "npm", "GHSA-fake-fake-aaaa.json"), filepath.Join(pack, "bad", "link.json")); err != nil {
 		t.Fatal(err)
@@ -213,8 +216,8 @@ func TestUnreadableAdvisoriesAreCounted(t *testing.T) {
 		t.Fatal(err)
 	}
 	fs, sum := scan(t, New(Config{Pack: pack}), root)
-	if sum.Unreadable != 3 || sum.NotRegular != 2 || sum.Advisories != 3 || len(fs) != 2 {
-		t.Errorf("summary %+v, %d findings; want 3 unreadable, 2 not regular, 3 advisories, 2 findings", sum, len(fs))
+	if sum.Unreadable != 3 || sum.NotRegular != 2 || sum.Advisories != 5 || len(fs) != 3 {
+		t.Errorf("summary %+v, %d findings; want 3 unreadable, 2 not regular, 5 advisories, 3 findings", sum, len(fs))
 	}
 }
 

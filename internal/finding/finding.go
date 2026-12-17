@@ -40,6 +40,9 @@ type Finding struct {
 	OWASP      string     `json:"owasp"`
 }
 
+// CWEMalware is the weakness of a package that is malware itself.
+const CWEMalware = "CWE-506"
+
 // Location is where a finding is. A field that does not apply stays empty.
 type Location struct {
 	File    string `json:"file,omitempty"`

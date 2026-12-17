@@ -46,14 +46,22 @@
 // # The advisory data
 //
 // Config.Pack is a local folder of OSV files, one advisory per .json file,
-// in any sub-folder. It is read on every run; nothing is downloaded. A
-// file that does not parse or is over the size limit is counted as
-// unreadable and not used; a link, to a file or a folder, is counted as
+// in any sub-folder or in a .zip file, as OSV gives them out. It is read on
+// every run that found a package; nothing is downloaded here (package
+// advisory does that). A file that does not parse or is over the size limit
+// is counted as unreadable and not used. An advisory with a range or a
+// version that does not parse is counted so only when it is about a package
+// that was read, and the rest of it is used. A version that lacks its last
+// numbers is read with zeros there, and as the highest such version where
+// it is the last affected one. A link, to a file or a folder, is counted as
 // not regular and not followed. A pack folder that is missing, cannot be
 // read, or holds no advisory that parses fails the engine, and so does a
 // pack with no advisory for the ecosystem of a lockfile that was read. Without a pack the engine would need the network to fetch the
 // data, so its Spec says so: an offline run skips the kind, and any
-// other run fails it, as fetching is not in this engine yet.
+// other run fails it.
+//
+// Config.KEV and Config.EPSS add, by CVE, whether a vulnerability is known
+// to be exploited and how likely that is.
 //
 // # The match
 //
@@ -66,19 +74,22 @@
 //
 // A finding's severity is the highest CVSS 3 base score of the advisory,
 // computed here, or else the severity word of its database_specific, or
-// else unknown (medium). Its CVE is the lowest CVE among the ID and the
-// aliases; its title is the advisory's summary, cleaned of control,
+// else unknown (medium). An advisory of the malicious packages database
+// (MAL-) is critical. Its CVE is an exploited one, or else the lowest, among
+// the ID and the aliases; its title is the advisory's summary, cleaned of control,
 // bidi and zero-width characters and cut short; its fix names the lowest
 // fixed version above the package's. Text of the advisory data never
 // goes into an error.
 //
+// GitHub's advisory and another database's on the same problem, where one
+// names the other, are one finding: GitHub's, unless the other is more
+// severe.
+//
 // # Not here
 //
-// Licences, an SBOM in or out, EPSS and the known exploited list, other
+// Licences, an SBOM in or out, other
 // ecosystems (pip, Maven, Cargo and the rest), the Go standard library
-// and toolchain, downloading or updating the data, reachability, aliases
-// merged across advisories, the check command and the store are later
-// changes. The engine makes no network call and starts no other
+// and toolchain, reachability and the store are later changes. The engine makes no network call and starts no other
 // program; a test reads its imports to keep it so.
 package dependency
 
@@ -104,6 +115,10 @@ type Config struct {
 	// Pack is the folder of OSV advisory files. Empty means no local data:
 	// the engine then needs the network (see the package doc).
 	Pack string
+	// KEV is the file of CISA's known exploited vulnerabilities, and EPSS
+	// the file of FIRST's exploit scores. Empty means not used. One that is
+	// named and cannot be read fails the engine.
+	KEV, EPSS string
 	// MaxLockfileSize is the largest lockfile read, in bytes. Zero means
 	// DefaultMaxLockfileSize; a negative size is refused.
 	MaxLockfileSize int64
@@ -116,6 +131,8 @@ type Config struct {
 // goroutines at once.
 type Engine struct {
 	pack    string
+	kev     string
+	epss    string
 	maxLock int64
 	maxAdv  int64
 	err     error // a bad setting: every Run fails with it
@@ -125,7 +142,7 @@ type Engine struct {
 // return the error, so the runner reports the engine failed and never
 // clean.
 func New(cfg Config) *Engine {
-	e := &Engine{pack: cfg.Pack, maxLock: cfg.MaxLockfileSize, maxAdv: cfg.MaxAdvisorySize}
+	e := &Engine{pack: cfg.Pack, kev: cfg.KEV, epss: cfg.EPSS, maxLock: cfg.MaxLockfileSize, maxAdv: cfg.MaxAdvisorySize}
 	switch {
 	case cfg.MaxLockfileSize < 0:
 		e.err = errors.New("dependency engine: the lockfile size limit is negative")
@@ -175,7 +192,7 @@ type Summary struct {
 	Packages    int `json:"packages"`     // packages read, each once per lockfile
 	NotRegistry int `json:"not_registry"` // packages from a folder, a link or git, not matched
 	Advisories  int `json:"advisories"`   // advisories read from the pack
-	Unreadable  int `json:"unreadable"`   // advisory files that did not parse, not used
+	Unreadable  int `json:"unreadable"`   // advisories that did not parse and are, or may be, about a package read
 	Unsupported int `json:"unsupported"`  // manifests and lockfiles not read yet
 }
 

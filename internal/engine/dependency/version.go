@@ -64,6 +64,37 @@ func parseVersion(s string) (version, error) {
 	return v, nil
 }
 
+// parseLoose reads a version of advisory data, which is written by hand and
+// may leave out the last numbers, or the dash before a prerelease: "13.0" is
+// read as 13.0.0 and "9.6.0b1" as 9.6.0-b1. Where such a
+// version ends a range and is itself in it, "6.5" stands for every 6.5.x,
+// so last reads it as the highest one. It also returns the version as read.
+func parseLoose(s string, last bool) (version, string, error) {
+	v, err := parseVersion(s)
+	if err == nil {
+		return v, strings.TrimSpace(s), nil
+	}
+	if len(s) > maxVersionLen {
+		return version{}, "", errVersion
+	}
+	core, rest := strings.TrimPrefix(s, "v"), ""
+	if i := strings.IndexFunc(core, func(r rune) bool { return r != '.' && (r < '0' || r > '9') }); i >= 0 {
+		core, rest = core[:i], core[i:]
+		if rest[0] != '-' && rest[0] != '+' {
+			rest = "-" + rest
+		}
+	}
+	fill := ".0"
+	if last && rest == "" {
+		fill = ".999999999999"
+	}
+	for n := strings.Count(core, "."); n < 2; n++ {
+		core += fill
+	}
+	v, err = parseVersion(core + rest)
+	return v, core + rest, err
+}
+
 // identifiers says whether s is dot-separated, non-empty identifiers of
 // ASCII letters, digits and '-', or of digits only when digits is set.
 func identifiers(s string, digits bool) bool {

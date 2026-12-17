@@ -1,6 +1,7 @@
 package dependency
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -123,8 +124,8 @@ func TestAdvisoryFields(t *testing.T) {
 	    {"package": {"ecosystem": "PyPI", "name": "../not read"}, "versions": ["not a version"]}
 	  ]}`
 	a := mustAdvisory(t, src)
-	if a.cve != "CVE-2099-10001" {
-		t.Errorf("cve = %q, want the lowest CVE alias", a.cve)
+	if !slices.Equal(a.cves, []string{"CVE-2099-10001", "CVE-2099-20001"}) {
+		t.Errorf("cve = %q, want the CVE aliases in order", a.cves)
 	}
 	if a.title != "Fake flaw in fake-pkg" {
 		t.Errorf("title = %q", a.title)
@@ -160,8 +161,8 @@ func TestAdvisorySeverityFallbacks(t *testing.T) {
 
 func TestAdvisoryEdges(t *testing.T) {
 	a := mustAdvisory(t, `{"id": "GO-2099-0001", "affected": [{"package": {"ecosystem": "Go", "name": "example.invalid/fake"}, "versions": ["1.0.0"]}]}`)
-	if a.title != "known vulnerability GO-2099-0001" || a.cve != "" {
-		t.Errorf("title %q cve %q", a.title, a.cve)
+	if a.title != "known vulnerability GO-2099-0001" || len(a.cves) != 0 {
+		t.Errorf("title %q cves %q", a.title, a.cves)
 	}
 	w := mustAdvisory(t, `{"id": "GHSA-fake-fake-fake", "withdrawn": "2099-01-01T00:00:00Z", `+
 		`"affected": [{"package": {"ecosystem": "npm", "name": "fake-pkg"}, "versions": ["1.0.0"]}]}`)
@@ -186,18 +187,55 @@ func TestAdvisoryRefused(t *testing.T) {
 		"id too long":         `{"id": "` + strings.Repeat("A", 200) + `"}`,
 		"id a number":         `{"id": ` + big + `}`,
 		"no package name":     `{"id": "GHSA-fake-fake-fake", "affected": [{"package": {"ecosystem": "npm"}}]}`,
-		"event two keys":      adv("GHSA-fake-fake-fake", `"ranges": [{"type": "SEMVER", "events": [{"introduced": "0", "fixed": "1.0.0"}]}]`),
-		"event unknown key":   adv("GHSA-fake-fake-fake", `"ranges": [{"type": "SEMVER", "events": [{"started": "0"}]}]`),
-		"event empty":         adv("GHSA-fake-fake-fake", `"ranges": [{"type": "SEMVER", "events": [{}]}]`),
-		"event bad version":   adv("GHSA-fake-fake-fake", `"ranges": [{"type": "SEMVER", "events": [{"introduced": "^1.0.0"}]}]`),
 		"event number":        adv("GHSA-fake-fake-fake", `"ranges": [{"type": "SEMVER", "events": [{"introduced": 0}]}]`),
-		"fixed at 0":          adv("GHSA-fake-fake-fake", `"ranges": [{"type": "SEMVER", "events": [{"fixed": "0"}]}]`),
-		"bad listed version":  adv("GHSA-fake-fake-fake", `"versions": ["1.0"]`),
 		"huge number version": adv("GHSA-fake-fake-fake", `"versions": [`+big+`]`),
 		"deep nesting":        `{"id": "GHSA-fake-fake-fake", "x": ` + strings.Repeat("[", 20000) + strings.Repeat("]", 20000) + `}`,
 	} {
 		if _, err := parseAdvisory([]byte(src)); err != errAdvisory {
 			t.Errorf("%s: err = %v, want the fixed error", name, err)
+		}
+	}
+}
+
+// What does not parse in an entry leaves the rest of it in use, and the
+// entry says so.
+func TestAdvisoryBrokenEntry(t *testing.T) {
+	for name, src := range map[string]string{
+		"event two keys":     adv("GHSA-fake-fake-fake", `"ranges": [{"type": "SEMVER", "events": [{"introduced": "0", "fixed": "1.0.0"}]}]`),
+		"event unknown key":  adv("GHSA-fake-fake-fake", `"ranges": [{"type": "SEMVER", "events": [{"started": "0"}]}]`),
+		"event empty":        adv("GHSA-fake-fake-fake", `"ranges": [{"type": "SEMVER", "events": [{}]}]`),
+		"event bad version":  adv("GHSA-fake-fake-fake", `"ranges": [{"type": "SEMVER", "events": [{"introduced": "^1.0.0"}]}]`),
+		"fixed at 0":         adv("GHSA-fake-fake-fake", `"ranges": [{"type": "SEMVER", "events": [{"fixed": "0"}]}]`),
+		"bad listed version": adv("GHSA-fake-fake-fake", `"versions": ["1.0.0.0"]`),
+	} {
+		a, err := parseAdvisory([]byte(src))
+		if err != nil || len(a.affected) != 1 || !a.affected[0].broken {
+			t.Errorf("%s: %+v, %v; want one broken entry", name, a, err)
+		}
+	}
+	a := mustAdvisory(t, adv("GHSA-fake-fake-fake", `"versions": ["odd", "3.0.0"], "ranges": [{"type": "SEMVER", "events": [{"introduced": "odd"}]},
+	  {"type": "SEMVER", "events": [{"introduced": "1.0.0"}, {"fixed": "2.0.0"}]}]`))
+	for v, want := range map[string]bool{"1.5.0": true, "2.0.0": false, "3.0.0": true} {
+		if got, _ := a.affected[0].affects(mustVersion(t, v)); got != want {
+			t.Errorf("%s = %v, want %v", v, got, want)
+		}
+	}
+}
+
+// Advisories are written by hand and often leave out the last numbers.
+func TestAdvisoryShortVersions(t *testing.T) {
+	a := mustAdvisory(t, adv("GHSA-fake-fake-fake", `"versions": ["9.1"], "ranges": [
+	  {"type": "SEMVER", "events": [{"introduced": "4"}, {"last_affected": "4.2"}]},
+	  {"type": "SEMVER", "events": [{"introduced": "6.0"}, {"fixed": "v6.5"}]},
+	  {"type": "SEMVER", "events": [{"introduced": "8.1-rc2"}, {"last_affected": "8.1rc4"}]}]`))
+	if a.affected[0].broken {
+		t.Fatal("a short version is not read")
+	}
+	for v, want := range map[string]string{"3.9.9": "", "4.0.0": "yes", "4.2.17": "yes", "4.3.0": "", "5.9.0": "",
+		"6.0.0": "6.5.0", "6.4.9": "6.5.0", "6.5.0": "", "8.1.0-rc1": "", "8.1.0-rc3": "yes", "8.1.0": "", "9.1.0": "yes", "9.1.1": ""} {
+		hit, fix := a.affected[0].affects(mustVersion(t, v))
+		if hit != (want != "") || want != "yes" && fix != want {
+			t.Errorf("%s = %v, fix %q; want %q", v, hit, fix, want)
 		}
 	}
 }
@@ -210,7 +248,7 @@ func FuzzParseAdvisory(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if !advisoryIDRe.MatchString(a.id) || (a.cve != "" && !cveRe.MatchString(a.cve)) || a.title != cleanTitle(a.title) {
+		if !advisoryIDRe.MatchString(a.id) || slices.ContainsFunc(a.cves, func(c string) bool { return !cveRe.MatchString(c) }) || a.title != cleanTitle(a.title) {
 			t.Fatalf("an advisory field out of shape")
 		}
 		for _, af := range a.affected {

@@ -1,0 +1,56 @@
+package cli
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/sgnd/cops/internal/advisory"
+	"github.com/sgnd/cops/internal/home"
+	"github.com/sgnd/cops/internal/out"
+)
+
+// updateData is advisory.Update; a test sets another.
+var updateData = advisory.Update
+
+// runUpdate fetches the advisory data with --data. An agent may do that: it
+// fetches data from fixed addresses and no code. cops itself is not updated
+// by it yet, and that will need a person.
+func runUpdate(c call) (Result, *out.Error) {
+	set := flag.NewFlagSet("update", flag.ContinueOnError)
+	set.SetOutput(io.Discard) // its messages repeat what was typed
+	data := set.Bool("data", false, "")
+	timeout := set.Duration("timeout", time.Hour, "")
+	if err := set.Parse(c.rest); err != nil || set.NArg() > 0 || *timeout <= 0 {
+		return Result{}, out.Usage("update takes --data and --timeout, such as 30m")
+	}
+	if !*data {
+		return Result{}, out.Errf(out.ExitError, "NOT_BUILT", "cops update --data fetches the advisory data", "update of cops itself is not built yet")
+	}
+	dir, err := home.Dir()
+	if err != nil {
+		return Result{}, homeErr(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+	files, err := updateData(ctx, advisory.Dir(dir), c.say)
+	if files == nil && err != nil {
+		return Result{}, homeErr(err)
+	}
+	var b strings.Builder
+	for _, f := range files {
+		if f.Error != "" {
+			fmt.Fprintf(&b, "%s: not updated: %s\n", f.Name, f.Error)
+		} else {
+			fmt.Fprintf(&b, "%s: %d\n", f.Name, f.Entries)
+		}
+	}
+	if err != nil {
+		return Result{}, out.Errf(out.ExitError, "DATA", "what was here before is still in use; run it again later", "%v: %s", err, strings.TrimSpace(strings.ReplaceAll(b.String(), "\n", "; ")))
+	}
+	b.WriteString("The data is OSV's (osv.dev, each source under its own licence), CISA's and FIRST's (first.org/epss).\n")
+	return Result{Data: map[string]any{"files": files}, Text: b.String()}, nil
+}

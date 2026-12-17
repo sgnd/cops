@@ -44,19 +44,30 @@ func (s *Set) Get(id string) (Finding, bool) {
 // Len is the number of findings.
 func (s *Set) Len() int { return len(s.byID) }
 
-// List returns every finding, the most severe first, then by ID.
+// List returns every finding, what to look at first at the top: malware,
+// then what is known to be exploited, then the more severe, then the more likely to be
+// exploited, then by ID. The likelihood comes after the severity since only
+// a vulnerability with a CVE has one: malware and a leaked secret do not.
 func (s *Set) List() []Finding {
 	l := make([]Finding, 0, len(s.byID))
 	for _, f := range s.byID {
 		l = append(l, clone(f))
 	}
 	slices.SortFunc(l, func(a, b Finding) int {
-		if c := cmp.Compare(b.Severity, a.Severity); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.ID, b.ID)
+		return cmp.Or(first(a.CWE == CWEMalware, b.CWE == CWEMalware), first(a.KEV, b.KEV), cmp.Compare(b.Severity, a.Severity), cmp.Compare(b.EPSS, a.EPSS), cmp.Compare(a.ID, b.ID))
 	})
 	return l
+}
+
+// first puts the one that is true before the one that is not.
+func first(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return -1
+	}
+	return 1
 }
 
 // clone copies the slices of f, so the set and its callers never share them.
