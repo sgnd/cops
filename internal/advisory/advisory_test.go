@@ -17,19 +17,19 @@ import (
 )
 
 // number reads a file that holds its number of entries, with more kinds and
-// the unreadable ones after it: "10 5 1".
+// the unreadable and the broken ones after it: "10 5 1 0".
 func number(_ context.Context, p string) (dependency.Tally, error) {
 	b, err := os.ReadFile(p)
 	if err != nil {
 		return dependency.Tally{}, err
 	}
-	var n [3]int
+	var n [4]int
 	for i, w := range strings.Fields(string(b)) {
 		if n[i], err = strconv.Atoi(w); err != nil {
 			return dependency.Tally{}, err
 		}
 	}
-	return dependency.Tally{Kinds: map[string]int{"a": n[0], "b": n[1]}, Unreadable: n[2]}, nil
+	return dependency.Tally{Kinds: map[string]int{"a": n[0], "b": n[1]}, Unreadable: n[2], Broken: n[3]}, nil
 }
 
 // server answers each path with what handle does, over TLS.
@@ -65,7 +65,7 @@ func TestUpdatePutsAFileInPlace(t *testing.T) {
 	})
 	dir := filepath.Join(t.TempDir(), "data")
 	var said []string
-	rs, err := update(context.Background(), c, []source{{"fake", s.URL + "/now", "osv/f", 100, number}}, dir, func(l string) { said = append(said, l) })
+	rs, err := update(context.Background(), c, []source{{"fake", s.URL + "/now", "osv/f", 100, "", number}}, dir, func(l string) { said = append(said, l) })
 	if err != nil || len(rs) != 1 || rs[0].Entries != 12 || rs[0].Error != "" || read(t, filepath.Join(dir, "osv", "f")) != "12" {
 		t.Fatalf("%+v, %v", rs, err)
 	}
@@ -112,6 +112,8 @@ func TestAFailedFetchKeepsWhatWasThere(t *testing.T) {
 			io.WriteString(w, "100 4")
 		case "/unreadable":
 			io.WriteString(w, "100 10 2")
+		case "/broken":
+			io.WriteString(w, "100 10 1 111")
 		case "/away":
 			http.Redirect(w, r, other.URL, http.StatusFound)
 		case "/plain":
@@ -120,16 +122,16 @@ func TestAFailedFetchKeepsWhatWasThere(t *testing.T) {
 			http.Redirect(w, r, "/loop", http.StatusFound)
 		}
 	})
-	for _, path := range []string{"/error", "/damaged", "/cut", "/large", "/larger", "/shrunk", "/kind-gone", "/unreadable", "/away", "/plain", "/loop"} {
+	for _, path := range []string{"/error", "/damaged", "/cut", "/large", "/larger", "/shrunk", "/kind-gone", "/unreadable", "/broken", "/away", "/plain", "/loop"} {
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "f"), []byte("100 10 1"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "f"), []byte("100 10 1 5"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		rs, err := update(context.Background(), c, []source{{"bad", s.URL + path, "f", 100, number}, {"good", s.URL + "/good", "g", 100, number}}, dir, quiet)
+		rs, err := update(context.Background(), c, []source{{"bad", s.URL + path, "f", 100, "", number}, {"good", s.URL + "/good", "g", 100, "", number}}, dir, quiet)
 		if err == nil || len(rs) != 2 || rs[0].Error == "" || rs[0].Entries != 0 || strings.Contains(rs[0].Error, "hostile") || rs[1].Entries != 100 {
 			t.Errorf("%s: %+v, %v", path, rs, err)
 		}
-		if read(t, filepath.Join(dir, "f")) != "100 10 1" {
+		if read(t, filepath.Join(dir, "f")) != "100 10 1 5" {
 			t.Errorf("%s: the file that was there is gone", path)
 		}
 		if left, _ := filepath.Glob(filepath.Join(dir, tempName)); len(left) != 0 {
@@ -140,7 +142,7 @@ func TestAFailedFetchKeepsWhatWasThere(t *testing.T) {
 	for before, answer := range map[string]string{"200": "100", "damaged": "100"} {
 		dir := t.TempDir()
 		_ = os.WriteFile(filepath.Join(dir, "f"), []byte(before), 0o600)
-		if _, err := update(context.Background(), c, []source{{"good", s.URL + "/good", "f", 100, number}}, dir, quiet); err != nil || read(t, filepath.Join(dir, "f")) != answer {
+		if _, err := update(context.Background(), c, []source{{"good", s.URL + "/good", "f", 100, "", number}}, dir, quiet); err != nil || read(t, filepath.Join(dir, "f")) != answer {
 			t.Errorf("%s before: %v", before, err)
 		}
 	}
@@ -163,7 +165,7 @@ func TestUpdateStopsWhenTheTimeIsUp(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	rs, err := update(ctx, c, []source{{"slow", s.URL, "f", 100, number}}, t.TempDir(), quiet)
+	rs, err := update(ctx, c, []source{{"slow", s.URL, "f", 100, "", number}}, t.TempDir(), quiet)
 	if err == nil || !strings.Contains(rs[0].Error, "--timeout") || time.Since(start) > 5*time.Second {
 		t.Errorf("%+v, %v", rs, err)
 	}
@@ -237,8 +239,19 @@ func TestFind(t *testing.T) {
 	if err := errors.Join(os.Rename(f.EPSS, f.EPSS+".x"), os.Symlink(f.EPSS+".x", f.EPSS)); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := Find(dir); !errors.Is(err, ErrPart) || got.Pack != f.Pack {
+	if got, err := Find(dir); !errors.Is(err, ErrPart) || got.Pack != f.Pack || strings.Join(got.Ecosystems, " ") != "Go npm" {
 		t.Errorf("with a link: %+v, %v", got, err)
+	}
+	// Only the files that are there count for their ecosystem, and with none
+	// of them the list is empty, not nil: nil means it is not known.
+	for _, want := range []string{"npm", ""} {
+		gone := map[string]string{"npm": "Go.zip", "": "npm.zip"}[want]
+		if err := os.Remove(filepath.Join(f.Pack, gone)); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := Find(dir); !errors.Is(err, ErrPart) || got.Ecosystems == nil || strings.Join(got.Ecosystems, " ") != want {
+			t.Errorf("without %s: %+v, %v", gone, got, err)
+		}
 	}
 }
 

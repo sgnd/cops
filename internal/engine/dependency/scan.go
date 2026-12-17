@@ -124,7 +124,7 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 		return nil, Summary{}, err
 	}
 	for eco := range read {
-		if p.perEco[eco] == 0 {
+		if p.perEco[eco] == 0 || (e.ecos != nil && !slices.Contains(e.ecos, eco)) {
 			return nil, Summary{}, errPackEcosystem
 		}
 	}

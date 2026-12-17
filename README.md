@@ -57,7 +57,7 @@ Both checks take `--only`, `--skip` and `--timeout`. The answer ends with what w
 | Vulnerabilities known to be exploited | [CISA](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | CC0 |
 | Exploit scores | [EPSS, FIRST](https://www.first.org/epss/) | free to use, with attribution |
 
-A new file is used only when it arrived whole, can be read, and of every kind at least half the entries of the one before. Otherwise the old one stays, and the command says so. On a machine without network, copy the `data` folder from another one, or give a folder of OSV files with `--advisories`; that folder then takes the place of all four.
+A new file is used only when it arrived whole, can be read, and of every kind at least half the entries of the one before. Otherwise the old one stays, and the command says so. On a machine without network, copy the `data` folder from another one, or give a folder of OSV files with `--advisories`; that folder then takes the place of all four. cops cannot know whether such a folder is complete.
 
 ## Commands
 

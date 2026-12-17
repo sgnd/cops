@@ -115,6 +115,11 @@ type Config struct {
 	// Pack is the folder of OSV advisory files. Empty means no local data:
 	// the engine then needs the network (see the package doc).
 	Pack string
+	// Ecosystems are those Pack is known to be whole for; a lockfile of
+	// another one fails the engine. Entries alone do not tell: an advisory
+	// about several ecosystems is in the file of each. Nil means it is not
+	// known, and one entry for the ecosystem is enough.
+	Ecosystems []string
 	// KEV is the file of CISA's known exploited vulnerabilities, and EPSS
 	// the file of FIRST's exploit scores. Empty means not used. One that is
 	// named and cannot be read fails the engine.
@@ -131,6 +136,7 @@ type Config struct {
 // goroutines at once.
 type Engine struct {
 	pack    string
+	ecos    []string
 	kev     string
 	epss    string
 	maxLock int64
@@ -142,7 +148,7 @@ type Engine struct {
 // return the error, so the runner reports the engine failed and never
 // clean.
 func New(cfg Config) *Engine {
-	e := &Engine{pack: cfg.Pack, kev: cfg.KEV, epss: cfg.EPSS, maxLock: cfg.MaxLockfileSize, maxAdv: cfg.MaxAdvisorySize}
+	e := &Engine{pack: cfg.Pack, ecos: cfg.Ecosystems, kev: cfg.KEV, epss: cfg.EPSS, maxLock: cfg.MaxLockfileSize, maxAdv: cfg.MaxAdvisorySize}
 	switch {
 	case cfg.MaxLockfileSize < 0:
 		e.err = errors.New("dependency engine: the lockfile size limit is negative")

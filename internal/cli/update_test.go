@@ -2,6 +2,7 @@ package cli
 
 import (
 	"archive/zip"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -95,6 +96,37 @@ func TestBlueCheckUsesTheDataOfTheHome(t *testing.T) {
 		if (k.Status == "failed") != (k.Kind == "dependency") {
 			t.Errorf("%s is %s", k.Kind, k.Status)
 		}
+	}
+
+	// Go's file also has advisories that name an npm package. They do not
+	// make up for npm's own file.
+	npmFile := filepath.Join(home, "data", "osv", "npm.zip")
+	if err := os.Rename(npmFile, npmFile+".away"); err != nil {
+		t.Fatal(err)
+	}
+	zipped("Go.zip", `{"id": "GHSA-2", "affected": [{"package": {"ecosystem": "Go", "name": "x"}, "versions": ["1.2.3"]}, {"package": {"ecosystem": "npm", "name": "other"}, "versions": ["1.2.3"]}]}`)
+	for _, n := range []string{"kev.json", "epss.csv.gz"} {
+		data := []byte(`{"count": 1, "vulnerabilities": [{"cveID": "CVE-2000-1111"}]}`)
+		if n != "kev.json" {
+			var b bytes.Buffer
+			g := gzip.NewWriter(&b)
+			io.WriteString(g, "cve,epss,percentile\nCVE-2000-1111,0.5,0.5\n")
+			g.Close()
+			data = b.Bytes()
+		}
+		if err := os.WriteFile(filepath.Join(home, "data", n), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, a, stdout := check(t, "blue", "check", root); code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-failed"}) {
+		t.Errorf("without npm's file: exit %d, %s", code, stdout)
+	}
+	gomod := tree(t, map[string]string{"go.mod": "module m\n\ngo 1.21\n\nrequire example.com/y v1.0.0\n"})
+	if code, _, stdout := check(t, "blue", "check", gomod); code != out.ExitOK {
+		t.Errorf("a Go project without npm's file: exit %d, %s", code, stdout)
+	}
+	if err := os.Rename(npmFile+".away", npmFile); err != nil {
+		t.Fatal(err)
 	}
 
 	zipped("Go.zip", `{"id": "GO-1", "affected": [{"package": {"ecosystem": "Go", "name": "x"}, "versions": ["1.2.3"]}]}`)

@@ -240,6 +240,7 @@ func readAdvisory(p string, d fs.DirEntry, max int64) (*advisory, error) {
 type Tally struct {
 	Kinds      map[string]int // how many of each kind; kinds are the databases of the advisories
 	Unreadable int            // advisories that cannot be used at all
+	Broken     int            // advisories with a part that does not parse
 }
 
 // Total is how many entries the file has.
@@ -258,6 +259,9 @@ func CheckPack(ctx context.Context, p, ecosystem string) (Tally, error) {
 	t := Tally{Kinds: map[string]int{}}
 	l := loader{ctx: ctx, max: DefaultMaxAdvisorySize, sum: &Summary{}, pack: &pack{perEco: map[string]int{}}}
 	l.each = func(a *advisory) {
+		if slices.ContainsFunc(a.affected, func(af affected) bool { return af.broken }) {
+			t.Broken++
+		}
 		if slices.ContainsFunc(a.affected, func(af affected) bool { return af.ecosystem == ecosystem }) {
 			kind, _, _ := strings.Cut(a.id, "-")
 			t.Kinds[kind]++

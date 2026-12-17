@@ -65,7 +65,7 @@ func TestPackInAZipFile(t *testing.T) {
 	if n, err := CheckPack(context.Background(), filepath.Join(zipped, "npm.zip"), "npm"); n.Total() != 9002 || n.Kinds["GHSA"] != 9002 || n.Unreadable != 0 || err != nil {
 		t.Errorf("CheckPack = %v, %v", n, err)
 	}
-	if n, err := CheckPack(context.Background(), writeTo(t, zipOf(t, map[string]string{"a.json": advNPM, "b.json": advGo, "c.json": malware, "d.json": "x"})), "npm"); n.Kinds["GHSA"] != 1 || n.Kinds["MAL"] != 1 || n.Total() != 2 || n.Unreadable != 1 || err != nil {
+	if n, err := CheckPack(context.Background(), writeTo(t, zipOf(t, map[string]string{"a.json": advNPM, "b.json": advGo, "c.json": malware, "d.json": "x", "e.json": `{"id": "PART-1", "affected": [{"package": {"ecosystem": "Go", "name": "x"}, "ranges": [{"type": "NEW", "events": [{"introduced": "0"}]}], "versions": ["1.0.0"]}]}`})), "npm"); n.Broken != 1 || n.Kinds["GHSA"] != 1 || n.Kinds["MAL"] != 1 || n.Total() != 2 || n.Unreadable != 1 || err != nil {
 		t.Errorf("CheckPack = %v, %v", n, err)
 	}
 	if _, err := CheckPack(context.Background(), filepath.Join(zipped, "npm.zip"), "PyPI"); err != errPackEcosystem {

@@ -80,7 +80,7 @@ func runBlueCheck(c call) (Result, *out.Error) {
 	if advisories == "" && slices.Contains(kinds, finding.KindDependency) {
 		files, err := advisory.Find(advisory.Dir(dir))
 		if !errors.Is(err, advisory.ErrNone) {
-			dep = dependency.Config{Pack: files.Pack, KEV: files.KEV, EPSS: files.EPSS}
+			dep = dependency.Config{Pack: files.Pack, Ecosystems: files.Ecosystems, KEV: files.KEV, EPSS: files.EPSS}
 			notes = append(notes, ageNote(files.Fetched, time.Now()))
 		}
 		if errors.Is(err, advisory.ErrPart) {

@@ -28,6 +28,7 @@ import (
 // Files are the places of the data on this machine.
 type Files struct {
 	Pack, KEV, EPSS string
+	Ecosystems      []string  // those whose own file of advisories is there; never nil
 	Fetched         time.Time // when the oldest of them was fetched; zero when that is not known
 }
 
@@ -35,7 +36,8 @@ var (
 	// ErrNone is for a cops folder without the data.
 	ErrNone = errors.New("there is no advisory data on this machine yet")
 	// ErrPart is for data of which a part is missing. The places are given
-	// all the same: a scan that needs that part fails.
+	// all the same, and a scan that needs that part fails: it is told which
+	// ecosystems have their file.
 	ErrPart = errors.New("a part of the advisory data is missing")
 )
 
@@ -45,6 +47,7 @@ type source struct {
 	url   string
 	file  string // below the folder, with forward slashes
 	max   int64
+	eco   string                                                        // the ecosystem of its advisories, if it has any
 	count func(ctx context.Context, p string) (dependency.Tally, error) // reads all of it
 }
 
@@ -55,11 +58,11 @@ func osv(ecosystem string) func(context.Context, string) (dependency.Tally, erro
 }
 
 var sources = []source{
-	{"Go advisories (OSV)", "https://osv-vulnerabilities.storage.googleapis.com/Go/all.zip", "osv/Go.zip", 1 << 30, osv("Go")},
-	{"npm advisories (OSV)", "https://osv-vulnerabilities.storage.googleapis.com/npm/all.zip", "osv/npm.zip", 4 << 30, osv("npm")},
-	{"known exploited vulnerabilities (CISA)", "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json", "kev.json", 64 << 20,
+	{"Go advisories (OSV)", "https://osv-vulnerabilities.storage.googleapis.com/Go/all.zip", "osv/Go.zip", 1 << 30, "Go", osv("Go")},
+	{"npm advisories (OSV)", "https://osv-vulnerabilities.storage.googleapis.com/npm/all.zip", "osv/npm.zip", 4 << 30, "npm", osv("npm")},
+	{"known exploited vulnerabilities (CISA)", "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json", "kev.json", 64 << 20, "",
 		func(_ context.Context, p string) (dependency.Tally, error) { return dependency.CheckKEV(p) }},
-	{"exploit scores (EPSS, FIRST)", "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz", "epss.csv.gz", 64 << 20, dependency.CheckEPSS},
+	{"exploit scores (EPSS, FIRST)", "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz", "epss.csv.gz", 64 << 20, "", dependency.CheckEPSS},
 }
 
 // Dir is the folder of the data below the cops folder.
@@ -67,7 +70,7 @@ func Dir(home string) string { return filepath.Join(home, "data") }
 
 // Find returns the places of the data in dir. It does not read it.
 func Find(dir string) (Files, error) {
-	f := Files{Pack: filepath.Join(dir, "osv"), KEV: filepath.Join(dir, "kev.json"), EPSS: filepath.Join(dir, "epss.csv.gz")}
+	f := Files{Pack: filepath.Join(dir, "osv"), KEV: filepath.Join(dir, "kev.json"), EPSS: filepath.Join(dir, "epss.csv.gz"), Ecosystems: []string{}}
 	missing, none, known := 0, 0, true
 	for _, s := range sources {
 		p := filepath.Join(dir, filepath.FromSlash(s.file))
@@ -77,6 +80,9 @@ func Find(dir string) (Files, error) {
 				none++
 			}
 			continue
+		}
+		if s.eco != "" {
+			f.Ecosystems = append(f.Ecosystems, s.eco)
 		}
 		at, ok := fetchedAt(p)
 		known = known && ok
@@ -231,6 +237,11 @@ func (s source) fetch(ctx context.Context, c *http.Client, dir string, say func(
 		}
 		if entries.Unreadable > before.Unreadable {
 			return 0, fmt.Errorf("the new file has %d entries that cannot be read and the one here %d%s", entries.Unreadable, before.Unreadable, force)
+		}
+		// A few more are normal. Many more mean the format has changed, and
+		// every package with an advisory would then fail the check.
+		if entries.Broken > 2*before.Broken+100 {
+			return 0, fmt.Errorf("the new file has %d entries that can be read only in part and the one here %d%s", entries.Broken, before.Broken, force)
 		}
 	}
 	if ctx.Err() != nil {
