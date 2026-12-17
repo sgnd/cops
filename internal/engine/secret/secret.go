@@ -30,7 +30,7 @@
 // The engine walks the folder without following symbolic links (a scan
 // root that is a link is refused) and skips the .git folder at the root,
 // files that are not regular, binary files (a NUL byte in the first 8000
-// bytes) and files over the size limit. For every rule a file goes
+// bytes, whatever their size) and other files over the size limit. For every rule a file goes
 // through the keywords (case-insensitive, any one), then the path and the
 // regex, then the entropy, then the allowlists. Line numbers start at 1; a
 // rule with only a path reports line 1. The findings of one rule in one
@@ -50,7 +50,7 @@
 //
 // A found value is never stored, printed, logged or put in an error. It
 // lives in the loop that checks one match, and leaves it only as the
-// fingerprint finding.NewSecret makes (a plain content hash for now).
+// fingerprint finding.NewSecret makes (a hash under Config.Key).
 //
 // # Not here
 //
@@ -61,6 +61,7 @@ package secret
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 
 	"github.com/sgnd/cops/internal/engine"
@@ -80,6 +81,9 @@ const (
 type Config struct {
 	// Rules is the text of a rule file. Empty means the built-in rules.
 	Rules []byte
+	// Key keys the fingerprints of found secrets. Unset means a random key
+	// for this engine: its IDs then match no other run's.
+	Key finding.SecretKey
 	// MaxFileSize is the largest file read, in bytes. Zero means
 	// DefaultMaxFileSize; a negative size is refused.
 	MaxFileSize int64
@@ -96,6 +100,7 @@ type Config struct {
 // at once.
 type Engine struct {
 	rules     *Rules
+	key       finding.SecretKey
 	err       error // a failed load or a bad setting: every Run fails with it
 	maxSize   int64
 	maxRule   int
@@ -106,7 +111,7 @@ type Engine struct {
 // file that does not load, or a bad setting, makes every Run return the
 // error, so the runner reports the engine failed and never clean.
 func New(cfg Config) *Engine {
-	e := &Engine{maxSize: cfg.MaxFileSize, maxRule: cfg.MaxPerRule, useIgnore: cfg.UseIgnoreFile}
+	e := &Engine{key: cfg.Key, maxSize: cfg.MaxFileSize, maxRule: cfg.MaxPerRule, useIgnore: cfg.UseIgnoreFile}
 	switch {
 	case cfg.MaxFileSize < 0:
 		e.err = errors.New("secret engine: the file size limit is negative")
@@ -120,6 +125,11 @@ func New(cfg Config) *Engine {
 	}
 	if e.maxRule == 0 {
 		e.maxRule = DefaultMaxPerRule
+	}
+	if e.key == (finding.SecretKey{}) {
+		// It never returns an error: the program stops when the system has
+		// no randomness to give.
+		_, _ = rand.Read(e.key[:])
 	}
 	src := cfg.Rules
 	if len(src) == 0 {

@@ -75,7 +75,7 @@ func newFake(name string, kinds ...finding.Kind) *fake {
 // secretOf is a valid secret finding found by the engine called name.
 func secretOf(t *testing.T, name, file string) finding.Finding {
 	t.Helper()
-	f, err := finding.NewSecret("aws-key", file, 3, []byte("fake-test-value-"+file))
+	f, err := finding.NewSecret(finding.SecretKey{1}, "aws-key", file, 3, []byte("fake-test-value-"+file))
 	if err != nil {
 		t.Fatal(err)
 	}

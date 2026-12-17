@@ -64,9 +64,9 @@ func TestRunVersionFlag(t *testing.T) {
 // -h after "--", or as the value of a flag, is a word for the command, not
 // a request for help: the command runs.
 func TestHelpFlagAsAValueIsNotHelp(t *testing.T) {
-	for _, args := range [][]string{{"blue", "check", "--policy", "-h"}, {"blue", "check", "--", "-h"}, {"blue", "check", "--", "--help"}} {
+	for _, args := range [][]string{{"policy", "check", "--file", "-h"}, {"policy", "check", "--", "-h"}, {"policy", "check", "--", "--help"}} {
 		e := decode(t, run(t, true, args...).stdout)
-		if e.Error == nil || e.Error.Code != "NOT_BUILT" || e.Command != "blue check" {
+		if e.Error == nil || e.Error.Code != "NOT_BUILT" || e.Command != "policy check" {
 			t.Errorf("%v: envelope = %+v, want the command to run (NOT_BUILT)", args, e)
 		}
 	}
@@ -79,7 +79,7 @@ func TestHelpFlagAsAValueIsNotHelp(t *testing.T) {
 // Every leaf the table has but no code behind answers NOT_BUILT, exit 1,
 // with the envelope of the command the caller typed.
 func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
-	built := map[string]bool{"version": true, "schema": true}
+	built := map[string]bool{"version": true, "schema": true, "blue check": true, "red check": true}
 	n := 0
 	for _, l := range Leaves() {
 		if built[l.Command()] {

@@ -102,7 +102,17 @@ func (e *Engine) scanFile(ctx context.Context, p, rel string, d fs.DirEntry, ign
 		return errRead
 	}
 	if info.Size() > e.maxSize {
-		sum.TooLarge++
+		// A large picture or archive is binary, as a small one is; only a
+		// large text file is a file that should have been checked.
+		head, _, err := readRegular(p, info, binaryWindow)
+		if err != nil {
+			return err
+		}
+		if bytes.IndexByte(head, 0) >= 0 {
+			sum.Binary++
+		} else {
+			sum.TooLarge++
+		}
 		return nil
 	}
 	content, ok, err := readRegular(p, info, e.maxSize)
@@ -131,8 +141,8 @@ func (e *Engine) scanFile(ctx context.Context, p, rel string, d fs.DirEntry, ign
 }
 
 // readRegular reads the file at p, which the walk saw as info. It refuses
-// a file that was swapped for another (a link, say) since the walk, and
-// says false when the file grew past max.
+// a file that was swapped for another (a link, say) since the walk. It
+// returns at most max bytes, and false when the file has more.
 func readRegular(p string, info fs.FileInfo, max int64) ([]byte, bool, error) {
 	// Look again right before the open, so a file swapped for a link or a
 	// pipe since the walk is not opened; the check after the open catches
@@ -154,7 +164,7 @@ func readRegular(p string, info fs.FileInfo, max int64) ([]byte, bool, error) {
 		return nil, false, errRead
 	}
 	if int64(len(b)) > max {
-		return nil, false, nil
+		return b[:max], false, nil
 	}
 	return b, true, nil
 }
@@ -171,7 +181,7 @@ func (e *Engine) checkRule(r *rule, rel string, content, lower []byte, ign map[s
 			sum.Allowed++
 			return nil
 		}
-		return add(r, rel, 1, nil, ign, set, sum)
+		return e.add(r, rel, 1, nil, ign, set, sum)
 	}
 	if len(r.keywords) > 0 && !slices.ContainsFunc(r.keywords, func(k string) bool { return bytes.Contains(lower, []byte(k)) }) {
 		return nil
@@ -208,7 +218,7 @@ func (e *Engine) checkRule(r *rule, rel string, content, lower []byte, ign map[s
 			continue
 		}
 		reported++
-		if err := add(r, rel, line, value, ign, set, sum); err != nil {
+		if err := e.add(r, rel, line, value, ign, set, sum); err != nil {
 			return err
 		}
 	}
@@ -216,12 +226,12 @@ func (e *Engine) checkRule(r *rule, rel string, content, lower []byte, ign map[s
 }
 
 // add makes the finding, unless .gitleaksignore drops it.
-func add(r *rule, rel string, line int, value []byte, ign map[string]bool, set *finding.Set, sum *Summary) error {
+func (e *Engine) add(r *rule, rel string, line int, value []byte, ign map[string]bool, set *finding.Set, sum *Summary) error {
 	if ign[rel+":"+r.id+":"+strconv.Itoa(line)] {
 		sum.Ignored++
 		return nil
 	}
-	f, err := finding.NewSecret(r.id, rel, line, value)
+	f, err := finding.NewSecret(e.key, r.id, rel, line, value)
 	if err != nil {
 		return errPath
 	}

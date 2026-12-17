@@ -16,6 +16,9 @@ type Env struct {
 	// Agent: print one JSON envelope on stdout. Otherwise print text for a
 	// person.
 	Agent bool
+	// Confirm asks the person at the terminal to type host, and says
+	// whether they did. Nil means there is no person to ask.
+	Confirm func(host, question string) bool
 }
 
 // router is the command tree, the tier of each command and the code behind
@@ -45,17 +48,18 @@ func (r router) run(args []string, env Env) int {
 	if rerr != nil {
 		return emit(env, strings.Join(words, " "), Result{}, rerr, start)
 	}
-	// Only that a tier exists is checked here. Enforcing it (asking a
-	// person's yes above change tier) lands with the first handler that is
-	// not read tier; until then every such leaf answers NOT_BUILT.
-	if _, ok := r.tierOf(leaf.Key); !ok {
+	tier, ok := r.tierOf(leaf.Key)
+	if !ok {
 		return emit(env, leaf.Command(), Result{}, noTier(leaf), start)
 	}
 	h, ok := r.handlers[leaf.Key]
-	if !ok {
+	switch {
+	case !ok:
 		h = notBuilt
+	case tier > TierChange && !asksItself[leaf.Key]:
+		return emit(env, leaf.Command(), Result{}, out.NeedsPerson("%s needs a person, and cannot ask for one yet", leaf.Command()), start)
 	}
-	res, herr := h(call{leaf: leaf, rest: rest, version: env.Version})
+	res, herr := h(call{leaf: leaf, rest: rest, version: env.Version, agent: env.Agent, confirm: env.Confirm})
 	return emit(env, leaf.Command(), res, herr, start)
 }
 
@@ -89,5 +93,5 @@ func emit(env Env, command string, res Result, err *out.Error, start time.Time) 
 	if err != nil {
 		return err.Exit
 	}
-	return out.ExitOK
+	return res.Exit
 }

@@ -93,6 +93,11 @@ func Usage(format string, a ...any) *Error {
 	return Errf(ExitUsage, "USAGE", UsageHint, format, a...)
 }
 
+// NeedsPerson makes the stop for a step only a person may start.
+func NeedsPerson(format string, a ...any) *Error {
+	return Errf(ExitPolicy, "NEEDS_PERSON", "", format, a...)
+}
+
 // Envelope is the single JSON object printed on stdout for every command.
 type Envelope struct {
 	OK      bool   `json:"ok"`

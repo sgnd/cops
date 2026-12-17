@@ -15,6 +15,7 @@ package engine
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/sgnd/cops/internal/finding"
@@ -87,6 +88,8 @@ const (
 	CountAdvisories  Count = "advisories"   // advisories read from a data pack
 	CountUnreadable  Count = "unreadable"   // files of a data pack that did not parse, not used
 	CountUnsupported Count = "unsupported"  // manifests, lockfiles, CI and infrastructure files no engine reads yet
+	CountRequests    Count = "requests"     // requests and connections made to the target
+	CountNoAnswer    Count = "no_answer"    // of those, the ones nothing answered at all
 	CountNotFound    Count = "not_found"    // 1 when the scan root has no file the engine reads, and none it could not
 )
 
@@ -94,8 +97,12 @@ var counts = []Count{
 	CountFiles, CountTooLarge, CountBinary, CountNotRegular, CountCapped,
 	CountAllowed, CountIgnored, CountIgnoreOther, CountUnknownKeys,
 	CountPackages, CountNotRegistry, CountAdvisories, CountUnreadable, CountUnsupported,
-	CountNotFound,
+	CountRequests, CountNoAnswer, CountNotFound,
 }
+
+// Counts returns the closed list of counts, in their fixed order. The slice
+// is a copy.
+func Counts() []Count { return slices.Clone(counts) }
 
 // Status is how a kind, or one engine for a kind, ended.
 type Status string

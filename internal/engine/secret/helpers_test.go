@@ -68,6 +68,8 @@ func fakeLine(f fake) string {
 	return "value " + f.value()
 }
 
+var testKey = finding.SecretKey{1, 2, 3}
+
 // testRules is a small rule file of the format, for the scan tests.
 const testRules = `
 [[rules]]
@@ -97,6 +99,9 @@ func writeTree(t *testing.T, files map[string]string) string {
 
 func scan(t *testing.T, cfg Config, root string) ([]finding.Finding, Summary) {
 	t.Helper()
+	if cfg.Key == (finding.SecretKey{}) {
+		cfg.Key = testKey
+	}
 	fs, sum, err := New(cfg).Scan(context.Background(), root)
 	if err != nil {
 		t.Fatalf("Scan: %v", err)
@@ -126,7 +131,7 @@ func where(fs []finding.Finding) []string {
 // part of a match was taken as the value without printing it.
 func idOf(t *testing.T, rule, file, value string) string {
 	t.Helper()
-	f, err := finding.NewSecret(rule, file, 1, []byte(value))
+	f, err := finding.NewSecret(testKey, rule, file, 1, []byte(value))
 	if err != nil {
 		t.Fatal(err)
 	}

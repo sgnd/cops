@@ -2,7 +2,7 @@
 
 One local command line for DevSecOps, for people and AI agents.
 
-> **Status: design stage.** There is no release yet, and no check is built. The planned work is in the [issues](https://github.com/sgnd/cops/issues). This repository was named `oops` until 2026-12-14.
+> **Status: early.** There is no release yet. The first check of each team runs: build it with `make build` and see "What works today". The planned work is in the [issues](https://github.com/sgnd/cops/issues). This repository was named `oops` until 2026-12-14.
 
 ## What it will do
 
@@ -29,9 +29,23 @@ Both teams share one list of findings, one policy and one report.
 
 Results go out in the formats other tools read: SARIF, CycloneDX, SPDX and VEX. Which rule sets and data cops may ship is decided by their licences and is still being read.
 
+## What works today
+
+| Command | What it checks |
+|---|---|
+| `cops blue check` | the current folder, or the one you name: leaked secrets, Go and npm packages with known vulnerabilities, Dockerfiles, GitHub Actions workflows |
+| `cops red check localhost` | services of a host that others can reach, above all the ones that answer without a login: Docker, etcd, MySQL, PostgreSQL, Redis, the Kong admin API, Prometheus, Kafka, node_exporter, Elasticsearch, MongoDB |
+
+Both take `--only`, `--skip` and `--timeout`. The answer ends with what was not checked.
+
+- **Blue** makes no network call. Packages are checked only when you give a folder of OSV advisories with `--advisories`; without it that kind is skipped, and the answer says so.
+- **Red** opens one connection to each of a short list of ports and asks one harmless question. It tries no login, reads no data and changes nothing. Your own machine needs no permission. For any other host a person types its name at the terminal to say the test is allowed; an AI agent gets `NEEDS_PERSON`.
+- Exit code 0 means the gate passed, 9 that it failed. It fails on any secret, on a finding of severity high or critical, on a vulnerability known to be exploited, on a check that failed, and on a check that had to leave files out. A vulnerability without a severity counts as medium and does not fail the gate yet.
+- cops keeps one file, the key for the fingerprints of found secrets, in `~/.cops` (or the folder `COPS_HOME` names).
+
 ## Commands
 
-The command table is in place. Only `cops version` and `cops schema` run today. Every other command answers `NOT_BUILT` (exit 1) until its work lands. `cops schema` lists every command with its safety tier.
+The command table is in place. `cops version`, `cops schema` and the two checks above run today. Every other command answers `NOT_BUILT` (exit 1) until its work lands. `cops schema` lists every command with its safety tier.
 
 | Group | Names |
 |---|---|

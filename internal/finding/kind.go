@@ -19,6 +19,7 @@ const (
 	KindPosture    Kind = "posture"    // settings of a repository, cloud account or cluster
 	KindWeb        Kind = "web"        // web app and API weaknesses (DAST)
 	KindTLS        Kind = "tls"        // TLS configuration of a host
+	KindService    Kind = "service"    // services of a host that others can reach
 	KindCrypto     Kind = "crypto"     // quantum-vulnerable or weak cryptography
 )
 
@@ -26,7 +27,7 @@ const (
 // through Kinds or ParseKind.
 var kinds = []Kind{
 	KindSecret, KindCode, KindDependency, KindPackage, KindLicense, KindIaC,
-	KindImage, KindWorkflow, KindPosture, KindWeb, KindTLS, KindCrypto,
+	KindImage, KindWorkflow, KindPosture, KindWeb, KindTLS, KindService, KindCrypto,
 }
 
 // Kinds returns the closed list of kinds, in their fixed order.

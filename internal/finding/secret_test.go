@@ -16,7 +16,7 @@ var fakeSecrets = []string{
 
 func newTestSecret(t *testing.T, line int, value string) Finding {
 	t.Helper()
-	f, err := NewSecret("aws-access-key", "config/app.env", line, []byte(value))
+	f, err := NewSecret(testKey, "aws-access-key", "config/app.env", line, []byte(value))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestSameSecretTwiceInAFileKeepsBothLines(t *testing.T) {
 
 func TestNewSecretLeavesTheCallersBufferAlone(t *testing.T) {
 	buf := []byte(fakeSecrets[0])
-	if _, err := NewSecret("r", "f.env", 1, buf); err != nil {
+	if _, err := NewSecret(testKey, "r", "f.env", 1, buf); err != nil {
 		t.Fatal(err)
 	}
 	if string(buf) != fakeSecrets[0] {
@@ -155,7 +155,7 @@ func TestNewSecretLeavesTheCallersBufferAlone(t *testing.T) {
 
 func TestNewSecretRefusesAPathOutsideTheRoot(t *testing.T) {
 	for _, p := range []string{"/etc/app.env", "../app.env", `C:\app.env`} {
-		if _, err := NewSecret("r", p, 1, []byte(fakeSecrets[0])); err == nil {
+		if _, err := NewSecret(testKey, "r", p, 1, []byte(fakeSecrets[0])); err == nil {
 			t.Errorf("NewSecret took %q", p)
 		}
 	}
