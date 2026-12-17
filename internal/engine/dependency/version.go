@@ -84,14 +84,20 @@ func parseLoose(s string, last bool) (version, string, error) {
 			rest = "-" + rest
 		}
 	}
-	fill := ".0"
-	if last && rest == "" {
-		fill = ".999999999999"
-	}
-	for n := strings.Count(core, "."); n < 2; n++ {
-		core += fill
+	given := strings.Count(core, ".") + 1
+	for n := given; n < 3; n++ {
+		core += ".0"
 	}
 	v, err = parseVersion(core + rest)
+	if last && rest == "" {
+		highest := strings.Repeat("9", maxVersionLen) // no version is that long
+		if given < 3 {
+			v.patch = highest
+		}
+		if given < 2 {
+			v.minor = highest
+		}
+	}
 	return v, core + rest, err
 }
 

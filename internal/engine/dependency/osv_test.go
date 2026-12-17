@@ -201,12 +201,16 @@ func TestAdvisoryRefused(t *testing.T) {
 // entry says so.
 func TestAdvisoryBrokenEntry(t *testing.T) {
 	for name, src := range map[string]string{
-		"event two keys":     adv("GHSA-fake-fake-fake", `"ranges": [{"type": "SEMVER", "events": [{"introduced": "0", "fixed": "1.0.0"}]}]`),
-		"event unknown key":  adv("GHSA-fake-fake-fake", `"ranges": [{"type": "SEMVER", "events": [{"started": "0"}]}]`),
-		"event empty":        adv("GHSA-fake-fake-fake", `"ranges": [{"type": "SEMVER", "events": [{}]}]`),
-		"event bad version":  adv("GHSA-fake-fake-fake", `"ranges": [{"type": "SEMVER", "events": [{"introduced": "^1.0.0"}]}]`),
-		"fixed at 0":         adv("GHSA-fake-fake-fake", `"ranges": [{"type": "SEMVER", "events": [{"fixed": "0"}]}]`),
-		"bad listed version": adv("GHSA-fake-fake-fake", `"versions": ["1.0.0.0"]`),
+		"nothing to match":      adv("GHSA-fake-fake-fake", `"versions": []`),
+		"only commits":          adv("GHSA-fake-fake-fake", `"ranges": [{"type": "GIT", "events": [{"introduced": "0"}]}]`),
+		"no start":              adv("GHSA-fake-fake-fake", `"versions": ["1.0.0"], "ranges": [{"type": "SEMVER", "events": [{"fixed": "1.0.0"}]}]`),
+		"another kind of range": adv("GHSA-fake-fake-fake", `"versions": ["1.0.0"], "ranges": [{"type": "FAKE", "events": [{"introduced": "0"}]}]`),
+		"event two keys":        adv("GHSA-fake-fake-fake", `"ranges": [{"type": "SEMVER", "events": [{"introduced": "0", "fixed": "1.0.0"}]}]`),
+		"event unknown key":     adv("GHSA-fake-fake-fake", `"ranges": [{"type": "SEMVER", "events": [{"started": "0"}]}]`),
+		"event empty":           adv("GHSA-fake-fake-fake", `"ranges": [{"type": "SEMVER", "events": [{}]}]`),
+		"event bad version":     adv("GHSA-fake-fake-fake", `"ranges": [{"type": "SEMVER", "events": [{"introduced": "^1.0.0"}]}]`),
+		"fixed at 0":            adv("GHSA-fake-fake-fake", `"ranges": [{"type": "SEMVER", "events": [{"fixed": "0"}]}]`),
+		"bad listed version":    adv("GHSA-fake-fake-fake", `"versions": ["1.0.0.0"]`),
 	} {
 		a, err := parseAdvisory([]byte(src))
 		if err != nil || len(a.affected) != 1 || !a.affected[0].broken {
@@ -227,11 +231,13 @@ func TestAdvisoryShortVersions(t *testing.T) {
 	a := mustAdvisory(t, adv("GHSA-fake-fake-fake", `"versions": ["9.1"], "ranges": [
 	  {"type": "SEMVER", "events": [{"introduced": "4"}, {"last_affected": "4.2"}]},
 	  {"type": "SEMVER", "events": [{"introduced": "6.0"}, {"fixed": "v6.5"}]},
+	  {"type": "GIT", "events": [{"introduced": "0"}, {"fixed": "abc"}]},
+	  {"type": "SEMVER", "events": [{"introduced": "20"}, {"last_affected": "20"}]},
 	  {"type": "SEMVER", "events": [{"introduced": "8.1-rc2"}, {"last_affected": "8.1rc4"}]}]`))
 	if a.affected[0].broken {
 		t.Fatal("a short version is not read")
 	}
-	for v, want := range map[string]string{"3.9.9": "", "4.0.0": "yes", "4.2.17": "yes", "4.3.0": "", "5.9.0": "",
+	for v, want := range map[string]string{"3.9.9": "", "4.0.0": "yes", "4.2.17": "yes", "4.2." + strings.Repeat("9", 100): "yes", "4.3.0": "", "20.7.1": "yes", "21.0.0": "", "5.9.0": "",
 		"6.0.0": "6.5.0", "6.4.9": "6.5.0", "6.5.0": "", "8.1.0-rc1": "", "8.1.0-rc3": "yes", "8.1.0": "", "9.1.0": "yes", "9.1.1": ""} {
 		hit, fix := a.affected[0].affects(mustVersion(t, v))
 		if hit != (want != "") || want != "yes" && fix != want {

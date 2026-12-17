@@ -86,12 +86,15 @@ func TestBlueCheckUsesTheDataOfTheHome(t *testing.T) {
 		}
 	}
 	zipped("npm.zip", `{"id": "MAL-2099-1", "aliases": ["CVE-2000-1111"], "affected": [{"package": {"ecosystem": "npm", "name": "fake-a"}, "versions": ["1.2.3"]}]}`)
-	r := run(t, true, "blue", "check", root)
-	if e := decode(t, r.stdout); r.code != out.ExitError || e.Error == nil || e.Error.Code != "DATA" {
-		t.Errorf("with a part of the data: %+v", r)
+	// With a part of the data the packages fail, and the rest is checked.
+	code, a, stdout := check(t, "blue", "check", root)
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-failed"}) || !strings.Contains(stdout, "a part of the advisory data is missing") || !strings.Contains(stdout, "packages were not checked") {
+		t.Errorf("with a part of the data: exit %d, %s", code, stdout)
 	}
-	if r := run(t, true, "blue", "check", root, "--only", "secret"); r.code != out.ExitOK {
-		t.Errorf("secrets need no data: %+v", r)
+	for _, k := range a.Kinds {
+		if (k.Status == "failed") != (k.Kind == "dependency") {
+			t.Errorf("%s is %s", k.Kind, k.Status)
+		}
 	}
 
 	zipped("Go.zip", `{"id": "GO-1", "affected": [{"package": {"ecosystem": "Go", "name": "x"}, "versions": ["1.2.3"]}]}`)
@@ -107,7 +110,15 @@ func TestBlueCheckUsesTheDataOfTheHome(t *testing.T) {
 	if err := errors.Join(g.Close(), f.Close()); err != nil {
 		t.Fatal(err)
 	}
-	code, a, stdout := check(t, "blue", "check", root)
+	for _, n := range []string{"osv/npm.zip", "osv/Go.zip", "kev.json", "epss.csv.gz"} {
+		if err := os.WriteFile(filepath.Join(home, "data", n+".fetched"), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, a, stdout = check(t, "blue", "check", root)
+	if len(a.Findings) != 1 || !strings.Contains(stdout, `"epss":0.5`) {
+		t.Errorf("findings %s", stdout)
+	}
 	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"severity-high", "known-exploited"}) || len(a.Findings) != 1 || !strings.Contains(stdout, "fetched on "+time.Now().UTC().Format(time.DateOnly)) {
 		t.Errorf("exit %d, %s", code, stdout)
 	}
@@ -123,6 +134,11 @@ func TestAgeNote(t *testing.T) {
 	now := time.Date(2099, 1, 20, 12, 0, 0, 0, time.UTC)
 	if n := ageNote(now.Add(-6*24*time.Hour), now); !strings.Contains(n, "fetched on 2099-01-14") {
 		t.Error(n)
+	}
+	for _, at := range []time.Time{{}, now.Add(48 * time.Hour)} {
+		if n := ageNote(at, now); !strings.Contains(n, "not known how old") {
+			t.Error(n)
+		}
 	}
 	if n := ageNote(now.Add(-7*24*time.Hour), now); !strings.Contains(n, "7 days old") || !strings.Contains(n, "cops update --data") {
 		t.Error(n)

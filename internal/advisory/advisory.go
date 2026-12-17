@@ -4,9 +4,9 @@
 // the only place of cops that fetches data, and runs only for cops update.
 //
 // A fetched file takes the place of the one before only when it arrived
-// whole, can be read as a scan reads it, and is not less than half of what
-// was there: a data set that shrinks so is more likely broken than right,
-// and would make packages look clean.
+// whole, can be read as a scan reads it, has no more unreadable entries, and
+// of no kind less than half of what was there: a data set that shrinks so is
+// more likely broken than right, and would make packages look clean.
 package advisory
 
 import (
@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/sgnd/cops/internal/engine/dependency"
@@ -27,13 +28,14 @@ import (
 // Files are the places of the data on this machine.
 type Files struct {
 	Pack, KEV, EPSS string
-	Fetched         time.Time // when the oldest of them was fetched
+	Fetched         time.Time // when the oldest of them was fetched; zero when that is not known
 }
 
 var (
 	// ErrNone is for a cops folder without the data.
 	ErrNone = errors.New("there is no advisory data on this machine yet")
-	// ErrPart is for data of which a part is missing.
+	// ErrPart is for data of which a part is missing. The places are given
+	// all the same: a scan that needs that part fails.
 	ErrPart = errors.New("a part of the advisory data is missing")
 )
 
@@ -43,18 +45,20 @@ type source struct {
 	url   string
 	file  string // below the folder, with forward slashes
 	max   int64
-	count func(ctx context.Context, p string) (int, error) // reads all of it
+	count func(ctx context.Context, p string) (dependency.Tally, error) // reads all of it
 }
 
-func osv(ecosystem string) func(context.Context, string) (int, error) {
-	return func(ctx context.Context, p string) (int, error) { return dependency.CheckPack(ctx, p, ecosystem) }
+func osv(ecosystem string) func(context.Context, string) (dependency.Tally, error) {
+	return func(ctx context.Context, p string) (dependency.Tally, error) {
+		return dependency.CheckPack(ctx, p, ecosystem)
+	}
 }
 
 var sources = []source{
 	{"Go advisories (OSV)", "https://osv-vulnerabilities.storage.googleapis.com/Go/all.zip", "osv/Go.zip", 1 << 30, osv("Go")},
 	{"npm advisories (OSV)", "https://osv-vulnerabilities.storage.googleapis.com/npm/all.zip", "osv/npm.zip", 4 << 30, osv("npm")},
 	{"known exploited vulnerabilities (CISA)", "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json", "kev.json", 64 << 20,
-		func(_ context.Context, p string) (int, error) { return dependency.CheckKEV(p) }},
+		func(_ context.Context, p string) (dependency.Tally, error) { return dependency.CheckKEV(p) }},
 	{"exploit scores (EPSS, FIRST)", "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz", "epss.csv.gz", 64 << 20, dependency.CheckEPSS},
 }
 
@@ -64,25 +68,46 @@ func Dir(home string) string { return filepath.Join(home, "data") }
 // Find returns the places of the data in dir. It does not read it.
 func Find(dir string) (Files, error) {
 	f := Files{Pack: filepath.Join(dir, "osv"), KEV: filepath.Join(dir, "kev.json"), EPSS: filepath.Join(dir, "epss.csv.gz")}
-	missing := 0
+	missing, none, known := 0, 0, true
 	for _, s := range sources {
-		info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(s.file)))
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
+		p := filepath.Join(dir, filepath.FromSlash(s.file))
+		if info, err := os.Lstat(p); err != nil || !info.Mode().IsRegular() {
 			missing++
-		case err != nil || !info.Mode().IsRegular():
-			return Files{}, errors.New("the advisory data cannot be read")
-		case f.Fetched.IsZero() || info.ModTime().Before(f.Fetched):
-			f.Fetched = info.ModTime()
+			if errors.Is(err, fs.ErrNotExist) {
+				none++
+			}
+			continue
+		}
+		at, ok := fetchedAt(p)
+		known = known && ok
+		if f.Fetched.IsZero() || at.Before(f.Fetched) {
+			f.Fetched = at
 		}
 	}
-	switch missing {
-	case 0:
-		return f, nil
-	case len(sources):
-		return Files{}, ErrNone
+	if !known {
+		f.Fetched = time.Time{}
 	}
-	return Files{}, ErrPart
+	switch {
+	case none == len(sources):
+		return Files{}, ErrNone
+	case missing > 0:
+		return f, ErrPart
+	}
+	return f, nil
+}
+
+// The time a file was fetched is kept beside it and not taken from the file
+// system: a copy of the folder, which is how it gets to a machine without
+// network, would make old data look new.
+const timeSuffix = ".fetched"
+
+func fetchedAt(p string) (time.Time, bool) {
+	b, err := os.ReadFile(p + timeSuffix)
+	if err != nil {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(string(b)))
+	return t, err == nil
 }
 
 // Result is how one file went.
@@ -119,6 +144,9 @@ func sameHost(r *http.Request, via []*http.Request) error {
 func update(ctx context.Context, c *http.Client, from []source, dir string, say func(string)) ([]Result, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "osv"), 0o700); err != nil {
 		return nil, errors.New("the data folder cannot be made in the cops folder")
+	}
+	if info, err := os.Lstat(filepath.Join(dir, "osv")); err != nil || !info.IsDir() {
+		return nil, errors.New("the osv folder in the data folder is a link; a check does not follow it")
 	}
 	removeLeft(dir)
 	rs := make([]Result, 0, len(from))
@@ -194,8 +222,16 @@ func (s source) fetch(ctx context.Context, c *http.Client, dir string, say func(
 		return 0, fail(ctx, "the file that arrived cannot be read")
 	}
 	to := filepath.Join(dir, filepath.FromSlash(s.file))
-	if before, err := s.count(ctx, to); err == nil && entries < before/2 {
-		return 0, fmt.Errorf("the new file has %d entries and the one here %d; to take it all the same, delete the data folder first", entries, before)
+	if before, err := s.count(ctx, to); err == nil {
+		const force = "; to take it all the same, delete the data folder first"
+		for kind, n := range before.Kinds {
+			if entries.Kinds[kind] < n/2 {
+				return 0, fmt.Errorf("the new file has %d %s entries and the one here %d%s", entries.Kinds[kind], kind, n, force)
+			}
+		}
+		if entries.Unreadable > before.Unreadable {
+			return 0, fmt.Errorf("the new file has %d entries that cannot be read and the one here %d%s", entries.Unreadable, before.Unreadable, force)
+		}
 	}
 	if ctx.Err() != nil {
 		return 0, fail(ctx, "")
@@ -203,7 +239,11 @@ func (s source) fetch(ctx context.Context, c *http.Client, dir string, say func(
 	if err := os.Rename(f.Name(), to); err != nil {
 		return 0, errors.New("the new file cannot be put in its place")
 	}
-	return entries, nil
+	// A run stopped between the two leaves the older time, which is safe.
+	if err := os.WriteFile(to+timeSuffix, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
+		return 0, errors.New("the new file is in place, but not the time it was fetched")
+	}
+	return entries.Total(), nil
 }
 
 // fail is an error with text, or with the reason the run ended.

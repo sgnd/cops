@@ -57,6 +57,7 @@ type advisory struct {
 	aliases  []string // as the data gives them; only compared
 	title    string   // cleaned by cleanTitle
 	severity finding.Severity
+	malware  bool       // the package is malware itself, or was for a time
 	affected []affected // Go and npm entries only
 }
 
@@ -86,7 +87,8 @@ type event struct {
 // passed over unchecked; ranges of a type other than SEMVER and
 // ECOSYSTEM (GIT) are passed over. In a Go or npm entry, an event that is
 // not exactly one of introduced, fixed, last_affected or limit, or a
-// version that does not parse, makes that entry broken. A withdrawn
+// version that does not parse, makes that entry broken. So does a range
+// without a start, and having neither ranges nor versions. A withdrawn
 // advisory parses with no entries.
 func parseAdvisory(src []byte) (*advisory, error) {
 	var f osvFile
@@ -94,8 +96,8 @@ func parseAdvisory(src []byte) (*advisory, error) {
 		return nil, errAdvisory
 	}
 	a := &advisory{id: f.ID, title: cleanTitle(f.Summary), severity: severityOf(f), aliases: f.Aliases}
-	if a.malicious() {
-		a.severity = finding.SeverityCritical // the data gives none
+	if a.malware = malicious(f); a.malware {
+		a.severity = finding.SeverityCritical // the data gives none, or that of a flaw
 	}
 	if a.title == "" {
 		a.title = "known vulnerability " + f.ID
@@ -119,7 +121,11 @@ func parseAdvisory(src []byte) (*advisory, error) {
 		}
 		af := affected{ecosystem: eco, name: fa.Package.Name}
 		for _, r := range fa.Ranges {
+			if r.Type == "GIT" {
+				continue // the same in commits
+			}
 			if r.Type != "SEMVER" && r.Type != "ECOSYSTEM" {
+				af.broken = true
 				continue
 			}
 			evs, err := parseEvents(r.Events)
@@ -127,9 +133,11 @@ func parseAdvisory(src []byte) (*advisory, error) {
 				af.broken = true
 				continue
 			}
-			if len(evs) > 0 {
-				af.ranges = append(af.ranges, evs)
+			if !slices.ContainsFunc(evs, func(e event) bool { return e.kind == introduced }) {
+				af.broken = true // it can cover nothing
+				continue
 			}
+			af.ranges = append(af.ranges, evs)
 		}
 		for _, s := range fa.Versions {
 			v, _, err := parseLoose(s, false)
@@ -139,15 +147,22 @@ func parseAdvisory(src []byte) (*advisory, error) {
 			}
 			af.versions = append(af.versions, v)
 		}
+		af.broken = af.broken || len(af.ranges)+len(af.versions) == 0
 		a.affected = append(a.affected, af)
 	}
 	return a, nil
 }
 
-// malicious says whether the advisory is about a package that is malware
-// itself, and not one with a flaw: its ID is then one of the malicious
-// packages database.
-func (a *advisory) malicious() bool { return strings.HasPrefix(a.id, "MAL-") }
+// malicious says whether an advisory is about a package that is malware, and
+// not one with a flaw: it is of the malicious packages database, or GitHub
+// gives it the weakness of embedded malicious code.
+func malicious(f osvFile) bool {
+	var db struct {
+		CWEs []string `json:"cwe_ids"`
+	}
+	_ = json.Unmarshal(f.DatabaseSpecific, &db) // another shape names no weakness
+	return strings.HasPrefix(f.ID, "MAL-") || slices.Contains(db.CWEs, finding.CWEMalware)
+}
 
 // parseEvents reads the events of one range and sorts them by version,
 // and at one version introduced first. A limit event is for git ranges;

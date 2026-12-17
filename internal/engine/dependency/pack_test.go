@@ -62,8 +62,11 @@ func TestPackInAZipFile(t *testing.T) {
 	if fmt.Sprint(got) != fmt.Sprint(want) || sum.Advisories != 9003 || sum.Unreadable != 0 {
 		t.Errorf("%d findings, %+v; want those of the folder", len(got), sum)
 	}
-	if n, err := CheckPack(context.Background(), filepath.Join(zipped, "npm.zip"), "npm"); n != 9002 || err != nil {
-		t.Errorf("CheckPack = %d, %v", n, err)
+	if n, err := CheckPack(context.Background(), filepath.Join(zipped, "npm.zip"), "npm"); n.Total() != 9002 || n.Kinds["GHSA"] != 9002 || n.Unreadable != 0 || err != nil {
+		t.Errorf("CheckPack = %v, %v", n, err)
+	}
+	if n, err := CheckPack(context.Background(), writeTo(t, zipOf(t, map[string]string{"a.json": advNPM, "b.json": advGo, "c.json": malware, "d.json": "x"})), "npm"); n.Kinds["GHSA"] != 1 || n.Kinds["MAL"] != 1 || n.Total() != 2 || n.Unreadable != 1 || err != nil {
+		t.Errorf("CheckPack = %v, %v", n, err)
 	}
 	if _, err := CheckPack(context.Background(), filepath.Join(zipped, "npm.zip"), "PyPI"); err != errPackEcosystem {
 		t.Errorf("an ecosystem that is not there = %v", err)
@@ -98,6 +101,11 @@ func TestMalwareIsCritical(t *testing.T) {
 	fs, _ := scan(t, New(Config{Pack: pack}), root)
 	if len(fs) != 3 || fs[0].Rule != "MAL-2099-1" || fs[0].Severity != finding.SeverityCritical || fs[0].CWE != finding.CWEMalware ||
 		!strings.Contains(fs[0].Fix, "replace the passwords, keys and tokens") {
+		t.Errorf("findings = %v", fs)
+	}
+	// So is one that only GitHub knows, which rates some of them moderate.
+	write(t, pack, "mal.json", strings.Replace(strings.Replace(malware, "MAL-2099-1", "GHSA-m", 1), `"affected"`, `"database_specific": {"severity": "MODERATE", "cwe_ids": ["CWE-20", "CWE-506"]}, "affected"`, 1))
+	if fs, _ := scan(t, New(Config{Pack: pack}), root); fs[0].Rule != "GHSA-m" || fs[0].Severity != finding.SeverityCritical || fs[0].CWE != finding.CWEMalware {
 		t.Errorf("findings = %v", fs)
 	}
 	// npm's own empty package in the place of malware is told apart.
@@ -144,11 +152,20 @@ func TestKnownAttacksAreTold(t *testing.T) {
 	if len(fs) != 2 || fs[0].CVE != "CVE-2099-0002" || !fs[0].KEV || fs[0].EPSS != 0.5 || fs[1].KEV || fs[1].EPSS != 0.25 {
 		t.Fatalf("findings = %v", fs)
 	}
-	if n, err := CheckKEV(cfg.KEV); n != 2 || err != nil {
-		t.Errorf("CheckKEV = %d, %v", n, err)
+	if n, err := CheckKEV(cfg.KEV); n.Total() != 2 || err != nil {
+		t.Errorf("CheckKEV = %v, %v", n, err)
 	}
-	if n, err := CheckEPSS(context.Background(), cfg.EPSS); n != 3 || err != nil {
-		t.Errorf("CheckEPSS = %d, %v", n, err)
+	if n, err := CheckEPSS(context.Background(), cfg.EPSS); n.Total() != 3 || err != nil {
+		t.Errorf("CheckEPSS = %v, %v", n, err)
+	}
+	whole := maxEPSS
+	maxEPSS = 60 // ends in the middle of the second row's line
+	_, _, err := New(cfg).Scan(context.Background(), root)
+	maxEPSS = int64(len(epssList)) // at the end of a line: nothing else tells
+	_, _, atEnd := New(cfg).Scan(context.Background(), root)
+	maxEPSS = whole
+	if err != errEPSS || atEnd != errEPSS {
+		t.Errorf("scores over the limit = %v, %v", err, atEnd)
 	}
 	// Of several CVEs the exploited one is shown.
 	write(t, pack, "go/GO-2099-0001.json", strings.Replace(advGo, `"CVE-2099-0002"`, `"CVE-2099-0001", "CVE-2099-0002", "CVE-2099-0003"`, 1))
@@ -208,6 +225,8 @@ func TestOneProblemInTwoDatabases(t *testing.T) {
 		{"a CVE GitHub's lacks", []string{github("GHSA-a", ``), github("GO-1", `"aliases": ["GHSA-a", "CVE-2099-0002"], `)}, []string{"GHSA-a", "GO-1"}},
 		{"GitHub's is less severe", []string{github("GHSA-a", `"database_specific": {"severity": "LOW"}, `), github("GO-1", `"aliases": ["GHSA-a"], `)}, []string{"GHSA-a", "GO-1"}},
 		{"GitHub's covers other versions", []string{strings.Replace(github("GHSA-a", ``), "1.4.0", "1.3.0", 1), github("GO-1", `"aliases": ["GHSA-a"], `)}, []string{"GO-1"}},
+		{"malware GitHub calls a flaw", []string{github("GHSA-a", `"database_specific": {"severity": "CRITICAL"}, `), github("MAL-1", `"aliases": ["GHSA-a"], `)}, []string{"GHSA-a", "MAL-1"}},
+		{"malware by both", []string{github("GHSA-a", `"database_specific": {"cwe_ids": ["CWE-506"]}, `), github("MAL-1", `"aliases": ["GHSA-a"], `)}, []string{"GHSA-a"}},
 		{"one names two of GitHub's", []string{github("GHSA-a", ``), github("GHSA-b", ``), github("GO-1", `"aliases": ["GHSA-a", "GHSA-b"], `)}, []string{"GHSA-a", "GHSA-b"}},
 	} {
 		root, pack := t.TempDir(), t.TempDir()

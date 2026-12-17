@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -69,6 +70,7 @@ type loader struct {
 	want map[string]bool
 	sum  *Summary
 	pack *pack
+	each func(*advisory) // called with every usable advisory, if set
 }
 
 // folder reads every .json file under dir, and every .json file in a .zip
@@ -186,6 +188,9 @@ func (l *loader) add(a *advisory) {
 		return
 	}
 	l.sum.Advisories++
+	if l.each != nil {
+		l.each(a)
+	}
 	seen := map[string]bool{}
 	broken := false
 	for _, af := range a.affected {
@@ -231,15 +236,39 @@ func readAdvisory(p string, d fs.DirEntry, max int64) (*advisory, error) {
 	return parseAdvisory(src)
 }
 
+// Tally is what a file of advisory data holds.
+type Tally struct {
+	Kinds      map[string]int // how many of each kind; kinds are the databases of the advisories
+	Unreadable int            // advisories that cannot be used at all
+}
+
+// Total is how many entries the file has.
+func (t Tally) Total() int {
+	n := 0
+	for _, k := range t.Kinds {
+		n += k
+	}
+	return n
+}
+
 // CheckPack reads all of the advisory data in the zip file at p, as a scan
-// does, and returns how many advisories it has for ecosystem.
-func CheckPack(ctx context.Context, p, ecosystem string) (int, error) {
+// does, and counts the advisories it has for ecosystem, by the first part of
+// their IDs (GHSA, GO, MAL).
+func CheckPack(ctx context.Context, p, ecosystem string) (Tally, error) {
+	t := Tally{Kinds: map[string]int{}}
 	l := loader{ctx: ctx, max: DefaultMaxAdvisorySize, sum: &Summary{}, pack: &pack{perEco: map[string]int{}}}
+	l.each = func(a *advisory) {
+		if slices.ContainsFunc(a.affected, func(af affected) bool { return af.ecosystem == ecosystem }) {
+			kind, _, _ := strings.Cut(a.id, "-")
+			t.Kinds[kind]++
+		}
+	}
 	if err := l.zip(p); err != nil {
-		return 0, err
+		return Tally{}, err
 	}
-	if l.pack.perEco[ecosystem] == 0 {
-		return 0, errPackEcosystem
+	if len(t.Kinds) == 0 {
+		return Tally{}, errPackEcosystem
 	}
-	return l.pack.perEco[ecosystem], nil
+	t.Unreadable = l.sum.Unreadable
+	return t, nil
 }

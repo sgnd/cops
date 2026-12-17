@@ -12,11 +12,11 @@ import (
 	"strings"
 )
 
-// Both files are small; these are far above their size.
-const (
-	maxKEV  = 64 << 20
-	maxEPSS = 512 << 20 // unpacked
-)
+// Both files are small; these are far above their size. A test lowers the
+// second.
+const maxKEV = 64 << 20
+
+var maxEPSS int64 = 512 << 20 // unpacked
 
 var (
 	errKEV  = errors.New("dependency engine: the list of exploited vulnerabilities is missing or damaged")
@@ -116,14 +116,14 @@ func readEPSS(ctx context.Context, p string, want map[string]bool) (map[string]f
 	return got, n, nil
 }
 
-// CheckKEV reads the list at p, as a scan does, and returns its length.
-func CheckKEV(p string) (int, error) {
+// CheckKEV reads the list at p, as a scan does, and counts it.
+func CheckKEV(p string) (Tally, error) {
 	_, n, err := readKEV(p, nil)
-	return n, err
+	return Tally{Kinds: map[string]int{"KEV": n}}, err
 }
 
-// CheckEPSS reads the scores at p, as a scan does, and returns how many.
-func CheckEPSS(ctx context.Context, p string) (int, error) {
+// CheckEPSS reads the scores at p, as a scan does, and counts them.
+func CheckEPSS(ctx context.Context, p string) (Tally, error) {
 	_, n, err := readEPSS(ctx, p, nil)
-	return n, err
+	return Tally{Kinds: map[string]int{"EPSS": n}}, err
 }

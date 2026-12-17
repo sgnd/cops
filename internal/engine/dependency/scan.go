@@ -21,7 +21,7 @@ var (
 	errWalk     = errors.New("dependency engine: a folder under the scan root cannot be read")
 	errRead     = errors.New("dependency engine: a lockfile cannot be read")
 	errPath     = errors.New("dependency engine: a file path cannot be made relative to the scan root")
-	errNoPack   = errors.New("dependency engine: no advisory data pack is set, and fetching the data is not supported")
+	errNoPack   = errors.New("dependency engine: no advisory data is given")
 	errPackRoot = errors.New("dependency engine: the advisory data pack is not a folder")
 	errPackRead = errors.New("dependency engine: a folder or file of the advisory data pack cannot be read")
 	errPackNone = errors.New("dependency engine: the advisory data pack holds no advisory that parses")
@@ -188,9 +188,10 @@ func (p *pack) match(pkg Package, set *finding.Set) error {
 // told says whether GitHub's advisory o tells the same as a, so that a need
 // not be a finding of its own: one of the two names the other, and o is not
 // less severe and has every CVE of a. GitHub's are kept since they have a severity. Two that only
-// share a third name stay apart.
+// share a third name stay apart, and malware is not told by an advisory
+// that does not call it so.
 func told(a, o *advisory) bool {
-	return strings.HasPrefix(o.id, "GHSA-") && !strings.HasPrefix(a.id, "GHSA-") && o.severity >= a.severity &&
+	return strings.HasPrefix(o.id, "GHSA-") && !strings.HasPrefix(a.id, "GHSA-") && o.severity >= a.severity && (o.malware || !a.malware) &&
 		!slices.ContainsFunc(a.cves, func(c string) bool { return !slices.Contains(o.cves, c) }) &&
 		(slices.Contains(a.aliases, o.id) || slices.Contains(o.aliases, a.id))
 }
@@ -212,7 +213,7 @@ func (d *pack) newFinding(p Package, a *advisory, fix string) (finding.Finding, 
 	}
 	cve, kev, epss := d.threat(a)
 	cwe := ""
-	if a.malicious() {
+	if a.malware {
 		cwe = finding.CWEMalware
 	}
 	return finding.Finding{
@@ -225,7 +226,7 @@ func (d *pack) newFinding(p Package, a *advisory, fix string) (finding.Finding, 
 		CVE:        cve,
 		Locations:  []finding.Location{{File: p.File, Package: p.Name, Version: p.Version}},
 		Title:      a.title,
-		Fix:        fixText(p.Ecosystem, p.Version, fix, a.malicious()),
+		Fix:        fixText(p.Ecosystem, p.Version, fix, a.malware),
 		CWE:        cwe,
 		KEV:        kev,
 		EPSS:       epss,

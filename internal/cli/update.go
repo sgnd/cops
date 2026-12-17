@@ -49,7 +49,7 @@ func runUpdate(c call) (Result, *out.Error) {
 		}
 	}
 	if err != nil {
-		return Result{}, out.Errf(out.ExitError, "DATA", "what was here before is still in use; run it again later", "%v: %s", err, strings.TrimSpace(strings.ReplaceAll(b.String(), "\n", "; ")))
+		return Result{}, out.Errf(out.ExitError, "DATA", "a file that was not updated is as it was before; run it again later", "%v: %s", err, strings.TrimSpace(strings.ReplaceAll(b.String(), "\n", "; ")))
 	}
 	b.WriteString("The data is OSV's (osv.dev, each source under its own licence), CISA's and FIRST's (first.org/epss).\n")
 	return Result{Data: map[string]any{"files": files}, Text: b.String()}, nil
