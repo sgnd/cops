@@ -44,7 +44,7 @@ There is no release yet. You build cops from source with Go and `make build`; th
 - The answer is one pass or fail: exit code 0 means passed, 9 failed. The gate fails on any secret, on a finding of severity high or critical, on a vulnerability known to be exploited, and on a kind that was asked for and could not be checked in full. A check that did not finish is never reported as clean.
 - A person at a terminal gets text; a program gets one JSON answer. The answer lists each kind it was asked to check, with how it went, and the kinds that are not built yet.
 - The value of a found secret is never printed or stored. The finding holds its kind, its place and a keyed fingerprint.
-- A finding comes with a fix in words, such as the version to upgrade to.
+- A finding comes with a fix in words, such as the version to upgrade to. When the advisory lists no fixed version, the finding says so.
 - Every other command that `cops schema` lists already has its safety tier, and answers `NOT_BUILT` until it is built. `cops version` works too. The tier says what an agent may do: writing a waiver, for example, is for a person only.
 
 What each check reads, and when it says it could not tell, is in the [README](../README.md#what-works-today).
@@ -60,6 +60,7 @@ Old keys and open services are what attackers try first.
 - Whether a found key still works. It is off by default and a person starts it. cops sends the key only to the provider that issued it, in one read-only call, and never prints it. It is the one step that sends a found secret anywhere.
 - Packages of more package managers, with their advisory data.
 - More of the outside view: admin consoles and AI gateways left with their default keys, security test consoles left open, and container registries that accept a push from anyone.
+
 ### 2. Make it usable
 
 - Proof on every finding: each one says whether it was proven, only seen, or is likely, and how to repeat it. Only a check of cops, which runs without AI, can mark a finding proven.
