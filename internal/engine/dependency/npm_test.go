@@ -133,10 +133,10 @@ func TestNPMLockKeysAsJavaScriptReadsThem(t *testing.T) {
 		src  string
 		want []string
 	}{
-		"a version in another case": {`{"lockfileVersion": 3, "packages": {"": {}, "node_modules/fake-a": {"version": "1.0.0", "Version": "9.9.9", ` + entry + `}}}`, []string{"fake-a@1.0.0"}},
-		"a name in another case":    {`{"lockfileVersion": 3, "packages": {"node_modules/fake-a": {"version": "1.0.0", "Name": "fake-other"}}}`, []string{"fake-a@1.0.0"}},
-		"a link in another case":    {`{"lockfileVersion": 3, "packages": {"node_modules/fake-a": {"version": "1.0.0", "Link": true}}}`, []string{"fake-a@1.0.0"}},
-		"packages in another case": {`{"lockfileVersion": 3, "packages": {"node_modules/fake-a": {"version": "1.0.0"}}, "PACKAGES": {"": {}}}`, []string{"fake-a@1.0.0"}},
+		"a version in another case":        {`{"lockfileVersion": 3, "packages": {"": {}, "node_modules/fake-a": {"version": "1.0.0", "Version": "9.9.9", ` + entry + `}}}`, []string{"fake-a@1.0.0"}},
+		"a name in another case":           {`{"lockfileVersion": 3, "packages": {"node_modules/fake-a": {"version": "1.0.0", "Name": "fake-other"}}}`, []string{"fake-a@1.0.0"}},
+		"a link in another case":           {`{"lockfileVersion": 3, "packages": {"node_modules/fake-a": {"version": "1.0.0", "Link": true}}}`, []string{"fake-a@1.0.0"}},
+		"packages in another case":         {`{"lockfileVersion": 3, "packages": {"node_modules/fake-a": {"version": "1.0.0"}}, "PACKAGES": {"": {}}}`, []string{"fake-a@1.0.0"}},
 		"the lock version in another case": {`{"lockfileVersion": 3, "LockfileVersion": 1, "packages": {"node_modules/fake-a": {"version": "1.0.0"}}}`, []string{"fake-a@1.0.0"}},
 		"v1, a version in another case":    {`{"lockfileVersion": 1, "dependencies": {"fake-a": {"version": "1.0.0", "Version": "9.9.9"}}}`, []string{"fake-a@1.0.0"}},
 		"v1, a tree in another case":       {`{"lockfileVersion": 1, "dependencies": {"fake-a": {"version": "1.0.0"}}, "Dependencies": {}}`, []string{"fake-a@1.0.0"}},

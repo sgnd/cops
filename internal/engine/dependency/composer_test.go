@@ -145,7 +145,7 @@ func TestComposerLockKeysAsPHPReadsThem(t *testing.T) {
 		"a name in another case":    {`{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.4.1", "Name": "fake-vendor/other"}]}`, []string{"fake-vendor/fake-pkg@1.4.1"}},
 		"dev lists in other cases": {`{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.4.1"}], "Packages-Dev": [], "packages-dev": [{"name": "fake-vendor/dev", "version": "1.0.0"}], "PACKAGES-DEV": []}`,
 			[]string{"fake-vendor/dev@1.0.0", "fake-vendor/fake-pkg@1.4.1"}},
-		"a replace in another case": {`{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.4.1", "Replace": {"fake-vendor/fake-sub": "self.version"}}]}`, []string{"fake-vendor/fake-pkg@1.4.1"}},
+		"a replace in another case":   {`{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.4.1", "Replace": {"fake-vendor/fake-sub": "self.version"}}]}`, []string{"fake-vendor/fake-pkg@1.4.1"}},
 		"a dist type in another case": {`{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.4.1", "dist": {"Type": "path"}}]}`, []string{"fake-vendor/fake-pkg@1.4.1"}},
 		"a key twice, the last kept":  {`{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.4.1", "version": "9.9.9"}]}`, []string{"fake-vendor/fake-pkg@9.9.9"}},
 		"a list twice, the last kept": {`{"packages": [{"name": "fake-vendor/old", "version": "1.0.0"}], "packages": [{"name": "fake-vendor/new", "version": "2.0.0"}]}`, []string{"fake-vendor/new@2.0.0"}},
