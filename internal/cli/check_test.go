@@ -358,9 +358,12 @@ func TestSkipNamesTheKindsLeftOut(t *testing.T) {
 		t.Errorf("exit %d, gate %+v", code, a.Gate)
 	}
 	// A kind that is not built is named once, under "not built yet".
-	_, a, _ = check(t, "red", "check", "127.0.0.1", "--only", "service,web", "--skip", "web")
+	_, a, stdout := check(t, "red", "check", "127.0.0.1", "--only", "service,web", "--skip", "web")
 	if len(a.LeftOut) != 0 || !slices.Contains(a.NotBuilt, "web") {
 		t.Errorf("red: left_out = %v, not_built = %v", a.LeftOut, a.NotBuilt)
+	}
+	if !strings.Contains(stdout, `"left_out":[]`) {
+		t.Errorf("red: an empty left_out is not []: %s", stdout)
 	}
 }
 
