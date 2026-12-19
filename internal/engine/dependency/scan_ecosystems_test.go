@@ -3,11 +3,14 @@ package dependency
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/finding"
@@ -475,5 +478,145 @@ func TestVendorOfComposerPassesOverOnlyWhatComposerInstalls(t *testing.T) {
 				t.Errorf("%v, %d unresolved, %d unsupported; want %v and 0", got, sum.Unresolved, sum.Unsupported, tc.want)
 			}
 		})
+	}
+}
+
+// mixedMavenTree is a small project of poms whose .mvn folders and aggregators
+// say apart what a pom's properties are, with the files of extra beside them.
+func mixedMavenTree(extra map[string]string) map[string]string {
+	prop := func(artifact, dependency string) string {
+		return pom("<groupId>"+fakeGroup+"</groupId><artifactId>"+artifact+"</artifactId><version>3.0</version>",
+			"<properties><fake.version>2.0</fake.version></properties>",
+			"<dependencies>"+dep(dependency, "${fake.version}")+"</dependencies>")
+	}
+	wrapper := func(v string) string {
+		return "distributionUrl=https://repo.example.invalid/maven2/org/apache/maven/apache-maven/" + v + "/apache-maven-" + v + "-bin.zip\n"
+	}
+	files := map[string]string{
+		"app/pom.xml": prop("fake-app", "fake-x"),
+		"lib/pom.xml": pom("<groupId>" + fakeGroup + "</groupId><artifactId>fake-lib</artifactId><version>3.0</version><dependencies>" + dep("fake-y", "${fake.version}") + "</dependencies>"),
+		"svc/pom.xml": prop("fake-svc", "fake-z"),
+		"agg/pom.xml": aggregator("fake-agg", false, "../svc", "../mid"),
+		"mid/pom.xml": aggregator("fake-mid", true, "../lib"),
+		"child/pom.xml": pom(parentOf("fake-agg", "3.0", "../agg/pom.xml"), "<artifactId>fake-child</artifactId><dependencies>"+
+			dep("fake-c", "${fake.version}")+"</dependencies>"),
+		"solo/pom.xml": prop("fake-solo", "fake-s"),
+		"old/pom.xml":  prop("fake-old", "fake-o"),
+		"jvm/pom.xml":  prop("fake-jvm", "fake-j"),
+
+		"agg/.mvn/maven.config":                      "-Dfake.version=1.0\n",
+		"solo/.mvn/maven.config":                     "-Dfake.version=3.0\n",
+		"solo/.mvn/wrapper/maven-wrapper.properties": wrapper("3.9.9"),
+		"old/.mvn/wrapper/maven-wrapper.properties":  wrapper("4.0.0"),
+		"jvm/.mvn/jvm.config":                        "-Dfake.version=9.0\n",
+	}
+	maps.Copy(files, extra)
+	return files
+}
+
+// Poms whose modules the engine cannot place: a property, a path out of the
+// root, a file of another name. Each may build any pom, so its folder may be
+// the one mvn starts in, for every pom.
+func wildMavenPoms(mvnConfig string) map[string]string {
+	return map[string]string{
+		"wild/pom.xml":            aggregator("fake-wild", false, "${fake.dir}"),
+		"wild/.mvn/maven.config":  mvnConfig,
+		"wild2/pom.xml":           aggregator("fake-wild2", true, "../../outside"),
+		"wild2/.mvn/maven.config": "-Dother=1\n",
+		"wild3/pom.xml":           aggregator("fake-wild3", false, "../app/fake-other.xml"),
+		"app/fake-other.xml":      "<project/>",
+	}
+}
+
+// What the engine reads from one tree does not change with how it works out
+// the folders mvn may start in: the packages and every count are pinned.
+func TestMavenStartsGiveTheSameFindingsAndCounts(t *testing.T) {
+	for name, tc := range map[string]struct {
+		extra map[string]string
+		want  []string
+		sum   Summary
+	}{
+		"no pom that may build any": {nil, []string{
+			"app/pom.xml " + g("fake-x", "2.0"), "jvm/pom.xml " + g("fake-j", "2.0"), "solo/pom.xml " + g("fake-s", "3.0")},
+			Summary{Files: 9, Packages: 3, Unresolved: 5}},
+		"poms that may build any, one property of theirs": {wildMavenPoms("-Dother=1\n"), []string{
+			"app/pom.xml " + g("fake-x", "2.0"), "jvm/pom.xml " + g("fake-j", "2.0")},
+			Summary{Files: 12, Packages: 2, Unresolved: 6}},
+		"poms that may build any, one that sets the property": {wildMavenPoms("-Dfake.version=1.5\n"), nil,
+			Summary{Files: 12, Unresolved: 8}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			for rel, content := range mixedMavenTree(tc.extra) {
+				write(t, root, rel, content)
+			}
+			var sum Summary
+			pkgs, _, err := readLockfiles(context.Background(), root, 1<<20, &sum)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, p := range pkgs {
+				got = append(got, p.File+" "+p.Name+"@"+p.Version)
+			}
+			if !slices.Equal(got, tc.want) || sum != tc.sum {
+				t.Errorf("%q\n%+v\nwant %q\n%+v", got, sum, tc.want, tc.sum)
+			}
+		})
+	}
+}
+
+// wildPoms writes n poms whose modules the engine cannot place, each in a
+// folder of its own, and returns the folder.
+func wildPoms(t *testing.T, n int) string {
+	t.Helper()
+	root := t.TempDir()
+	for i := range n {
+		write(t, root, fmt.Sprintf("m%04d/pom.xml", i), pom(
+			"<groupId>"+fakeGroup+"</groupId><artifactId>fake-m"+strconv.Itoa(i)+"</artifactId><version>1.0</version>",
+			"<modules><module>${fake.dir}</module></modules>",
+			"<dependencies>"+dep("fake-core", "2.14.1")+"</dependencies>"))
+	}
+	return root
+}
+
+// readWildPoms times a read of the n poms under root, and checks that each was
+// read.
+func readWildPoms(t *testing.T, root string, n int) time.Duration {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	start := time.Now()
+	var sum Summary
+	pkgs, _, err := readLockfiles(ctx, root, 1<<20, &sum)
+	took := time.Since(start)
+	if err != nil {
+		t.Fatalf("%d poms were not read in %v: %v", n, took, err)
+	}
+	if len(pkgs) != n || sum.Files != n || sum.Unresolved != 0 {
+		t.Fatalf("%d poms: %d packages, summary %+v; want %d packages from %d files and none unresolved", n, len(pkgs), sum, n, n)
+	}
+	return took
+}
+
+// A pom whose modules the engine cannot place may build any pom, so its
+// folder is a folder mvn may start in for every pom. The work that takes must
+// not grow faster than the poms do: sixteen hundred such poms are sixteen
+// hundred folders for each of sixteen hundred poms. The time is not held to a
+// number of seconds, which a loaded machine or the race detector moves. It is
+// held to at most 32 times the time for an eighth of the poms (the least of two
+// reads each), where the poms grow 8 times, and work that grows with their
+// square or cube takes more than 60 times.
+func TestManyPomsWithModulesTheEngineCannotPlace(t *testing.T) {
+	const small, large, most = 200, 1600, 32
+	least := func(n int) time.Duration {
+		root := wildPoms(t, n)
+		return min(readWildPoms(t, root, n), readWildPoms(t, root, n))
+	}
+	few, many := least(small), least(large)
+	t.Logf("%d poms in %v, %d poms in %v", small, few, large, many)
+	if many > most*few {
+		t.Errorf("%d poms took %v and %d poms took %v: %.0f times for %.1f times the poms; want at most %d times",
+			small, few, large, many, float64(many)/float64(few), float64(large)/small, most)
 	}
 }

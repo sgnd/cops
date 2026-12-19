@@ -23,6 +23,8 @@ type siblings struct {
 	pomFiles []string
 	builtBy  map[string][]string   // by pom, the poms of pomFiles that build it as a module; nil until worked out
 	wild     []string              // the poms of pomFiles that may build any pom: modules the engine cannot place
+	wildSet  map[string]bool       // the wild poms and every pom that builds one of them as a module; nil until worked out
+	wildUser *mavenUser            // what the .mvn folders of the folders of wildSet change; nil when there is no wild pom
 	starts   map[string]*mavenUser // by folder mvn may start in
 	wrappers map[string]bool       // by project folder: whether the Maven its wrapper names is one the engine reads
 }

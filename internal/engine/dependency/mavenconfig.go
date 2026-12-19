@@ -89,20 +89,28 @@ func (c *siblings) mavenUserOf(file string, parents []string) *mavenUser {
 	if c == nil || c.kind == nil {
 		return nil
 	}
+	c.mavenGraph()
 	var users []*mavenUser
-	for _, start := range c.mavenStarts(file, parents) {
-		if u := c.mavenStart(start); !slices.Contains(users, u) {
+	seen := map[*mavenUser]bool{}
+	add := func(u *mavenUser) {
+		if !seen[u] {
+			seen[u] = true
 			users = append(users, u)
 		}
+	}
+	for _, start := range c.mavenStarts(file, parents) {
+		add(c.mavenStart(start))
+	}
+	if c.wildUser != nil {
+		add(c.wildUser)
 	}
 	return mergeUsers(users)
 }
 
-// mavenStarts are the folders mvn may start in to build the pom at file: its
-// own, those of its parents and of the poms above it, and of every pom that
-// builds one of those as a module, or may build any.
+// mavenStarts are the folders mvn may start in to build the pom at file, apart
+// from those of the wild poms (wildUser): its own, those of its parents and of
+// the poms above it, and of every pom that builds one of those as a module.
 func (c *siblings) mavenStarts(file string, parents []string) []string {
-	c.mavenGraph()
 	queue := append([]string{file}, parents...)
 	for dir := path.Dir(file); dir != "."; {
 		dir = path.Dir(dir)
@@ -110,17 +118,18 @@ func (c *siblings) mavenStarts(file string, parents []string) []string {
 			queue = append(queue, path.Join(dir, "pom.xml"))
 		}
 	}
-	queue = append(queue, c.wild...)
 	seen := map[string]bool{}
+	dirs := map[string]bool{}
 	var starts []string
 	for len(queue) > 0 {
 		pom := queue[0]
 		queue = queue[1:]
-		if seen[pom] {
+		if seen[pom] || c.wildSet[pom] { // a wild pom and what builds it are in wildUser
 			continue
 		}
 		seen[pom] = true
-		if dir := path.Dir(pom); !slices.Contains(starts, dir) {
+		if dir := path.Dir(pom); !dirs[dir] {
+			dirs[dir] = true
 			starts = append(starts, dir)
 		}
 		queue = append(queue, c.builtBy[pom]...)
@@ -129,7 +138,8 @@ func (c *siblings) mavenStarts(file string, parents []string) []string {
 }
 
 // mavenGraph works out, once a scan, which poms of pomFiles build which as
-// modules, and which may build any.
+// modules, and which may build any; and what the .mvn folders of the folders
+// of the poms that may build any change, which is the same for every pom.
 func (c *siblings) mavenGraph() {
 	if c.builtBy != nil {
 		return
@@ -152,6 +162,29 @@ func (c *siblings) mavenGraph() {
 				c.builtBy[target] = append(c.builtBy[target], f)
 			}
 		}
+	}
+	c.wildSet = map[string]bool{}
+	var users []*mavenUser
+	seen := map[*mavenUser]bool{}
+	dirs := map[string]bool{}
+	for queue := slices.Clone(c.wild); len(queue) > 0; {
+		pom := queue[0]
+		queue = queue[1:]
+		if c.wildSet[pom] {
+			continue
+		}
+		c.wildSet[pom] = true
+		if dir := path.Dir(pom); !dirs[dir] {
+			dirs[dir] = true
+			if u := c.mavenStart(dir); !seen[u] {
+				seen[u] = true
+				users = append(users, u)
+			}
+		}
+		queue = append(queue, c.builtBy[pom]...)
+	}
+	if len(users) > 0 {
+		c.wildUser = mergeUsers(users)
 	}
 }
 
