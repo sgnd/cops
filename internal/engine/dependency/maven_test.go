@@ -390,6 +390,17 @@ func TestMavenAlternativesAreLimited(t *testing.T) {
 	if len(got) != 0 || s.Unresolved != 1 {
 		t.Errorf("%d versions, %d unresolved; want none and 1", len(got), s.Unresolved)
 	}
+	// Many profiles, each with a version of its own.
+	b.Reset()
+	b.WriteString("<dependencies>" + dep("fake-core", "1.0") + "</dependencies><profiles>")
+	for i := range 20 {
+		fmt.Fprintf(&b, "<profile><id>p%d</id><dependencies>%s</dependencies></profile>", i, dep("fake-core", fmt.Sprintf("2.%d", i)))
+	}
+	b.WriteString("</profiles>")
+	got, s, _ = mvnPkgs(t, "pom.xml", pom(b.String()), nil)
+	if len(got) != maxMavenAlternatives || s.Unresolved != 1 {
+		t.Errorf("20 profiles: %d versions, %d unresolved; want %d and 1", len(got), s.Unresolved, maxMavenAlternatives)
+	}
 }
 
 // Maven reads a pom with the entities of XHTML defined (MavenXpp3Reader), so

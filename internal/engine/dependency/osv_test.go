@@ -297,7 +297,7 @@ func TestAdvisoryVersionsThatAreNoVersion(t *testing.T) {
 			}
 		}
 		// A version too long to read may still equal one that is not.
-		long := mustAdvisory(t, entry(eco, `"versions": ["1`+strings.Repeat(".0", maxVersionLen)+`"]`))
+		long := mustAdvisory(t, entry(eco, `"versions": ["2.0", "1`+strings.Repeat(".0", maxVersionLen)+`"]`))
 		if !long.affected[0].broken {
 			t.Errorf("%s: a version over the length limit is passed over", eco)
 		}
