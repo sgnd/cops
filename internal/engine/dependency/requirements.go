@@ -5,6 +5,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -21,6 +22,9 @@ const (
 // link, a file over the size limit). It never reads outside the scan root.
 type readSibling func(rel string, s *Summary) ([]byte, bool)
 
+// The reader follows pip's own: pip/_internal/req/req_file.py and
+// pip/_internal/cli/cmdoptions.py of pip 26.2.2, with Python's str.splitlines,
+// str.strip and shlex.split. The names in the comments below are pip's.
 var (
 	// reqRe splits a requirement into its name, its extras and what comes
 	// after: the specifiers. The name is the shape of PEP 508.
@@ -29,67 +33,127 @@ var (
 	atRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\s*(?:\[[^\]]*\])?\s*@`)
 	// specVersionRe is the characters of the version of a specifier.
 	specVersionRe = regexp.MustCompile(`^[A-Za-z0-9._+!*-]+$`)
+	// pep263Re finds the encoding a comment names (PEP263_ENCODING_RE, a
+	// bytes pattern, so its \s and \w are ASCII).
+	pep263Re = regexp.MustCompile(`coding[:=][ \t\n\r\f\v]*([-A-Za-z0-9_.]+)`)
+	// envVarRe is a variable pip replaces by its value on the machine that
+	// installs (ENV_VAR_RE).
+	envVarRe = regexp.MustCompile(`\$\{[A-Z0-9_]+\}`)
 )
 
-// requirementsText returns the text of a requirements file, without a byte
-// order mark and with lines ended by "\n", and false when it is not UTF-8
-// (UTF-16 is not).
+// requirementsText returns the text of a requirements file as pip decodes it
+// (_decode_req_file): a UTF-8 byte order mark is dropped; else the encoding a
+// comment on one of the first two lines names (PEP 263) is used; else UTF-8.
+// It says false for a text cops does not decode as pip would: another byte
+// order mark, another encoding named, ASCII named for bytes that are not, and
+// bytes that are not UTF-8, which pip decodes by the locale of the machine.
 func requirementsText(src []byte) (string, bool) {
-	src = bytes.TrimPrefix(src, []byte("\xef\xbb\xbf"))
-	if !utf8.Valid(src) {
-		return "", false
+	if rest, ok := bytes.CutPrefix(src, []byte("\xef\xbb\xbf")); ok {
+		return string(rest), utf8.Valid(rest)
 	}
-	return strings.ReplaceAll(string(src), "\r\n", "\n"), true
-}
-
-// requirementsPackages reads a requirements file as pip reads it: lines
-// joined by a trailing backslash, comments dropped, options read. A
-// requirement is a package when it pins a version with == or ===, without a
-// wildcard; one that does not (a range, no version, a line not understood)
-// is counted as unresolved, never taken for safe. A marker after ';' is not
-// evaluated, so the package counts whether or not the marker holds on the
-// machine that installs it. An editable, a URL, a VCS address and a path are
-// not from the index, so they are counted and not matched.
-//
-// -r names another file, below the scan root, that is read as part of this
-// one, once, down to maxReqDepth files deep and maxReqInclude files in all; a
-// package of it names that file. A file that cannot be followed, or one over
-// those limits, is counted as unresolved. Constraint files (-c) only narrow
-// what a requirement may be and add no package, so they are not read. Options
-// about where packages come from (--index-url and the like) are passed over.
-func requirementsPackages(src []byte, file string, sib readSibling, s *Summary) []Package {
-	r := &reqReader{sib: sib, s: s, seen: map[string]bool{file: true}}
-	r.file(src, file, 0)
-	return r.out
-}
-
-type reqReader struct {
-	sib      readSibling
-	s        *Summary
-	seen     map[string]bool // the files read, by their path
-	includes int             // the files asked for
-	out      []Package
-}
-
-// file reads the lines of one file.
-func (r *reqReader) file(src []byte, file string, depth int) {
-	text, ok := requirementsText(src)
-	if !ok {
-		r.s.Unsupported++
-		r.s.Unresolved++
-		return
+	lines := bytes.SplitN(src, []byte("\n"), 3)
+	for _, line := range lines[:min(2, len(lines))] {
+		if len(line) == 0 || line[0] != '#' {
+			continue
+		}
+		if m := pep263Re.FindSubmatch(line); m != nil {
+			switch pythonCodec(string(m[1])) {
+			case "utf_8":
+				return string(src), utf8.Valid(src)
+			case "ascii":
+				return string(src), isASCII(src)
+			}
+			return "", false
+		}
 	}
-	for _, line := range logicalLines(text) {
-		r.line(strings.TrimSpace(stripComment(line)), file, depth)
-	}
+	return string(src), utf8.Valid(src)
 }
 
-// logicalLines joins the lines of text that end in a backslash with the one
-// after, as pip does; a comment line ends the join.
-func logicalLines(text string) []string {
+// pythonCodec is the codec of Python that an encoding name finds, for the
+// two that read text as cops does, or "": the name is normalised as
+// encodings.normalize_encoding does it and looked up in encodings.aliases.
+func pythonCodec(name string) string {
+	var b strings.Builder
+	punct := false
+	for _, c := range strings.ToLower(name) {
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' {
+			if punct && b.Len() > 0 {
+				b.WriteByte('_')
+			}
+			b.WriteRune(c)
+			punct = false
+		} else {
+			punct = true
+		}
+	}
+	switch b.String() {
+	case "utf_8", "utf8", "u8", "utf", "utf8_ucs2", "utf8_ucs4", "cp65001", "csutf8", "utf_8_sig", "utf8_sig":
+		return "utf_8"
+	case "ascii", "646", "ansi_x3.4_1968", "ansi_x3.4_1986", "ansi_x3_4_1968", "cp367", "csascii", "ibm367",
+		"iso646_us", "iso_646.irv_1991", "iso_ir_6", "us", "us_ascii":
+		return "ascii"
+	}
+	return ""
+}
+
+func isASCII(b []byte) bool {
+	for _, c := range b {
+		if c >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// pythonSpace says whether Python takes r for white space (str.isspace, and
+// \s of a str pattern): Go's white space and the four separators \x1c to \x1f.
+func pythonSpace(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f }
+
+// pythonStrip is Python's str.strip().
+func pythonStrip(s string) string { return strings.TrimFunc(s, pythonSpace) }
+
+// pythonLines splits text as Python's str.splitlines does: at "\r\n" and at
+// each of \n \r \v \f \x1c \x1d \x1e U+0085 U+2028 U+2029.
+func pythonLines(text string) []string {
+	var out []string
+	start := 0
+	for i := 0; i < len(text); {
+		r, n := utf8.DecodeRuneInString(text[i:])
+		switch r {
+		case '\n', '\v', '\f', 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029:
+			out = append(out, text[start:i])
+			i += n
+			start = i
+		case '\r':
+			out = append(out, text[start:i])
+			i += n
+			if i < len(text) && text[i] == '\n' {
+				i++
+			}
+			start = i
+		default:
+			i += n
+		}
+	}
+	if start < len(text) {
+		out = append(out, text[start:])
+	}
+	return out
+}
+
+// commentLine says whether a line is a comment, as COMMENT_RE.match does:
+// '#' after nothing but white space.
+func commentLine(line string) bool {
+	return strings.HasPrefix(strings.TrimLeftFunc(line, pythonSpace), "#")
+}
+
+// logicalLines joins the lines that end in a backslash with the one after,
+// dropping the backslashes at both ends of each, and a comment line ends the
+// join (join_lines).
+func logicalLines(lines []string) []string {
 	var out, cur []string
-	for _, line := range strings.Split(text, "\n") {
-		comment := strings.HasPrefix(strings.TrimLeft(line, " \t"), "#")
+	for _, line := range lines {
+		comment := commentLine(line)
 		if !strings.HasSuffix(line, "\\") || comment {
 			if comment {
 				line = " " + line // so that it is read as a comment after what it joins
@@ -111,54 +175,16 @@ func logicalLines(text string) []string {
 }
 
 // stripComment cuts a line at the first '#' that starts it or follows white
-// space. A '#' in a URL (#egg=name) does not.
+// space (ignore_comments, COMMENT_RE). A '#' in a URL (#egg=name) does not.
 func stripComment(line string) string {
-	for i := 0; i < len(line); i++ {
-		if line[i] == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
+	prev := ' '
+	for i, r := range line {
+		if r == '#' && (i == 0 || pythonSpace(prev)) {
 			return line[:i]
 		}
+		prev = r
 	}
 	return line
-}
-
-func (r *reqReader) line(line, file string, depth int) {
-	if line == "" {
-		return
-	}
-	if len(line) > maxReqLine {
-		r.s.Unresolved++
-		return
-	}
-	line = strings.ReplaceAll(line, "\t", " ")
-	if strings.HasPrefix(line, "-") {
-		r.option(line, file, depth)
-		return
-	}
-	if i := strings.Index(line, " --"); i >= 0 {
-		line = strings.TrimSpace(line[:i]) // --hash and the options of one requirement
-	}
-	head, _, _ := strings.Cut(line, ";")
-	head = strings.TrimSpace(head)
-	if head == "" {
-		r.s.Unresolved++ // a marker with no requirement before it
-		return
-	}
-	if directReference(head) {
-		r.s.NotRegistry++
-		return
-	}
-	m := reqRe.FindStringSubmatch(head)
-	if m == nil {
-		r.s.Unresolved++
-		return
-	}
-	ver := pinOf(m[2])
-	if _, err := parseVersionIn(ecosystemPyPI, ver); err != nil {
-		r.s.Unresolved++
-		return
-	}
-	name := normalizeName(ecosystemPyPI, m[1])
-	r.out = append(r.out, Package{Ecosystem: ecosystemPyPI, Name: name, Version: ver, PURL: purlOf(ecosystemPyPI, name, ver), File: file})
 }
 
 // directReference says whether a requirement is not asked of the index: a URL
@@ -211,59 +237,348 @@ func pinOf(spec string) string {
 	return pin
 }
 
-func (r *reqReader) option(line, file string, depth int) {
-	name, arg := splitOption(line)
-	switch name {
-	case "-r", "--requirement":
-		r.include(arg, file, depth)
-	case "-e", "--editable":
-		r.s.NotRegistry++
-	case "-c", "--constraint", "-i", "--index-url", "--extra-index-url", "--no-index", "-f", "--find-links",
-		"--trusted-host", "--pre", "--prefer-binary", "--only-binary", "--no-binary", "--require-hashes",
-		"--use-feature", "--use-deprecated":
-		// Narrows or points: no package.
-	default:
-		r.s.Unresolved++
-	}
+// pipLongOptions are the long options of a line of a requirements file
+// (SUPPORTED_OPTIONS and SUPPORTED_OPTIONS_REQ), and whether each takes a
+// value. Any other option makes pip refuse the file.
+var pipLongOptions = map[string]bool{
+	"--index-url": true, "--pypi-url": true, "--extra-index-url": true, "--no-index": false,
+	"--constraint": true, "--requirement": true, "--editable": true, "--find-links": true,
+	"--no-binary": true, "--only-binary": true, "--prefer-binary": false,
+	"--require-hashes": false, "--no-require-hashes": false, "--pre": false,
+	"--all-releases": true, "--only-final": true, "--trusted-host": true, "--use-feature": true,
+	"--hash": true, "--config-settings": true,
 }
 
-// splitOption splits an option line into the option and its argument:
-// "--name=arg", "--name arg", "-n arg" and "-narg".
-func splitOption(line string) (name, arg string) {
-	if strings.HasPrefix(line, "--") {
-		i := strings.IndexAny(line, "= ")
-		if i < 0 {
-			return line, ""
+// pipShortOptions are the short options, each the same as a long one. All of
+// them take a value.
+var pipShortOptions = map[byte]string{
+	'i': "--index-url", 'c': "--constraint", 'r': "--requirement", 'e': "--editable", 'f': "--find-links", 'C': "--config-settings",
+}
+
+// pipLine is a line of a requirements file as pip parses it (parse_line):
+// the requirement, and the files and editables its options name.
+type pipLine struct {
+	args                                 string
+	requirements, constraints, editables []string
+}
+
+// parsePipLine parses a line as pip does. The requirement ends before the
+// first word that starts with '-', words being split at a space and nothing
+// else (break_args_options); the rest is split as a shell would (shlex.split)
+// and read by optparse, where a long option may be cut to any start that no
+// other option shares. It says false where pip refuses the line.
+func parsePipLine(line string) (pipLine, bool) {
+	l := pipLine{args: line}
+	tokens := strings.Split(line, " ")
+	var rest string
+	for i, tok := range tokens {
+		if strings.HasPrefix(tok, "-") {
+			l.args, rest = strings.Join(tokens[:i], " "), strings.Join(tokens[i:], " ")
+			break
 		}
-		return line[:i], strings.TrimSpace(line[i+1:])
 	}
-	if len(line) < 2 {
-		return line, ""
+	words, ok := shellWords(rest)
+	if !ok {
+		return pipLine{}, false
 	}
-	return line[:2], strings.TrimSpace(line[2:])
+	for i := 0; i < len(words); i++ {
+		w := words[i]
+		var name, value string
+		given := false
+		switch {
+		case w == "--":
+			return l, true // what follows is not an option
+		case strings.HasPrefix(w, "--"):
+			n, v, eq := strings.Cut(w, "=")
+			if name, ok = longOption(n); !ok || (!pipLongOptions[name] && eq) {
+				return pipLine{}, false
+			}
+			if !pipLongOptions[name] {
+				continue // a flag
+			}
+			value, given = v, eq
+		case len(w) > 1 && w[0] == '-':
+			if name, ok = pipShortOptions[w[1]]; !ok {
+				return pipLine{}, false
+			}
+			value, given = w[2:], len(w) > 2
+		default:
+			continue // a word that is not an option, which pip passes over
+		}
+		if !given {
+			if i+1 >= len(words) {
+				return pipLine{}, false
+			}
+			i++
+			value = words[i]
+		}
+		switch name {
+		case "--requirement":
+			l.requirements = append(l.requirements, value)
+		case "--constraint":
+			l.constraints = append(l.constraints, value)
+		case "--editable":
+			l.editables = append(l.editables, value)
+		}
+	}
+	return l, true
+}
+
+// longOption is the option a long option names, whole or cut short, as
+// optparse finds it.
+func longOption(n string) (string, bool) {
+	if _, ok := pipLongOptions[n]; ok {
+		return n, true
+	}
+	found := ""
+	for opt := range pipLongOptions {
+		if strings.HasPrefix(opt, n) {
+			if found != "" {
+				return "", false // more than one
+			}
+			found = opt
+		}
+	}
+	return found, found != ""
+}
+
+// shellWords splits s as Python's shlex.split does: at a space, a tab, "\r" or
+// "\n", with quotes and backslashes. It says false for an open quote or a
+// backslash at the end.
+func shellWords(s string) ([]string, bool) {
+	var out []string
+	var word strings.Builder
+	inWord := false
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; c {
+		case ' ', '\t', '\r', '\n':
+			if inWord {
+				out = append(out, word.String())
+				word.Reset()
+				inWord = false
+			}
+		case '\\':
+			if i+1 >= len(s) {
+				return nil, false
+			}
+			i++
+			word.WriteByte(s[i])
+			inWord = true
+		case '\'':
+			j := strings.IndexByte(s[i+1:], '\'')
+			if j < 0 {
+				return nil, false
+			}
+			word.WriteString(s[i+1 : i+1+j])
+			i += j + 1
+			inWord = true
+		case '"':
+			closed := false
+			for i++; i < len(s); i++ {
+				if s[i] == '"' {
+					closed = true
+					break
+				}
+				if s[i] == '\\' && i+1 < len(s) && (s[i+1] == '"' || s[i+1] == '\\') {
+					i++ // in double quotes a backslash escapes only these two
+				}
+				word.WriteByte(s[i])
+			}
+			if !closed {
+				return nil, false
+			}
+			inWord = true
+		default:
+			word.WriteByte(c)
+			inWord = true
+		}
+	}
+	if inWord {
+		out = append(out, word.String())
+	}
+	return out, true
+}
+
+// What a line of a requirements file says.
+type reqKind int
+
+const (
+	reqPackage reqKind = iota
+	reqUnresolved
+	reqNotRegistry
+	reqInclude
+)
+
+// reqEntry is one line of a requirements file that says something.
+type reqEntry struct {
+	kind          reqKind
+	name, version string // of a package
+	ref           string // the file an include names
+	constraint    bool   // the include is of a constraints file
+	always        bool   // it counts in a constraints file too: an option line, or one pip refuses
+}
+
+// reqFile is a requirements file, read line by line.
+type reqFile struct {
+	entries     []reqEntry
+	unsupported bool // its text is not one cops decodes as pip does
+}
+
+// parseRequirements reads a requirements file as pip preprocesses it
+// (preprocess): lines split as Python splits them, joined by a backslash,
+// comments cut and white space stripped as Python strips it.
+func parseRequirements(src []byte) *reqFile {
+	text, ok := requirementsText(src)
+	if !ok {
+		return &reqFile{unsupported: true}
+	}
+	f := &reqFile{}
+	for _, line := range logicalLines(pythonLines(text)) {
+		if e, ok := requirementLine(pythonStrip(stripComment(line))); ok {
+			f.entries = append(f.entries, e)
+		}
+	}
+	return f
+}
+
+// requirementLine reads one line (handle_line). A line pip refuses makes it
+// refuse the file, and is counted as unresolved. A line of options names the
+// file of its first -r, or else of its first -c, and the other options say
+// nothing of a package (_parse_and_recurse); on a requirement line they are
+// the requirement's own. A requirement with -e is editable, so not from the
+// index. A requirement with a ${NAME} is unresolved: pip puts the value of
+// that variable on the machine that installs in its place
+// (expand_env_variables), and that value is not in the file. A variable in an
+// option that says where packages come from (an index with a token in it, as
+// pip's documentation shows) names no package and is passed over.
+func requirementLine(line string) (reqEntry, bool) {
+	if line == "" {
+		return reqEntry{}, false
+	}
+	if len(line) > maxReqLine {
+		return reqEntry{kind: reqUnresolved, always: true}, true
+	}
+	l, ok := parsePipLine(line)
+	switch {
+	case !ok:
+		return reqEntry{kind: reqUnresolved, always: true}, true
+	case l.args == "" && len(l.editables) == 0:
+		switch {
+		case len(l.requirements) > 0:
+			return reqEntry{kind: reqInclude, ref: l.requirements[0], always: true}, true
+		case len(l.constraints) > 0:
+			return reqEntry{kind: reqInclude, ref: l.constraints[0], constraint: true, always: true}, true
+		}
+		return reqEntry{}, false
+	case len(l.editables) > 0:
+		return reqEntry{kind: reqNotRegistry}, true
+	case envVarRe.MatchString(line):
+		return reqEntry{kind: reqUnresolved}, true
+	}
+	return requirement(l.args), true
+}
+
+// requirement reads the requirement of a line. It is a package when it pins a
+// version with == or ===, without a wildcard; one that does not (a range, no
+// version, a requirement not understood) is unresolved. A marker after ';' is
+// not evaluated, so the package counts whether or not the marker holds on the
+// machine that installs it. A URL, a VCS address and a path are not from the
+// index.
+func requirement(args string) reqEntry {
+	head, _, _ := strings.Cut(args, ";")
+	head = pythonStrip(head)
+	switch {
+	case head == "":
+		return reqEntry{kind: reqUnresolved} // a marker with no requirement before it
+	case directReference(head):
+		return reqEntry{kind: reqNotRegistry}
+	}
+	m := reqRe.FindStringSubmatch(head)
+	if m == nil {
+		return reqEntry{kind: reqUnresolved}
+	}
+	ver := pinOf(m[2])
+	if _, err := parseVersionIn(ecosystemPyPI, ver); err != nil {
+		return reqEntry{kind: reqUnresolved}
+	}
+	return reqEntry{kind: reqPackage, name: normalizeName(ecosystemPyPI, m[1]), version: ver}
+}
+
+// requirementsPackages reads a requirements file as pip reads it.
+//
+// -r names another file, below the scan root, that is read as part of this
+// one; -c names a constraints file, whose requirements only narrow what a
+// requirement may be and add no package, but whose -r adds the packages of
+// the file it names, as pip reads that file as requirements. Each file is
+// read once in each of the two ways, down to maxReqDepth files deep and
+// maxReqInclude files in all; a package of it names that file. A file that
+// cannot be followed, or one over those limits, is counted as unresolved.
+func requirementsPackages(src []byte, file string, sib readSibling, s *Summary) []Package {
+	r := &reqReader{sib: sib, s: s, seen: map[reqSeen]bool{{file, false}: true}}
+	r.file(parseRequirements(src), file, 0, false)
+	return r.out
+}
+
+type reqSeen struct {
+	file       string
+	constraint bool
+}
+
+type reqReader struct {
+	sib      readSibling
+	s        *Summary
+	seen     map[reqSeen]bool // the files read, by their path and the way they were read
+	includes int              // the files asked for
+	out      []Package
+}
+
+// file takes what the lines of one file say; of a constraints file, only its
+// options.
+func (r *reqReader) file(f *reqFile, file string, depth int, constraint bool) {
+	if f.unsupported {
+		r.s.Unsupported++
+		r.s.Unresolved++
+		return
+	}
+	for _, e := range f.entries {
+		if constraint && !e.always {
+			continue
+		}
+		switch e.kind {
+		case reqPackage:
+			r.out = append(r.out, Package{Ecosystem: ecosystemPyPI, Name: e.name, Version: e.version, PURL: purlOf(ecosystemPyPI, e.name, e.version), File: file})
+		case reqUnresolved:
+			r.s.Unresolved++
+		case reqNotRegistry:
+			r.s.NotRegistry++
+		case reqInclude:
+			r.include(e.ref, e.constraint, file, depth)
+		}
+	}
 }
 
 // include reads the file ref names, below the folder of from.
-func (r *reqReader) include(ref, from string, depth int) {
+func (r *reqReader) include(ref string, constraint bool, from string, depth int) {
 	rel, ok := siblingPath(from, ref)
+	key := reqSeen{rel, constraint}
 	switch {
 	case !ok || r.sib == nil:
 		r.s.Unresolved++
 		return
-	case r.seen[rel]:
+	case r.seen[key]:
 		return
 	case depth+1 > maxReqDepth, r.includes >= maxReqInclude:
 		r.s.Unresolved++
 		return
 	}
-	r.seen[rel] = true
+	r.seen[key] = true
 	r.includes++
 	src, ok := r.sib(rel, r.s)
 	if !ok {
 		r.s.Unresolved++
 		return
 	}
-	r.file(src, rel, depth+1)
+	r.file(parseRequirements(src), rel, depth+1, constraint)
 }
 
 // siblingPath is the path, below the scan root, of the file ref names from the

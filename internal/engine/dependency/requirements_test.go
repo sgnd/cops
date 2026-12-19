@@ -66,10 +66,12 @@ func TestRequirementsTxt(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("packages = %v\nwant %v", got, want)
 	}
-	// Not pinned: d (>=), e (none), f (~=), g (a wildcard). Not from the
-	// index: -e twice, a direct reference, a VCS URL, a path and a file URL.
-	if s.Unresolved != 4 || s.NotRegistry != 6 {
-		t.Errorf("unresolved %d, not_registry %d; want 4 and 6", s.Unresolved, s.NotRegistry)
+	// Not pinned: d (>=), e (none), f (~=), g (a wildcard); and the
+	// constraints file, which is not there, so the files its -r would add are
+	// not known. Not from the index: -e twice, a direct reference, a VCS URL,
+	// a path and a file URL.
+	if s.Unresolved != 5 || s.NotRegistry != 6 {
+		t.Errorf("unresolved %d, not_registry %d; want 5 and 6", s.Unresolved, s.NotRegistry)
 	}
 	var s2 Summary
 	pkgs := requirementsPackages([]byte("Fake_B[x]==2.0.0rc1\n"), "sub/requirements.txt", nil, &s2)
@@ -93,7 +95,6 @@ func TestRequirementsLinesAndForms(t *testing.T) {
 		"a marker, no space":                {"fake-a==1.0;python_version<'3'\n", []string{"fake-a@1.0"}, 0},
 		"a marker with a ;":                 {"fake-a==1.0 ; extra == 'x;y'\n", []string{"fake-a@1.0"}, 0},
 		"a hash after":                      {"fake-a==1.0 --hash=sha256:abc\n", []string{"fake-a@1.0"}, 0},
-		"a hash, then a tab":                {"fake-a==1.0\t--hash=sha256:abc\n", []string{"fake-a@1.0"}, 0},
 		"a continuation":                    {"fake-a\\\n==1.0\n", []string{"fake-a@1.0"}, 0},
 		"a comment line in a continuation":  {"fake-a==1.0 \\\n# between\nfake-b==2.0\n", []string{"fake-a@1.0", "fake-b@2.0"}, 0},
 		"a # in a URL":                      {"git+https://git.example.invalid/x.git#egg=fake-x\n", nil, 0},
@@ -229,4 +230,120 @@ func FuzzRequirementsPackages(f *testing.F) {
 			}
 		}
 	})
+}
+
+// pip splits a file into lines with Python's str.splitlines, which breaks a
+// line at more than "\n" (pip/_internal/req/req_file.py, preprocess). Each
+// break hides the requirement after it from a reader that splits on "\n"
+// alone, after a comment, an option or a marker.
+func TestRequirementsLineBreaksOfPython(t *testing.T) {
+	for _, brk := range []string{"\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\u0085", "\u2028", "\u2029"} {
+		for _, src := range []string{
+			"# pinned" + brk + "fake-py==1.0\n",
+			"fake-ok==2.0 --hash=sha256:abc" + brk + "fake-py==1.0",
+			"fake-ok==2.0 ; python_version>'3'" + brk + "fake-py==1.0",
+			"fake-ok==2.0 # note" + brk + "fake-py==1.0",
+		} {
+			got, s, _ := reqPkgs(t, src, nil)
+			if !slices.Contains(got, "fake-py@1.0") || s.Unresolved != 0 {
+				t.Errorf("%q: %v, %d unresolved; want fake-py@1.0 and 0", src, got, s.Unresolved)
+			}
+		}
+	}
+	// \x1f is white space to Python, not a line break: it is stripped from
+	// the ends of a line and starts a comment, as a space does.
+	for src, want := range map[string][]string{
+		"\x1ffake-py==1.0\x1f\n":                 {"fake-py@1.0"},
+		"fake-py==1.0\x1f# fake-no==2.0\n":       {"fake-py@1.0"},
+		"fake-py==1.0\u00a0# x\n":                {"fake-py@1.0"},
+		"\u3000# fake-no==2.0\\\nfake-py==1.0\n": {"fake-py@1.0"},
+	} {
+		got, s, _ := reqPkgs(t, src, nil)
+		if !slices.Equal(got, want) || s.Unresolved != 0 {
+			t.Errorf("%q: %v, %d unresolved; want %v", src, got, s.Unresolved, want)
+		}
+	}
+}
+
+// pip reads the options of a line with shlex and optparse: every option of
+// the line counts, a long option may be cut short, and the requirement ends
+// at the first word that starts with "-", words being split by a space only.
+func TestRequirementsOptionsAsPipReadsThem(t *testing.T) {
+	files := map[string]string{"base.txt": "fake-base==1.0\n", "more.txt": "fake-more==2.0\n", "con.txt": "fake-con==3.0\n-r base.txt\n"}
+	for name, c := range map[string]struct {
+		src  string
+		want []string
+		unr  int
+	}{
+		"-r after another option":            {"--pre -r base.txt\n", []string{"fake-base@1.0"}, 0},
+		"-r after an option with a value":    {"--index-url https://pypi.example.invalid/simple -r base.txt\n", []string{"fake-base@1.0"}, 0},
+		"a cut long option":                  {"--requirem base.txt\n--requirement=more.txt\n", []string{"fake-base@1.0", "fake-more@2.0"}, 0},
+		"an ambiguous long option":           {"--req base.txt\n", nil, 1},
+		"a quoted file":                      {"-r 'base.txt'\n-r \"more.txt\"\n", []string{"fake-base@1.0", "fake-more@2.0"}, 0},
+		"an open quote":                      {"-r 'base.txt\n", nil, 1},
+		"only the first -r of a line":        {"-r base.txt -r more.txt\n", []string{"fake-base@1.0"}, 0},
+		"-r before -c on one line":           {"-c con.txt -r more.txt\n", []string{"fake-more@2.0"}, 0},
+		"a -r in a constraints file":         {"-c con.txt\n", []string{"fake-base@1.0"}, 0},
+		"a constraint, then a requirement":   {"-c base.txt\n-r base.txt\n", []string{"fake-base@1.0"}, 0},
+		"a -r on a requirement line":         {"fake-a==1.0 -r base.txt\n", []string{"fake-a@1.0"}, 0},
+		"an option pip does not know":        {"fake-a==1.0 --bogus\n", nil, 1},
+		"an option without its value":        {"fake-a==1.0 --hash\n", nil, 1},
+		"a value given to a flag":            {"--pre=yes\n", nil, 1},
+		"a single dash ends the requirement": {"fake-a==1.0 -C x=y\n", []string{"fake-a@1.0"}, 0},
+		"an editable on a requirement line":  {"fake-a==1.0 -e ./x\n", nil, 0},
+		"a tab is not a space to pip":        {"fake-a==1.0\t--hash=sha256:abc\n", nil, 1},
+		"-- ends the options":                {"--pre -- -r base.txt\n", nil, 0},
+	} {
+		got, s, _ := reqPkgs(t, c.src, files)
+		if !slices.Equal(got, c.want) || s.Unresolved != c.unr {
+			t.Errorf("%s: %v, %d unresolved; want %v, %d", name, got, s.Unresolved, c.want, c.unr)
+		}
+	}
+}
+
+// pip replaces ${NAME} by the variable of the machine that installs
+// (expand_env_variables): what the line then says is not in the file.
+func TestRequirementsEnvironmentVariables(t *testing.T) {
+	for name, c := range map[string]struct {
+		src  string
+		want []string
+		unr  int
+	}{
+		"a whole requirement":          {"${FAKE_REQ}\n", nil, 1},
+		"in the marker":                {"fake-a==1.0 ; ${FAKE_MARKER}\n", nil, 1},
+		"in a comment":                 {"fake-a==1.0 # ${FAKE}\n", []string{"fake-a@1.0"}, 0},
+		"lower case is not a variable": {"fake-a==1.0 ; extra == '${lower}'\n", []string{"fake-a@1.0"}, 0},
+		"in an index address":          {"--index-url https://${FAKE_TOKEN}@pypi.example.invalid/simple\nfake-a==1.0\n", []string{"fake-a@1.0"}, 0},
+	} {
+		got, s, _ := reqPkgs(t, c.src, nil)
+		if !slices.Equal(got, c.want) || s.Unresolved != c.unr {
+			t.Errorf("%s: %v, %d unresolved; want %v, %d", name, got, s.Unresolved, c.want, c.unr)
+		}
+	}
+}
+
+// pip decodes a file by its byte order mark, then by a PEP 263 line in the
+// first two lines, then as UTF-8 (_decode_req_file). A file in another
+// encoding is not read.
+func TestRequirementsEncodings(t *testing.T) {
+	for name, c := range map[string]struct {
+		src         string
+		want        []string
+		unsupported int
+	}{
+		"UTF-8 by its name":        {"# -*- coding: utf-8 -*-\nfake-a==1.0\n", []string{"fake-a@1.0"}, 0},
+		"UTF-8, another spelling":  {"#!x\n# vim: set fileencoding=UTF8 :\nfake-a==1.0\n", []string{"fake-a@1.0"}, 0},
+		"ASCII with ASCII text":    {"# coding: us-ascii\nfake-a==1.0\n", []string{"fake-a@1.0"}, 0},
+		"ASCII with other bytes":   {"# coding: ascii\nfake-a==1.0 # \u00e9\n", nil, 1},
+		"Latin-1":                  {"# coding: latin-1\nfake-a==1.0\n", nil, 1},
+		"UTF-7":                    {"# coding=utf-7\nfake-a==1.0\n", nil, 1},
+		"a name on the third line": {"#\n#\n# coding: utf-7\nfake-a==1.0\n", []string{"fake-a@1.0"}, 0},
+		"a name not in a comment":  {"fake-a==1.0 # coding: utf-7\n", []string{"fake-a@1.0"}, 0},
+		"a BOM wins over the name": {"\ufeff# coding: utf-7\nfake-a==1.0\n", []string{"fake-a@1.0"}, 0},
+	} {
+		got, s, _ := reqPkgs(t, c.src, nil)
+		if !slices.Equal(got, c.want) || s.Unsupported != c.unsupported {
+			t.Errorf("%s: %v, %d unsupported; want %v, %d", name, got, s.Unsupported, c.want, c.unsupported)
+		}
+	}
 }
