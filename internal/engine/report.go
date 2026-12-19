@@ -11,17 +11,21 @@ import (
 // contract; fields are only added, never renamed or removed:
 //
 //	{
-//	  "failed": true,
+//	  "failed": false,
 //	  "skipped": ["code", "tls"],
 //	  "kinds": [
 //	    {"kind": "secret", "status": "ok", "reason": "",
 //	     "counts": {"binary": 1, "files": 40},
 //	     "engines": [{"name": "secret", "status": "ok", "reason": "",
 //	                  "counts": {"binary": 1, "files": 40}}]},
-//	    {"kind": "code", "status": "failed", "reason": "no engine covers this kind",
-//	     "counts": {}, "engines": []}
+//	    {"kind": "code", "status": "skipped", "reason": "not asked for in this run",
+//	     "counts": {}, "engines": []},
+//	    {"kind": "tls", "status": "skipped",
+//	     "reason": "the engine needs the network and the run is offline",
+//	     "counts": {}, "engines": [ ... ]}
 //	  ],
-//	  "findings": [ ... ]
+//	  "findings": [ ... ],
+//	  "not_asked": ["code"]
 //	}
 //
 // "kinds" has every kind of the closed list, in its fixed order. "engines"
