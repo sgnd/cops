@@ -45,9 +45,7 @@ func Default(r engine.Report) Verdict {
 	}
 	fail(RuleFailed, r.Failed())
 	fail(RuleIncomplete, len(r.Incomplete()) > 0)
-	fail(RuleSkipped, slices.ContainsFunc(r.Kinds, func(k engine.KindReport) bool {
-		return k.Status == engine.StatusSkipped && k.Reason != engine.ReasonNotAsked
-	}))
+	fail(RuleSkipped, len(r.AskedSkipped()) > 0)
 	fail(RuleSecret, found(func(f finding.Finding) bool { return f.Kind == finding.KindSecret }))
 	fail(RuleSeverity, found(func(f finding.Finding) bool { return f.Severity >= finding.SeverityHigh }))
 	fail(RuleExploited, found(func(f finding.Finding) bool { return f.KEV }))

@@ -26,7 +26,7 @@ func runRedCheck(c call) (Result, *out.Error) {
 	if uerr != nil {
 		return Result{}, uerr
 	}
-	kinds, uerr := f.kinds(redKinds, redPlanned)
+	kinds, leftOut, uerr := f.kinds(redKinds, redPlanned)
 	if uerr != nil {
 		return Result{}, uerr
 	}
@@ -46,7 +46,7 @@ func runRedCheck(c call) (Result, *out.Error) {
 			return Result{}, out.NeedsPerson("not confirmed, so nothing was sent")
 		}
 	}
-	return runCheck(TeamRed, host, false, f, kinds, redPlanned, nil,
+	return runCheck(TeamRed, host, false, f, kinds, leftOut, redPlanned, nil,
 		newExposure(exposure.Config{OnlyLoopback: own}))
 }
 

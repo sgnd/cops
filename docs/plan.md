@@ -42,7 +42,7 @@ There is no release yet. You build cops from source with Go and `make build`; th
 - A blue check makes no network call. Without advisory data on the machine it fetches none: the package check is skipped, and the gate fails and says how to get the data.
 - A red check of your own machine runs at once. For any other host, a person types the host name at the terminal to say the test is allowed. A program that runs cops gets `NEEDS_PERSON`, and nothing is sent.
 - The answer is one pass or fail: exit code 0 means passed, 9 failed. The gate fails on any secret, on a finding of severity high or critical, on a vulnerability known to be exploited, and on a kind that was asked for and could not be checked in full. A check that did not finish is never reported as clean.
-- A person at a terminal gets text; a program gets one JSON answer. The answer lists each kind it was asked to check, with how it went, and the kinds that are not built yet.
+- A person at a terminal gets text; a program gets one JSON answer. The answer lists each kind it was asked to check, with how it went, the kinds left out with `--skip`, and the kinds that are not built yet.
 - The value of a found secret is never printed or stored. The finding holds its kind, its place and a keyed fingerprint.
 - A finding comes with a fix in words, such as the version to upgrade to. When the advisory lists no fixed version, the finding says so.
 - Every other command that `cops schema` lists already has its safety tier, and answers `NOT_BUILT` until it is built. `cops version` works too. The tier says what an agent may do: writing a waiver, for example, is for a person only.
