@@ -15,12 +15,13 @@ var errMaven = errors.New("dependency engine: a pom.xml file does not parse")
 
 // The limits of a pom.
 const (
-	maxMavenDepth   = 64      // elements inside elements
-	maxMavenText    = 4 << 10 // bytes of a coordinate, a version or a property
-	maxMavenParents = 16      // poms above one, followed through <parent>
-	maxMavenExpand  = 10      // properties inside properties
-	maxMavenSteps   = 1000    // properties replaced in one value
-	maxMavenValue   = 4 << 10 // bytes of a value once its properties are replaced
+	maxMavenDepth        = 64      // elements inside elements
+	maxMavenText         = 4 << 10 // bytes of a coordinate, a version or a property
+	maxMavenParents      = 16      // poms above one, followed through <parent>
+	maxMavenExpand       = 10      // properties inside properties
+	maxMavenSteps        = 1000    // properties replaced in one value
+	maxMavenValue        = 4 << 10 // bytes of a value once its properties are replaced
+	maxMavenAlternatives = 16      // values one value may have, by the profiles that are active
 )
 
 var mavenCoordinateRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
@@ -32,9 +33,17 @@ func mavenCoordinate(s string) bool { return mavenCoordinateRe.MatchString(s) }
 type pomDoc struct {
 	group, artifact, version string
 	parent                   *pomParent
-	props, profileProps      map[string]string
-	deps, managed            []pomDep
+	main                     pomScope
+	profiles                 []*pomScope
 }
+
+// pomScope is what the pom itself, or one of its profiles, declares.
+type pomScope struct {
+	props         map[string]string
+	deps, managed []pomDep
+}
+
+func newPomScope() *pomScope { return &pomScope{props: map[string]string{}} }
 
 type pomParent struct {
 	group, artifact, version string
@@ -51,29 +60,51 @@ type pomDep struct {
 // There is no lockfile in Maven, so this is the nearest to one, and it reads
 // what a pom says and nothing a repository does: no dependency of a
 // dependency, no version a range or LATEST would pick, no BOM it imports.
+// What is not in the files is not known either: a property given with -D or
+// by a profile of settings.xml, which win over the pom's.
 //
-// A version is taken from <version>, or from <dependencyManagement> of the pom
-// or of a parent when there is none, with ${properties} replaced: those of
-// the pom and its parents (the nearer one wins), ${project.version} and its
-// forms, and the version and group of the parent. A parent is read when it is
-// a file below the scan root that <relativePath> names (../pom.xml by
-// default) and its coordinates are the ones <parent> gives, up to
-// maxMavenParents of them; the dependencies and the managed versions it holds
-// are inherited. A parent that is not read (it is in a repository, or is
-// not where it says) is counted as unresolved once, for what it may add.
-// The dependencies of a profile are read as if every profile were active, and
-// its properties only where the pom has none. Build plugins and their
-// dependencies are not read.
+// The rules are Maven's, read in maven-model-builder 3.9.9
+// (DefaultModelBuilder, DefaultModelNormalizer, DefaultProfileInjector,
+// DefaultInheritanceAssembler, DefaultDependencyManagementInjector) and
+// maven-model's ModelMerger:
 //
-// A dependency whose version is not known (none, a range, LATEST or RELEASE, a
-// property that is not defined or is not in a pom) is counted as unresolved
-// and not matched. A dependency of scope system is a file of the project: not
-// from a repository. A group, artifact or version out of shape is counted as
-// unresolved and is never kept.
+//   - A dependency declared twice in a pom's <dependencies> is the last one.
+//   - A profile that is active replaces, with what it declares, the pom's
+//     dependency, managed version and property of the same key. Which
+//     profiles are active is not known (a flag, a property, the JDK, the
+//     system or a file decides), so each declaration is one version the
+//     dependency may have, and each is reported: the pom's own and that of
+//     every profile. A value made of several properties takes each value of
+//     each, which may report a version no set of profiles gives, never
+//     leaving one out. A dependency with more than maxMavenAlternatives
+//     versions is unresolved.
+//   - A pom's own declaration wins over its parent's, and over the profiles
+//     of its parent.
+//   - A version is taken from <version>, or from the managed versions of the
+//     pom and its parents when there is none. A version managed twice in
+//     one list is the first or the last, by whether a parent or a profile
+//     manages versions too, so both are reported.
+//   - ${properties} are replaced: those of the poms and their profiles,
+//     ${project.version} and its forms, and the version and group of the
+//     parent.
+//
+// A parent is read when it is a file below the scan root that <relativePath>
+// names (../pom.xml by default) and its coordinates are the ones <parent>
+// gives, up to maxMavenParents of them. A parent that is not read (it is in a
+// repository, or is not where it says) is counted as unresolved once, for
+// what it may add. Build plugins and their dependencies are not read.
+//
+// A dependency with a version that is not known (none, a range, LATEST or
+// RELEASE, a property that is not defined or is not in a pom) is counted as
+// unresolved, and its other versions are still reported. A dependency of
+// scope system is a file of the project: not from a repository. A group,
+// artifact or version out of shape is counted as unresolved and is never
+// kept.
 //
 // A pom is read as XML with no document type, so that no entity is declared,
-// expanded or fetched; a pom that has one, that is not XML, is deeper than
-// maxMavenDepth or has a long coordinate or property is an error.
+// expanded or fetched; the entities of XHTML are known, as Maven's reader
+// knows them. A pom that has a document type, that is not XML, is deeper
+// than maxMavenDepth or has a long coordinate or property is an error.
 func mavenPackages(src []byte, file string, sib readSibling, s *Summary) ([]Package, error) {
 	leaf, err := parsePom(src)
 	if err != nil {
@@ -96,30 +127,76 @@ func mavenPackages(src []byte, file string, sib readSibling, s *Summary) ([]Pack
 	}
 	m := newMavenModel(chain)
 	var out []Package
-	for _, d := range m.dependencies() {
-		if d.scope == "system" || d.systemPath != "" {
-			s.NotRegistry++
-			continue
+	for _, decls := range declarations(chain, func(sc *pomScope) []pomDep { return sc.deps }, false) {
+		found, unresolved, notRegistry := m.versions(decls)
+		for _, p := range found {
+			name := p[0] + ":" + p[1]
+			out = append(out, Package{Ecosystem: ecosystemMaven, Name: name, Version: p[2], PURL: purlOf(ecosystemMaven, name, p[2]), File: file})
 		}
-		group, ok1 := m.expand(d.group)
-		artifact, ok2 := m.expand(d.artifact)
-		if !ok1 || !ok2 || !mavenCoordinate(group) || !mavenCoordinate(artifact) {
+		if unresolved {
 			s.Unresolved++
-			continue
 		}
-		raw := d.version
-		if raw == "" {
-			raw = m.managed[mavenKey(group, artifact, d.typ, d.classifier)]
+		if notRegistry {
+			s.NotRegistry++
 		}
-		ver, ok := m.expand(raw)
-		if _, err := parseVersionIn(ecosystemMaven, ver); !ok || err != nil || ver == "LATEST" || ver == "RELEASE" {
-			s.Unresolved++ // none, a range, a property that is not known, or a version out of shape
-			continue
-		}
-		name := group + ":" + artifact
-		out = append(out, Package{Ecosystem: ecosystemMaven, Name: name, Version: ver, PURL: purlOf(ecosystemMaven, name, ver), File: file})
 	}
 	return out, nil
+}
+
+// versions are the group, artifact and version of each declaration of one
+// dependency, each once, and whether one of them is not known or not from a
+// repository.
+func (m *mavenModel) versions(decls []pomDep) (found [][3]string, unresolved, notRegistry bool) {
+	add := func(p [3]string) {
+		switch {
+		case slices.Contains(found, p):
+		case len(found) >= maxMavenAlternatives:
+			unresolved = true
+		default:
+			found = append(found, p)
+		}
+	}
+	for _, d := range decls {
+		if d.scope == "system" || d.systemPath != "" {
+			notRegistry = true
+			continue
+		}
+		groups, ok1 := m.expand(d.group)
+		artifacts, ok2 := m.expand(d.artifact)
+		if !ok1 || !ok2 {
+			unresolved = true
+			continue
+		}
+		for _, group := range groups {
+			for _, artifact := range artifacts {
+				if !mavenCoordinate(group) || !mavenCoordinate(artifact) {
+					unresolved = true
+					continue
+				}
+				raws := []string{d.version}
+				if d.version == "" {
+					raws = m.managed[mavenKey(group, artifact, d.typ, d.classifier)]
+				}
+				if len(raws) == 0 {
+					unresolved = true // no version anywhere
+				}
+				for _, raw := range raws {
+					vers, ok := m.expand(raw)
+					if !ok {
+						unresolved = true // a property that is not known
+					}
+					for _, ver := range vers {
+						if _, err := parseVersionIn(ecosystemMaven, ver); err != nil || ver == "LATEST" || ver == "RELEASE" {
+							unresolved = true // none, a range, or a version out of shape
+							continue
+						}
+						add([3]string{group, artifact, ver})
+					}
+				}
+			}
+		}
+	}
+	return found, unresolved, notRegistry
 }
 
 // readParent reads the pom that cur names as its parent, or says nil.
@@ -175,114 +252,231 @@ func mavenKey(group, artifact, typ, classifier string) string {
 	return group + ":" + artifact + ":" + typ + ":" + classifier
 }
 
-// mavenModel is a pom put together with its parents: the properties, the
-// managed versions and the dependencies Maven sees.
+// mavenModel is a pom put together with its parents and its profiles: the
+// values each property may have, the managed versions and the dependencies.
 type mavenModel struct {
-	chain                    []*pomDoc // the pom first, then its parents
-	props                    map[string]string
-	managed                  map[string]string // by key, the version as written
 	group, artifact, version string
 	parent                   *pomParent
+	props                    map[string][]string // by name, each value it may have, as written
+	managed                  map[string][]string // by key, each version it may have, as written
+	expanded                 map[string]*expansion
+}
+
+// expansion is what a property expands to, worked out once.
+type expansion struct {
+	values       []string
+	depth, steps int  // properties inside properties, and properties replaced
+	ok           bool // false while it is worked out, so a name that leads back to itself has none
 }
 
 func newMavenModel(chain []*pomDoc) *mavenModel {
 	leaf := chain[0]
-	m := &mavenModel{chain: chain, props: map[string]string{}, managed: map[string]string{},
-		group: leaf.group, artifact: leaf.artifact, version: leaf.version, parent: leaf.parent}
+	m := &mavenModel{group: leaf.group, artifact: leaf.artifact, version: leaf.version, parent: leaf.parent,
+		props: map[string][]string{}, managed: map[string][]string{}, expanded: map[string]*expansion{}}
 	if p := leaf.parent; p != nil { // what a pom does not say, it has from its parent
 		m.group, m.version = cmpOr(m.group, p.group), cmpOr(m.version, p.version)
 	}
-	for i := len(chain) - 1; i >= 0; i-- { // the nearer pom overrides
-		for k, v := range chain[i].props {
-			m.props[k] = v
-		}
-	}
-	for _, d := range chain { // a profile's property only where there is none
-		for k, v := range d.profileProps {
-			if _, ok := m.props[k]; !ok {
-				m.props[k] = v
+	// A property is the one of the nearest pom that sets it, or that of a
+	// profile of that pom or of a pom nearer still.
+	for _, d := range chain {
+		for _, sc := range append([]*pomScope{&d.main}, d.profiles...) {
+			for name := range sc.props {
+				if _, done := m.props[name]; done {
+					continue
+				}
+				at := slices.IndexFunc(chain, func(d *pomDoc) bool { _, ok := d.main.props[name]; return ok })
+				upto := len(chain) - 1
+				if at >= 0 {
+					upto = at
+				}
+				var vals []string
+				for _, d := range chain[:upto+1] {
+					for _, p := range d.profiles {
+						if v, ok := p.props[name]; ok && !slices.Contains(vals, v) {
+							vals = append(vals, v)
+						}
+					}
+				}
+				if v := chain[max(at, 0)].main.props[name]; at >= 0 && !slices.Contains(vals, v) {
+					vals = append(vals, v)
+				}
+				m.props[name] = vals
 			}
 		}
 	}
-	for i := len(chain) - 1; i >= 0; i-- {
-		for _, md := range chain[i].managed {
-			group, ok1 := m.expand(md.group)
-			artifact, ok2 := m.expand(md.artifact)
-			if ok1 && ok2 {
-				m.managed[mavenKey(group, artifact, md.typ, md.classifier)] = md.version // as written
+	for _, decls := range declarations(chain, func(sc *pomScope) []pomDep { return sc.managed }, true) {
+		for _, md := range decls {
+			groups, ok1 := m.expand(md.group)
+			artifacts, ok2 := m.expand(md.artifact)
+			if !ok1 || !ok2 {
+				continue
+			}
+			for _, group := range groups {
+				for _, artifact := range artifacts {
+					k := mavenKey(group, artifact, md.typ, md.classifier)
+					if !slices.Contains(m.managed[k], md.version) {
+						m.managed[k] = append(m.managed[k], md.version) // as written
+					}
+				}
 			}
 		}
 	}
 	return m
 }
 
-// dependencies are those of the pom and of its parents; a dependency a pom
-// repeats from a parent is the pom's. A group or artifact that is a property
-// is replaced only when the dependency is looked at; the key here is raw.
-func (m *mavenModel) dependencies() []pomDep {
-	var out []pomDep
+// declarations are, for each key of a dependency, the declarations that may
+// be the one Maven builds with: that of the nearest pom that declares it, and
+// those of the profiles of that pom and of the poms nearer still; with no pom
+// that declares it, those of every profile. The key is the group and
+// artifact as written, as Maven merges poms before it replaces properties.
+// Of one list, the last declaration of a key is taken, or with all, each.
+func declarations(chain []*pomDoc, list func(*pomScope) []pomDep, all bool) [][]pomDep {
+	index := map[*pomScope]map[string][]pomDep{}
+	of := func(sc *pomScope, key string) []pomDep {
+		ix, ok := index[sc]
+		if !ok {
+			ix = map[string][]pomDep{}
+			for _, d := range list(sc) {
+				k := mavenKey(d.group, d.artifact, d.typ, d.classifier)
+				ix[k] = append(ix[k], d)
+			}
+			index[sc] = ix
+		}
+		ds := ix[key]
+		if !all && len(ds) > 1 {
+			ds = ds[len(ds)-1:]
+		}
+		return ds
+	}
+	var keys []string
 	seen := map[string]bool{}
-	for _, d := range m.chain {
-		for _, dep := range d.deps {
-			if k := mavenKey(dep.group, dep.artifact, dep.typ, dep.classifier); !seen[k] {
-				seen[k] = true
-				out = append(out, dep)
+	for _, d := range chain {
+		for _, sc := range append([]*pomScope{&d.main}, d.profiles...) {
+			for _, dep := range list(sc) {
+				if k := mavenKey(dep.group, dep.artifact, dep.typ, dep.classifier); !seen[k] {
+					seen[k] = true
+					keys = append(keys, k)
+				}
 			}
 		}
+	}
+	out := make([][]pomDep, 0, len(keys))
+	for _, k := range keys {
+		at := slices.IndexFunc(chain, func(d *pomDoc) bool { return len(of(&d.main, k)) > 0 })
+		upto := len(chain) - 1
+		if at >= 0 {
+			upto = at
+		}
+		var decls []pomDep
+		for _, d := range chain[:upto+1] {
+			for _, p := range d.profiles {
+				decls = append(decls, of(p, k)...)
+			}
+		}
+		if at >= 0 {
+			decls = append(decls, of(&chain[at].main, k)...)
+		}
+		out = append(out, decls)
 	}
 	return out
 }
 
-// expand replaces every ${name} of v by its value. It says false when a name
-// has none, when names lead back to themselves, or when it would take more
-// than maxMavenExpand levels, maxMavenSteps replacements or maxMavenValue
-// bytes: a few properties can be made to name each other to any size.
-func (m *mavenModel) expand(v string) (string, bool) {
-	steps := 0
-	return m.expandAt(v, 0, &steps)
+// expand replaces every ${name} of v by each value it may have, and returns
+// the values v may have. It says false when a name has none, when names lead
+// back to themselves, or when it would take more than maxMavenExpand levels,
+// maxMavenSteps replacements, maxMavenValue bytes or maxMavenAlternatives
+// values: a few properties can be made to name each other to any size.
+func (m *mavenModel) expand(v string) ([]string, bool) {
+	vals, _, _, ok := m.expandValue(v)
+	return vals, ok
 }
 
-func (m *mavenModel) expandAt(v string, level int, steps *int) (string, bool) {
-	if !strings.Contains(v, "${") {
-		return v, true
-	}
-	if level >= maxMavenExpand {
-		return "", false
-	}
-	var b strings.Builder
+func (m *mavenModel) expandValue(v string) (vals []string, depth, steps int, ok bool) {
+	vals = []string{""}
 	for {
 		i := strings.Index(v, "${")
 		if i < 0 {
-			b.WriteString(v)
 			break
 		}
 		j := strings.IndexByte(v[i:], '}')
 		if j < 0 {
-			return "", false
+			return nil, 0, 0, false
 		}
-		b.WriteString(v[:i])
-		if *steps++; *steps > maxMavenSteps {
-			return "", false
+		if vals, ok = joinValues(vals, []string{v[:i]}); !ok {
+			return nil, 0, 0, false
 		}
-		val, ok := m.lookup(v[i+2 : i+j])
-		if !ok {
-			return "", false
+		e := m.property(v[i+2 : i+j])
+		steps, depth = steps+1+e.steps, max(depth, e.depth+1)
+		if !e.ok || steps > maxMavenSteps || depth > maxMavenExpand {
+			return nil, 0, 0, false
 		}
-		if val, ok = m.expandAt(val, level+1, steps); !ok {
-			return "", false
-		}
-		b.WriteString(val)
-		if b.Len() > maxMavenValue {
-			return "", false
+		if vals, ok = joinValues(vals, e.values); !ok {
+			return nil, 0, 0, false
 		}
 		v = v[i+j+1:]
 	}
-	return b.String(), true
+	if vals, ok = joinValues(vals, []string{v}); !ok {
+		return nil, 0, 0, false
+	}
+	return vals, depth, steps, true
 }
 
-// lookup is the value of a property: one Maven gives every pom, or one the
-// poms set.
-func (m *mavenModel) lookup(name string) (string, bool) {
+// property is what the property name expands to, worked out once a model.
+func (m *mavenModel) property(name string) *expansion {
+	if e, ok := m.expanded[name]; ok {
+		return e
+	}
+	e := &expansion{}
+	m.expanded[name] = e
+	raws, ok := m.lookup(name)
+	if !ok {
+		return e
+	}
+	var vals []string
+	depth, steps := 0, 0
+	for _, raw := range raws {
+		vs, d, st, ok := m.expandValue(raw)
+		if !ok {
+			return e
+		}
+		for _, v := range vs {
+			if !slices.Contains(vals, v) {
+				vals = append(vals, v)
+			}
+		}
+		depth, steps = max(depth, d), max(steps, st)
+	}
+	if len(vals) > maxMavenAlternatives {
+		return e
+	}
+	*e = expansion{values: vals, depth: depth, steps: steps, ok: true}
+	return e
+}
+
+// joinValues is each of a followed by each of b, or false when there would be
+// more than maxMavenAlternatives of them or one longer than maxMavenValue.
+func joinValues(a, b []string) ([]string, bool) {
+	if len(a)*len(b) > maxMavenAlternatives {
+		return nil, false
+	}
+	out := make([]string, 0, len(a)*len(b))
+	for _, x := range a {
+		for _, y := range b {
+			v := x + y
+			if len(v) > maxMavenValue {
+				return nil, false
+			}
+			if !slices.Contains(out, v) {
+				out = append(out, v)
+			}
+		}
+	}
+	return out, true
+}
+
+// lookup is each value a property may have: one Maven gives every pom, or
+// those the poms and their profiles set.
+func (m *mavenModel) lookup(name string) ([]string, bool) {
 	var v string
 	switch name {
 	case "project.version", "pom.version", "version":
@@ -304,10 +498,10 @@ func (m *mavenModel) lookup(name string) (string, bool) {
 			v = m.parent.artifact
 		}
 	default:
-		val, ok := m.props[name]
-		return val, ok
+		vals, ok := m.props[name]
+		return vals, ok && len(vals) > 0
 	}
-	return v, v != ""
+	return []string{v}, v != ""
 }
 
 // parsePom reads one pom.
@@ -315,12 +509,14 @@ func parsePom(src []byte) (*pomDoc, error) {
 	src = bytes.TrimPrefix(src, []byte("\xef\xbb\xbf"))
 	d := xml.NewDecoder(bytes.NewReader(src))
 	d.CharsetReader = pomCharset
-	doc := &pomDoc{props: map[string]string{}, profileProps: map[string]string{}}
+	d.Entity = xml.HTMLEntity // the entities of XHTML, which MavenXpp3Reader defines
+	doc := &pomDoc{main: *newPomScope()}
 	var (
 		path     []string
 		text     strings.Builder
 		overlong bool
 		cur      *pomDep
+		curScope *pomScope
 		curKind  int
 		curDepth int
 		roots    int
@@ -348,9 +544,15 @@ func parsePom(src []byte) (*pomDoc, error) {
 			path = append(path, t.Name.Local)
 			text.Reset()
 			overlong = false
+			if slices.Equal(path, []string{"project", "profiles", "profile"}) {
+				doc.profiles = append(doc.profiles, newPomScope())
+			}
 			if t.Name.Local == "dependency" {
-				if kind := dependencyKind(path); kind != 0 {
-					cur, curKind, curDepth = &pomDep{}, kind, len(path)
+				if kind, inProfile := dependencyKind(path); kind != 0 {
+					cur, curKind, curDepth, curScope = &pomDep{}, kind, len(path), &doc.main
+					if inProfile {
+						curScope = doc.profiles[len(doc.profiles)-1]
+					}
 				}
 			}
 		case xml.CharData:
@@ -375,9 +577,9 @@ func parsePom(src []byte) (*pomDoc, error) {
 				cur.set(name, value)
 			} else if cur != nil && n == curDepth {
 				if curKind == dependencyDirect {
-					doc.deps = append(doc.deps, *cur)
+					curScope.deps = append(curScope.deps, *cur)
 				} else {
-					doc.managed = append(doc.managed, *cur)
+					curScope.managed = append(curScope.managed, *cur)
 				}
 				cur = nil
 			} else if tracked := doc.take(path, name, value); tracked && overlong {
@@ -402,18 +604,21 @@ const (
 
 // dependencyKind says what kind of dependency the element at path is, or 0
 // when it is none: a dependency of the project or of a profile, or one of
-// their dependencyManagement. A dependency of a plugin is none.
-func dependencyKind(path []string) int {
+// their dependencyManagement; and whether it is of a profile. A dependency of
+// a plugin is none.
+func dependencyKind(path []string) (int, bool) {
 	at := func(p ...string) bool { return slices.Equal(path, p) }
 	switch {
-	case at("project", "dependencies", "dependency"),
-		at("project", "profiles", "profile", "dependencies", "dependency"):
-		return dependencyDirect
-	case at("project", "dependencyManagement", "dependencies", "dependency"),
-		at("project", "profiles", "profile", "dependencyManagement", "dependencies", "dependency"):
-		return dependencyManaged
+	case at("project", "dependencies", "dependency"):
+		return dependencyDirect, false
+	case at("project", "profiles", "profile", "dependencies", "dependency"):
+		return dependencyDirect, true
+	case at("project", "dependencyManagement", "dependencies", "dependency"):
+		return dependencyManaged, false
+	case at("project", "profiles", "profile", "dependencyManagement", "dependencies", "dependency"):
+		return dependencyManaged, true
 	}
-	return 0
+	return 0, false
 }
 
 func (d *pomDep) set(name, value string) {
@@ -436,7 +641,8 @@ func (d *pomDep) set(name, value string) {
 }
 
 // take stores the value of the element at path when it is one the engine
-// reads (the pom's coordinates, its parent, its properties), and says so.
+// reads (the pom's coordinates, its parent, its properties and those of its
+// profiles), and says so.
 func (doc *pomDoc) take(path []string, name, value string) bool {
 	switch {
 	case len(path) == 2: // project/<name>
@@ -469,10 +675,10 @@ func (doc *pomDoc) take(path []string, name, value string) bool {
 		}
 		return true
 	case len(path) == 3 && path[1] == "properties":
-		doc.props[name] = value
+		doc.main.props[name] = value
 		return true
 	case len(path) == 5 && path[1] == "profiles" && path[2] == "profile" && path[3] == "properties":
-		doc.profileProps[name] = value
+		doc.profiles[len(doc.profiles)-1].props[name] = value
 		return true
 	}
 	return false

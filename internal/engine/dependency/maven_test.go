@@ -80,8 +80,10 @@ func TestMavenPom(t *testing.T) {
 		"<build><plugins><plugin><artifactId>fake-plugin</artifactId><dependencies>"+dep("fake-in-plugin", "9.9")+"</dependencies></plugin></plugins></build>",
 		"<profiles><profile><id>p</id><properties><only.in.profile>5.0</only.in.profile><fake.version>9.9.9</fake.version></properties><dependencies>"+
 			dep("fake-profile", "${only.in.profile}")+"</dependencies></profile></profiles>")
+	// fake-b and fake-c are 9.9.9 too: with the profile p active, its
+	// fake.version wins over the pom's.
 	want := []string{
-		g("fake-a", "1.2.3"), g("fake-b", "2.1.0"), g("fake-c", "2.1.0"), g("fake-d", "4.0.0"), g("fake-i", "1.0.0"),
+		g("fake-a", "1.2.3"), g("fake-b", "2.1.0"), g("fake-b", "9.9.9"), g("fake-c", "2.1.0"), g("fake-c", "9.9.9"), g("fake-d", "4.0.0"), g("fake-i", "1.0.0"),
 		g("fake-i2", "1.0.0"), g("fake-inherited", "8.0.0"), g("fake-l", "4.13"), g("fake-m", "7.7.7"),
 		g("fake-o", "1.0"), g("fake-own", "6.0.0"), g("fake-p", "5.5"), g("fake-profile", "5.0"),
 	}
@@ -273,9 +275,9 @@ func TestMavenEmptyPropertyBomb(t *testing.T) {
 // many dependencies could make cops build a megabyte for each.
 func TestMavenValueSizeIsLimited(t *testing.T) {
 	big := strings.Repeat("a", maxMavenValue/2+1)
-	m := newMavenModel([]*pomDoc{{props: map[string]string{"big": big}}})
-	if v, ok := m.expand("${big}"); !ok || v != big {
-		t.Errorf("one property of %d bytes: %d bytes, %v", len(big), len(v), ok)
+	m := newMavenModel([]*pomDoc{{main: pomScope{props: map[string]string{"big": big}}}})
+	if v, ok := m.expand("${big}"); !ok || len(v) != 1 || v[0] != big {
+		t.Errorf("one property of %d bytes: %v, %v", len(big), len(v), ok)
 	}
 	if v, ok := m.expand("${big}${big}"); ok {
 		t.Errorf("two of them gave %d bytes", len(v))
@@ -305,4 +307,100 @@ func FuzzMavenPackages(f *testing.F) {
 			}
 		}
 	})
+}
+
+// A profile may be active where the pom is built, by a flag, a property, the
+// JDK, the system or a file, and what it declares then wins over the pom's
+// own (DefaultProfileInjector merges it with the profile dominant). cops
+// cannot know which profiles are active, so it reports the version of each.
+func TestMavenProfilesGiveEveryVersion(t *testing.T) {
+	profile := func(id, body string) string {
+		return "<profiles><profile><id>" + id + "</id>" + body + "</profile></profiles>"
+	}
+	two := []string{g("fake-core", "1.0"), g("fake-core", "2.0")}
+	for name, c := range map[string]struct {
+		src    string
+		parent string
+		want   []string
+		unr    int
+	}{
+		"a dependency of a profile, after": {src: pom("<dependencies>"+dep("fake-core", "2.0")+"</dependencies>",
+			profile("old", "<dependencies>"+dep("fake-core", "1.0")+"</dependencies>")), want: two},
+		"a dependency of a profile, before": {src: pom(profile("old", "<dependencies>"+dep("fake-core", "1.0")+"</dependencies>"),
+			"<dependencies>"+dep("fake-core", "2.0")+"</dependencies>"), want: two},
+		"a property of a profile": {src: pom("<properties><v>2.0</v></properties><dependencies>"+dep("fake-core", "${v}")+"</dependencies>",
+			profile("old", "<properties><v>1.0</v></properties>")), want: two},
+		"a managed version of a profile": {src: pom("<dependencyManagement><dependencies>"+dep("fake-core", "2.0")+"</dependencies></dependencyManagement><dependencies>"+dep("fake-core", "")+"</dependencies>",
+			profile("old", "<dependencyManagement><dependencies>"+dep("fake-core", "1.0")+"</dependencies></dependencyManagement>")), want: two},
+		"a dependency of a profile without a version": {src: pom("<dependencyManagement><dependencies>"+dep("fake-core", "1.0")+"</dependencies></dependencyManagement><dependencies>"+dep("fake-core", "2.0")+"</dependencies>",
+			profile("old", "<dependencies>"+dep("fake-core", "")+"</dependencies>")), want: two},
+		"two profiles": {src: pom("<dependencies>"+dep("fake-core", "2.0")+"</dependencies><profiles>",
+			"<profile><id>a</id><dependencies>"+dep("fake-core", "1.0")+"</dependencies></profile>",
+			"<profile><id>b</id><properties><v>3.0</v></properties><dependencies>"+dep("fake-core", "${v}")+"</dependencies></profile></profiles>"),
+			want: []string{g("fake-core", "1.0"), g("fake-core", "2.0"), g("fake-core", "3.0")}},
+		"a profile of the parent, under the child's own": {src: pom(parentOf("fake-parent", "1"), "<dependencies>"+dep("fake-core", "2.0")+"</dependencies>"),
+			parent: pom("<groupId>" + fakeGroup + "</groupId><artifactId>fake-parent</artifactId><version>1</version>" + profile("old", "<dependencies>"+dep("fake-core", "1.0")+"</dependencies>")),
+			want:   []string{g("fake-core", "2.0")}},
+		"a profile of the child, over the parent's": {src: pom(parentOf("fake-parent", "1"), profile("old", "<properties><v>1.0</v></properties>")),
+			parent: pom("<groupId>" + fakeGroup + "</groupId><artifactId>fake-parent</artifactId><version>1</version><properties><v>2.0</v></properties><dependencies>" + dep("fake-core", "${v}") + "</dependencies>"),
+			want:   two},
+		"a property of a profile only": {src: pom("<dependencies>"+dep("fake-core", "${v}")+"</dependencies>", profile("old", "<properties><v>1.0</v></properties>")),
+			want: []string{g("fake-core", "1.0")}},
+		"one version of a profile that is unresolved": {src: pom("<dependencies>"+dep("fake-core", "2.0")+"</dependencies>",
+			profile("old", "<dependencies>"+dep("fake-core", "[1.0,2.0)")+"</dependencies>")), want: []string{g("fake-core", "2.0")}, unr: 1},
+	} {
+		files := map[string]string{}
+		if c.parent != "" {
+			files["pom.xml"] = c.parent
+		}
+		got, s, _ := mvnPkgs(t, "app/pom.xml", c.src, files)
+		if !slices.Equal(got, c.want) || s.Unresolved != c.unr {
+			t.Errorf("%s: %v, %d unresolved; want %v, %d", name, got, s.Unresolved, c.want, c.unr)
+		}
+	}
+}
+
+// A dependency declared twice in the <dependencies> of one pom: Maven keeps
+// the last (DefaultModelNormalizer.mergeDuplicates, before profiles are
+// injected). Of a version managed twice in one pom, Maven takes the first or
+// the last, by whether a parent or a profile manages versions too
+// (DefaultDependencyManagementInjector, ModelMerger): both are reported.
+func TestMavenDeclaredTwice(t *testing.T) {
+	got, s, _ := mvnPkgs(t, "pom.xml", pom("<dependencies>"+dep("fake-core", "2.0")+dep("fake-core", "1.0")+"</dependencies>"), nil)
+	if !slices.Equal(got, []string{g("fake-core", "1.0")}) || s.Unresolved != 0 {
+		t.Errorf("a dependency twice: %v, %d unresolved", got, s.Unresolved)
+	}
+	got, s, _ = mvnPkgs(t, "pom.xml", pom("<dependencyManagement><dependencies>"+dep("fake-core", "2.0")+dep("fake-core", "1.0")+
+		"</dependencies></dependencyManagement><dependencies>"+dep("fake-core", "")+"</dependencies>"), nil)
+	if !slices.Equal(got, []string{g("fake-core", "1.0"), g("fake-core", "2.0")}) || s.Unresolved != 0 {
+		t.Errorf("a managed version twice: %v, %d unresolved", got, s.Unresolved)
+	}
+}
+
+// Every profile adds versions; past a limit the dependency is unresolved
+// instead of growing without end.
+func TestMavenAlternativesAreLimited(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("<properties><a>1</a><b>1</b></properties><dependencies>" + dep("fake-core", "${a}.${b}") + "</dependencies><profiles>")
+	for i := range 8 {
+		fmt.Fprintf(&b, "<profile><id>p%d</id><properties><a>%d</a><b>%d</b></properties></profile>", i, i+2, i+2)
+	}
+	b.WriteString("</profiles>")
+	got, s, _ := mvnPkgs(t, "pom.xml", pom(b.String()), nil)
+	if len(got) != 0 || s.Unresolved != 1 {
+		t.Errorf("%d versions, %d unresolved; want none and 1", len(got), s.Unresolved)
+	}
+}
+
+// Maven reads a pom with the entities of XHTML defined (MavenXpp3Reader), so
+// &copy; or &nbsp; in a description does not stop it.
+func TestMavenXHTMLEntities(t *testing.T) {
+	got, _, _ := mvnPkgs(t, "pom.xml", pom("<description>&copy; 2026&nbsp;fake</description><dependencies>"+dep("fake-core", "1.0")+"</dependencies>"), nil)
+	if !slices.Equal(got, []string{g("fake-core", "1.0")}) {
+		t.Errorf("%v", got)
+	}
+	var s Summary
+	if _, err := mavenPackages([]byte(pom("<description>&undefined;</description>")), "pom.xml", nil, &s); err != errMaven {
+		t.Errorf("an entity not defined: %v", err)
+	}
 }
