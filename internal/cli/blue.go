@@ -36,7 +36,7 @@ func runBlueCheck(c call) (Result, *out.Error) {
 	if uerr != nil {
 		return Result{}, uerr
 	}
-	kinds, uerr := f.kinds(blueKinds, bluePlanned)
+	kinds, leftOut, uerr := f.kinds(blueKinds, bluePlanned)
 	if uerr != nil {
 		return Result{}, uerr
 	}
@@ -87,7 +87,7 @@ func runBlueCheck(c call) (Result, *out.Error) {
 			notes = append(notes, "dependency: a part of the advisory data is missing; run cops update --data")
 		}
 	}
-	return runCheck(TeamBlue, root, true, f, kinds, bluePlanned, notes,
+	return runCheck(TeamBlue, root, true, f, kinds, leftOut, bluePlanned, notes,
 		secret.New(secret.Config{Key: key, History: history}),
 		dependency.New(dep),
 		config.NewIaC(config.Config{}),

@@ -68,9 +68,10 @@ func (f *checkFlags) parse(rest []string) (string, *out.Error) {
 }
 
 // kinds are the kinds to check out of those the team has, after --only and
-// --skip. A kind of the team that is not built may be named: it then fails
+// --skip, and leftOut the kinds that --skip took out of them, in the same
+// order. A kind of the team that is not built may be named: it then fails
 // the run, as it was asked for and not checked.
-func (f *checkFlags) kinds(built, planned []finding.Kind) ([]finding.Kind, *out.Error) {
+func (f *checkFlags) kinds(built, planned []finding.Kind) (ks, leftOut []finding.Kind, _ *out.Error) {
 	has := func(ks []finding.Kind, k finding.Kind) bool {
 		for _, x := range ks {
 			if x == k {
@@ -95,25 +96,27 @@ func (f *checkFlags) kinds(built, planned []finding.Kind) ([]finding.Kind, *out.
 	}
 	only, err := read("--only", f.only)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	skip, err := read("--skip", f.skip)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(only) == 0 {
 		only = built
 	}
-	var ks []finding.Kind
+	leftOut = []finding.Kind{}
 	for _, k := range only {
-		if !has(skip, k) {
+		if has(skip, k) {
+			leftOut = append(leftOut, k)
+		} else {
 			ks = append(ks, k)
 		}
 	}
 	if len(ks) == 0 {
-		return nil, out.Usage("--only and --skip leave nothing to check")
+		return nil, nil, out.Usage("--only and --skip leave nothing to check")
 	}
-	return ks, nil
+	return ks, leftOut, nil
 }
 
 func join(ks []finding.Kind) string {
@@ -132,11 +135,14 @@ type checkData struct {
 	Kinds    []engine.KindReport `json:"kinds"`     // the kinds that were asked for
 	NotBuilt []finding.Kind      `json:"not_built"` // kinds of the team cops cannot check yet
 	Findings []finding.Finding   `json:"findings"`
-	Notes    []string            `json:"notes"` // what to do about what was not checked
+	Notes    []string            `json:"notes"`    // what to do about what was not checked
+	LeftOut  []finding.Kind      `json:"left_out"` // kinds the person left out with --skip; the gate does not read them
 }
 
-// runCheck runs the engines over root and judges the report.
-func runCheck(team, root string, offline bool, f *checkFlags, kinds, planned []finding.Kind, notes []string, engines ...engine.Engine) (Result, *out.Error) {
+// runCheck runs the engines over root and judges the report. kinds are the
+// kinds to check, leftOut the kinds --skip took out, planned the kinds the
+// team will check.
+func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, planned []finding.Kind, notes []string, engines ...engine.Engine) (Result, *out.Error) {
 	r, err := engine.New(0, engines...)
 	if err != nil {
 		return Result{}, internalErr(err)
@@ -145,7 +151,7 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, planned []f
 	if err != nil {
 		return Result{}, internalErr(err)
 	}
-	d := checkData{Team: team, NotBuilt: planned, Findings: rep.Findings, Notes: append([]string{}, notes...)}
+	d := checkData{Team: team, NotBuilt: planned, Findings: rep.Findings, Notes: append([]string{}, notes...), LeftOut: leftOut}
 	history := f.set.Lookup("history") != nil && f.set.Lookup("history").Value.String() == "true"
 	d.Gate = gate.Default(rep)
 	for _, k := range rep.Kinds {
@@ -153,7 +159,7 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, planned []f
 			d.Kinds = append(d.Kinds, k)
 		}
 		if k.Kind == finding.KindDependency && k.Reason == engine.ReasonOffline {
-			d.Notes = append(d.Notes, "dependency: no package was checked, so the gate fails; run cops update --data once to fetch the public advisory data, give a folder of OSV files with --advisories, or leave the kind out on purpose with --skip dependency")
+			d.Notes = append(d.Notes, noAdvisoryNote(len(kinds) > 1))
 		}
 		if k.Kind == finding.KindDependency && k.Status == engine.StatusFailed {
 			d.Notes = append(d.Notes, "dependency: packages were not checked; cops cannot read the lockfiles here (it reads go.mod, package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock, pom.xml, requirements files of pip and composer.lock), or the advisory data is missing or damaged (cops update --data fetches it again), or the time was up")
@@ -219,10 +225,24 @@ func (d checkData) text() string {
 	for _, n := range d.Notes {
 		fmt.Fprintf(&b, "note: %s\n", n)
 	}
+	if len(d.LeftOut) > 0 {
+		fmt.Fprintf(&b, "not checked, left out with --skip: %s\n", join(d.LeftOut))
+	}
 	if len(d.NotBuilt) > 0 {
 		fmt.Fprintf(&b, "not checked, not built yet: %s\n", join(d.NotBuilt))
 	}
 	return b.String()
+}
+
+// noAdvisoryNote says what to do when the dependency kind was skipped for
+// want of advisory data. --skip dependency is a way on only when another
+// kind is checked beside it: with nothing else, --skip is a usage error.
+func noAdvisoryNote(otherKinds bool) string {
+	s := "dependency: no package was checked, so the gate fails; run cops update --data once to fetch the public advisory data, or give a folder of OSV files with --advisories"
+	if otherKinds {
+		s += ", or leave the kind out on purpose with --skip dependency"
+	}
+	return s
 }
 
 // unresolvedNote says that n dependencies were not checked, and why a

@@ -56,6 +56,7 @@ type checkAnswer struct {
 	}
 	Kinds    []struct{ Kind, Status, Reason string }
 	NotBuilt []string `json:"not_built"`
+	LeftOut  []string `json:"left_out"`
 	Findings []struct{ ID, Kind, Rule string }
 }
 
@@ -307,6 +308,88 @@ func TestASkippedKindFailsTheGate(t *testing.T) {
 	r = run(t, true, "blue", "check", root)
 	if !strings.Contains(r.stdout, `"gate":{"passed":false,"policy":"default","failed_rules":["kind-skipped"]}`) {
 		t.Errorf("the gate in JSON: %s", r.stdout)
+	}
+}
+
+// A kind the person left out with --skip is named in the answer, in the
+// text and in the JSON, in the order of the team's kinds. The gate does not
+// read it: a kind left out on purpose never fails it. A kind that --only
+// did not name is not named: the person said what to check.
+func TestSkipNamesTheKindsLeftOut(t *testing.T) {
+	root := tree(t, map[string]string{"package-lock.json": `{"lockfileVersion":3,"packages":{"":{"name":"m"}}}` + "\n"})
+	for _, tt := range []struct {
+		name string
+		args []string
+		left []string
+	}{
+		{"default kinds", nil, nil},
+		{"left out with --skip", []string{"--skip", "dependency"}, []string{"dependency"}},
+		{"two, in the team's order", []string{"--skip", "workflow,dependency"}, []string{"dependency", "workflow"}},
+		{"named by --only and left out", []string{"--only", "secret,dependency", "--skip", "dependency"}, []string{"dependency"}},
+		{"left out by --only", []string{"--only", "secret"}, nil},
+		{"--skip of a kind --only did not name", []string{"--only", "secret", "--skip", "dependency"}, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			args := append([]string{"blue", "check", root}, tt.args...)
+			_, a, stdout := check(t, args...)
+			if !slices.Equal(a.LeftOut, tt.left) {
+				t.Errorf("left_out = %v, want %v", a.LeftOut, tt.left)
+			}
+			if tt.left == nil && !strings.Contains(stdout, `"left_out":[]`) {
+				t.Errorf("an empty left_out is not []: %s", stdout)
+			}
+			text := run(t, false, args...).stdout
+			line := "not checked, left out with --skip: " + strings.Join(tt.left, ", ") + "\n"
+			if has := strings.Contains(text, line); has != (tt.left != nil) {
+				t.Errorf("the text has the line %q = %v:\n%s", line, has, text)
+			}
+		})
+	}
+
+	// The gate does not change: skipped on purpose passes.
+	code, a, _ := check(t, "blue", "check", root, "--skip", "dependency")
+	if code != out.ExitOK || !a.Gate.Passed {
+		t.Errorf("exit %d, gate %+v", code, a.Gate)
+	}
+	// And a red check names it too.
+	_, a, _ = check(t, "red", "check", "127.0.0.1", "--only", "service,web", "--skip", "web")
+	if !slices.Equal(a.LeftOut, []string{"web"}) {
+		t.Errorf("red left_out = %v", a.LeftOut)
+	}
+}
+
+// The note that names --skip as a way on must show only where that way
+// works: with --only dependency it is a usage error.
+func TestTheNoteOffersSkipOnlyWhereItWorks(t *testing.T) {
+	root := tree(t, map[string]string{"package-lock.json": `{"lockfileVersion":3,"packages":{"":{"name":"m"}}}` + "\n"})
+	for _, tt := range []struct {
+		name string
+		args []string
+		skip bool
+	}{
+		{"default kinds", nil, true},
+		{"dependency with another", []string{"--only", "dependency,secret"}, true},
+		{"dependency alone", []string{"--only", "dependency"}, false},
+		{"dependency alone by --skip", []string{"--skip", "secret,iac,workflow"}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			args := append([]string{"blue", "check", root}, tt.args...)
+			for _, asPerson := range []bool{false, true} {
+				stdout := run(t, !asPerson, args...).stdout
+				if has := strings.Contains(stdout, "--skip dependency"); has != tt.skip {
+					t.Errorf("person %v: the note names --skip dependency = %v:\n%s", asPerson, has, stdout)
+				}
+				for _, s := range []string{"cops update --data", "--advisories"} {
+					if !strings.Contains(stdout, s) {
+						t.Errorf("person %v: the note lacks %q:\n%s", asPerson, s, stdout)
+					}
+				}
+			}
+		})
+	}
+	// The pair the old note named is a usage error.
+	if r := run(t, true, "blue", "check", root, "--only", "dependency", "--skip", "dependency"); r.code != out.ExitUsage {
+		t.Errorf("--only dependency --skip dependency: %+v", r)
 	}
 }
 
