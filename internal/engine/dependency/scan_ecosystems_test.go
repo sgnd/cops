@@ -244,13 +244,15 @@ func TestReadingParentsBelowTheRoot(t *testing.T) {
 }
 
 // composer install puts every package, with its composer.json, in vendor
-// beside composer.lock; the lock already gives their versions, so that vendor
-// is passed over as node_modules is. A vendor with no lock beside it is read.
+// beside composer.lock, and writes vendor/composer/installed.json; the lock
+// already gives their versions, so that vendor is passed over as node_modules
+// is. A vendor with no lock beside it is read.
 func TestVendorOfComposerIsPassedOver(t *testing.T) {
 	lock := `{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.0.0"}]}`
 	root := t.TempDir()
 	write(t, root, "app/composer.json", `{"require": {"fake-vendor/fake-pkg": "^1.0"}}`)
 	write(t, root, "app/composer.lock", lock)
+	write(t, root, "app/vendor/composer/installed.json", `{"packages": []}`)
 	write(t, root, "app/vendor/fake-vendor/fake-pkg/composer.json", `{"name": "fake-vendor/fake-pkg"}`)
 	write(t, root, "app/vendor/fake-vendor/fake-pkg/requirements.txt", "fake-hidden==1.0\n")
 	write(t, root, "other/vendor/fake-vendor/fake-pkg/composer.json", `{"name": "fake-vendor/fake-pkg"}`)
@@ -261,6 +263,61 @@ func TestVendorOfComposerIsPassedOver(t *testing.T) {
 	}
 	if got := names(pkgs); !slices.Equal(got, []string{"fake-vendor/fake-pkg@1.0.0"}) || sum.Unsupported != 1 {
 		t.Errorf("%v, %d unsupported; want the lock's package and the vendor without a lock", got, sum.Unsupported)
+	}
+}
+
+// The folder passed over is the one composer.json names in config.vendor-dir
+// (Config::get: relative to the folder of composer.json, "vendor" when it
+// names none), and only when Composer has filled it. A folder named vendor
+// that is not that one is read; so is every folder when the name is one the
+// engine cannot place (a home folder, a {$setting}, a path above).
+func TestVendorOfComposerIsTheFolderItNames(t *testing.T) {
+	lock := `{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.0.0"}]}`
+	own := map[string]string{
+		"vendor/frontend/package.json":      `{"name": "fake-frontend"}`,
+		"vendor/frontend/package-lock.json": `{"lockfileVersion": 3, "packages": {"node_modules/fake-a": {"version": "1.2.3"}}}`,
+		"vendor/tool/requirements.txt":      "fake-tool==1.0\n",
+	}
+	filled := func(dir string) map[string]string {
+		return map[string]string{
+			dir + "/composer/installed.json":                       `{"packages": []}`,
+			dir + "/fake-vendor/fake-pkg/composer.json":            `{"name": "fake-vendor/fake-pkg"}`,
+			dir + "/fake-vendor/fake-pkg/requirements.txt":         "fake-installed==1.0\n",
+			dir + "/fake-vendor/fake-pkg/assets/package-lock.json": `{"lockfileVersion": 3, "packages": {"node_modules/fake-c": {"version": "1.0.0"}}}`,
+		}
+	}
+	ownPkgs := []string{"fake-a@1.2.3", "fake-tool@1.0", "fake-vendor/fake-pkg@1.0.0"}
+	installedPkgs := []string{"fake-c@1.0.0", "fake-installed@1.0"}
+	for name, tc := range map[string]struct {
+		json        string
+		filledDir   string
+		want        []string
+		unsupported int
+	}{
+		"vendor-dir lib":           {`{"config": {"vendor-dir": "lib"}}`, "lib", ownPkgs, 0},
+		"vendor-dir ./lib/":        {`{"config": {"vendor-dir": "./lib/"}}`, "lib", ownPkgs, 0},
+		"vendor-dir build/vendor":  {`{"config": {"vendor-dir": "build/vendor"}}`, "build/vendor", ownPkgs, 0},
+		"the last vendor-dir wins": {`{"config": {"vendor-dir": "vendor", "vendor-dir": "lib"}}`, "lib", ownPkgs, 0},
+		"a vendor-dir in the home": {`{"config": {"vendor-dir": "~/lib"}}`, "~/lib", append(slices.Clone(ownPkgs), installedPkgs...), 1},
+		"a vendor-dir of settings": {`{"config": {"vendor-dir": "{$data-dir}/v"}}`, "lib", append(slices.Clone(ownPkgs), installedPkgs...), 1},
+		"a vendor-dir above":       {`{"config": {"vendor-dir": "../lib"}}`, "lib", append(slices.Clone(ownPkgs), installedPkgs...), 1},
+		"vendor, not filled":       {`{"require": {}}`, "lib", append(slices.Clone(ownPkgs), installedPkgs...), 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{"composer.json": tc.json, "composer.lock": lock}
+			for k, v := range own {
+				files[k] = v
+			}
+			for k, v := range filled(tc.filledDir) {
+				files[k] = v
+			}
+			got, sum := readAll(t, files)
+			want := slices.Clone(tc.want)
+			slices.Sort(want)
+			if !slices.Equal(got, want) || sum.Unresolved != 0 || sum.Unsupported != tc.unsupported {
+				t.Errorf("%v, %d unresolved, %d unsupported; want %v, 0, %d", got, sum.Unresolved, sum.Unsupported, want, tc.unsupported)
+			}
+		})
 	}
 }
 

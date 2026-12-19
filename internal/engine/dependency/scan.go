@@ -282,6 +282,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 	sib.kind = rr.kind
 	var pkgs []Package
 	read := map[string]bool{}
+	vendorDirs := map[string]bool{}   // folders, relative to root, that a composer.json names as its vendor-dir
 	lockDirs := map[string]bool{}     // folders, relative to root, with an npm lockfile
 	var manifests []string            // folders, relative to root, with a package.json
 	composerDirs := map[string]bool{} // folders, relative to root, with a composer.lock
@@ -293,6 +294,11 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		if err != nil {
 			return errWalk
 		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return errPath
+		}
+		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
 			// node_modules and the root's .git are skipped. testdata
 			// and fixture folders are walked: a repository's own test data
@@ -304,22 +310,34 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 			// at the root lists the same versions). A go.mod copied into
 			// vendor by hand is read like any other and can only add
 			// findings.
-			// The vendor folder that composer install fills beside a
-			// composer.lock is passed over too: the lock gives the version
-			// of every package in it. A vendor with no lock beside it is
-			// read.
-			if d.Name() == "node_modules" || (d.Name() == ".git" && filepath.Dir(p) == clean) ||
-				(d.Name() == "vendor" && regularFile(filepath.Join(filepath.Dir(p), "composer.lock"))) {
+			// The folder that composer install fills is passed over too: the
+			// composer.lock gives the version of every package in it. It is
+			// the folder that the composer.json beside that lock names as
+			// its vendor-dir, once Composer has filled it
+			// (composer/installed.json); any other folder is read.
+			// node_modules is the folder npm, pnpm and Yarn fill from the
+			// lockfile of its folder or of one above it; one with no such
+			// lockfile holds packages that no lockfile gives, and counts as
+			// unsupported once.
+			switch {
+			case d.Name() == ".git" && filepath.Dir(p) == clean:
 				return fs.SkipDir
+			case d.Name() == "node_modules":
+				if !npmLockAbove(path.Dir(rel), sib) {
+					sum.Unsupported++
+				}
+				return fs.SkipDir
+			case vendorDirs[rel] && regularFile(filepath.Join(p, "composer", "installed.json")):
+				return fs.SkipDir
+			}
+			if regularFile(filepath.Join(p, "composer.lock")) {
+				if v := composerVendor(sib, rel); v != "" {
+					vendorDirs[v] = true
+				}
 			}
 			return nil
 		}
 		name := d.Name()
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return errPath
-		}
-		rel = filepath.ToSlash(rel)
 		eco, known := lockfileEcosystem(rel)
 		if !known && name != "package.json" && name != "composer.json" && !unsupportedFile(rel) {
 			return nil
@@ -375,6 +393,23 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 	pkgs = slices.CompactFunc(pkgs, func(a, b Package) bool { return comparePackage(a, b) == 0 })
 	sum.Packages = len(pkgs)
 	return pkgs, read, nil
+}
+
+// npmLockAbove says whether dir, or a folder above it inside the scan root,
+// has an npm lockfile, looked at on the disk: the walk may not have met it
+// yet.
+func npmLockAbove(dir string, sib *siblings) bool {
+	for {
+		for name := range npmLockNames {
+			if sib.kindOf(path.Join(dir, name)) != kindNone {
+				return true
+			}
+		}
+		if dir == "." {
+			return false
+		}
+		dir = path.Dir(dir)
+	}
 }
 
 // regularFile says whether p is a regular file, not a link.
@@ -437,16 +472,24 @@ func readLockfile(p, rel, eco string, d fs.DirEntry, max int64, sib *siblings, s
 		return requirementsPackages(src, rel, sib, sum), nil
 	case ecosystemMaven:
 		return mavenPackages(src, rel, sib, sum)
-	case ecosystemPackagist:
-		return composerPackages(src, rel, sum)
 	}
+	var read func([]byte, string, *Summary) ([]Package, error)
 	switch d.Name() {
+	case "composer.lock":
+		read = composerPackages
 	case "package-lock.json", "npm-shrinkwrap.json":
-		return npmPackages(src, rel, sum)
+		read = npmPackages
 	case "pnpm-lock.yaml":
-		return pnpmPackages(src, rel, sum)
+		read = pnpmPackages
 	case "yarn.lock":
-		return yarnPackages(src, rel, sum)
+		read = yarnPackages
+	}
+	if read != nil {
+		pkgs, err := read(src, rel, sum)
+		if err == nil && lockfilePassedOver(rel, sib) {
+			sum.Unresolved++ // the package manager may not read this lockfile
+		}
+		return pkgs, err
 	}
 	mf, err := parseGoMod(src)
 	if err != nil {
