@@ -57,6 +57,18 @@ func TestMavenVersionOrder(t *testing.T) {
 	same(t, ecosystemMaven, "1-a1", "1-alpha-1")
 	same(t, ecosystemMaven, "1-b2", "1-beta-2")
 	same(t, ecosystemMaven, "1-m3", "1-milestone-3")
+	// A list compares with nothing item by item, not by its first item only
+	// (ComparableVersion of Maven 3.9, MNG-6964), so these are above 1.
+	ascending(t, ecosystemMaven, "1", "1-ga.1")
+	ascending(t, ecosystemMaven, "1", "1-0.1")
+	ascending(t, ecosystemMaven, "1-ga-alpha", "1")
+	// Maven's order is not transitive, and cops keeps it as it is: a string
+	// is below a list, alpha below nothing, and a qualifier Maven does not
+	// know above nothing (ComparableVersion of Maven 3.9.9). So a < 0a0 < 00
+	// < a, where 0a0 is [[alpha]] and 00 is [].
+	ascending(t, ecosystemMaven, "a", "0a0")
+	ascending(t, ecosystemMaven, "0a0", "00")
+	ascending(t, ecosystemMaven, "00", "a")
 }
 
 // The order PEP 440 gives as its example.
@@ -137,18 +149,28 @@ func TestSemanticEcosystemsUnchanged(t *testing.T) {
 }
 
 func FuzzExtVersionOrder(f *testing.F) {
-	for _, s := range []string{"1.0", "1.0-rc1", "1.0.post1", "1!2.0+a.1", "1.2.3-p1", "1-alpha-2", "0", "v1.0.0-beta"} {
-		f.Add(s, "1.0")
+	for _, s := range []string{"1.0", "1.0-rc1", "1.0.post1", "1!2.0+a.1", "1.2.3-p1", "1-alpha-2", "0", "v1.0.0-beta", "1-ga.1", "1-0.1"} {
+		f.Add(s, "1.0", "1")
 	}
-	f.Fuzz(func(t *testing.T, a, b string) {
+	f.Fuzz(func(t *testing.T, a, b, c string) {
 		for _, eco := range []string{ecosystemMaven, ecosystemPyPI, ecosystemPackagist} {
 			va, ea := parseVersionIn(eco, a)
 			vb, eb := parseVersionIn(eco, b)
-			if ea != nil || eb != nil {
+			vc, ec := parseVersionIn(eco, c)
+			if ea != nil || eb != nil || ec != nil {
 				continue
 			}
 			if compareVersion(va, va) != 0 || compareVersion(va, vb) != -compareVersion(vb, va) {
 				t.Fatalf("%s: %q against %q is not an order", eco, a, b)
+			}
+			// Transitive: a <= b <= c gives a <= c, and the same for >= and
+			// =. Maven's own order is not (TestMavenVersionOrder).
+			if eco == ecosystemMaven {
+				continue
+			}
+			ab, bc, ac := compareVersion(va, vb), compareVersion(vb, vc), compareVersion(va, vc)
+			if ab <= 0 && bc <= 0 && ac > 0 || ab >= 0 && bc >= 0 && ac < 0 || ab == 0 && bc == 0 && ac != 0 {
+				t.Fatalf("%s: %q, %q, %q are not in order: %d %d %d", eco, a, b, c, ab, bc, ac)
 			}
 		}
 	})

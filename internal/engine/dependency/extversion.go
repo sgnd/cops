@@ -206,10 +206,14 @@ func (s mStr) cmp(o mItem) int {
 func (l *mList) cmp(o mItem) int {
 	switch o := o.(type) {
 	case nil:
-		if len(l.items) == 0 {
-			return 0
+		// Every item, not only the first (ComparableVersion of Maven 3.9,
+		// MNG-6964): 1-ga.1 is above 1.
+		for _, it := range l.items {
+			if c := it.cmp(nil); c != 0 {
+				return c
+			}
 		}
-		return l.items[0].cmp(nil)
+		return 0
 	case mInt:
 		return -1
 	case mStr:
