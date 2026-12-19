@@ -292,7 +292,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 			return errWalk
 		}
 		if d.IsDir() {
-			// Only node_modules and the root's .git are skipped. testdata
+			// node_modules and the root's .git are skipped. testdata
 			// and fixture folders are walked: a repository's own test data
 			// may hold real manifests, so their lockfiles give findings and
 			// their package.json files count as unsupported. That fails
@@ -302,7 +302,12 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 			// at the root lists the same versions). A go.mod copied into
 			// vendor by hand is read like any other and can only add
 			// findings.
-			if d.Name() == "node_modules" || (d.Name() == ".git" && filepath.Dir(p) == clean) {
+			// The vendor folder that composer install fills beside a
+			// composer.lock is passed over too: the lock gives the version
+			// of every package in it. A vendor with no lock beside it is
+			// read.
+			if d.Name() == "node_modules" || (d.Name() == ".git" && filepath.Dir(p) == clean) ||
+				(d.Name() == "vendor" && regularFile(filepath.Join(filepath.Dir(p), "composer.lock"))) {
 				return fs.SkipDir
 			}
 			return nil
@@ -368,6 +373,12 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 	pkgs = slices.CompactFunc(pkgs, func(a, b Package) bool { return comparePackage(a, b) == 0 })
 	sum.Packages = len(pkgs)
 	return pkgs, read, nil
+}
+
+// regularFile says whether p is a regular file, not a link.
+func regularFile(p string) bool {
+	info, err := os.Lstat(p)
+	return err == nil && info.Mode().IsRegular()
 }
 
 // locked says whether dir, or a folder above it inside the scan root, has

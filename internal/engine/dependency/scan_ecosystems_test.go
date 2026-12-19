@@ -241,3 +241,24 @@ func TestReadingParentsBelowTheRoot(t *testing.T) {
 		t.Errorf("%d findings, summary %+v", len(fs), sum)
 	}
 }
+
+// composer install puts every package, with its composer.json, in vendor
+// beside composer.lock; the lock already gives their versions, so that vendor
+// is passed over as node_modules is. A vendor with no lock beside it is read.
+func TestVendorOfComposerIsPassedOver(t *testing.T) {
+	lock := `{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.0.0"}]}`
+	root := t.TempDir()
+	write(t, root, "app/composer.json", `{"require": {"fake-vendor/fake-pkg": "^1.0"}}`)
+	write(t, root, "app/composer.lock", lock)
+	write(t, root, "app/vendor/fake-vendor/fake-pkg/composer.json", `{"name": "fake-vendor/fake-pkg"}`)
+	write(t, root, "app/vendor/fake-vendor/fake-pkg/requirements.txt", "fake-hidden==1.0\n")
+	write(t, root, "other/vendor/fake-vendor/fake-pkg/composer.json", `{"name": "fake-vendor/fake-pkg"}`)
+	var sum Summary
+	pkgs, _, err := readLockfiles(context.Background(), root, 1<<20, &sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := names(pkgs); !slices.Equal(got, []string{"fake-vendor/fake-pkg@1.0.0"}) || sum.Unsupported != 1 {
+		t.Errorf("%v, %d unsupported; want the lock's package and the vendor without a lock", got, sum.Unsupported)
+	}
+}
