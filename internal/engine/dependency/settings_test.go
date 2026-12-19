@@ -67,6 +67,29 @@ func TestSettingsThatPassALockfileOver(t *testing.T) {
 		"composer, json not read":            {"app/composer.lock", lockComposer, map[string]string{"app/composer.json": `{"config": `}, true},
 		"composer, lock true":                {"app/composer.lock", lockComposer, map[string]string{"app/composer.json": `{"config": {"lock": true, "Lock": false}}`}, false},
 		"composer, no config":                {"app/composer.lock", lockComposer, map[string]string{"app/composer.json": `{"require": {}}`}, false},
+		// A quoted key may spell a name with escapes, which YAML and npm's
+		// ini (JSON.parse on a quoted key) read: a key with a backslash is not
+		// known.
+		"yarn 3, an escaped key":         {"app/yarn.lock", fakeYarn4, map[string]string{"app/.yarnrc.yml": `"lockfile\x46ilename": other.lock` + "\n"}, true},
+		"pnpm, an escaped key":           {"app/pnpm-lock.yaml", fakePNPM9, map[string]string{"app/pnpm-workspace.yaml": `"git\x42ranchLockfile": true` + "\n"}, true},
+		"npm, an escaped key":            {"app/package-lock.json", lockNPM, map[string]string{"app/.npmrc": `"package\u002dlock"=false` + "\n"}, true},
+		"pnpm, an escaped explicit key":  {"app/pnpm-lock.yaml", fakePNPM9, map[string]string{"app/pnpm-workspace.yaml": `? "lock\x66ile"` + "\n: false\n"}, true},
+		"yarn 3, a backslash in a value": {"app/yarn.lock", fakeYarn4, map[string]string{"app/.yarnrc.yml": `cacheFolder: "C:\\fake"` + "\n"}, false},
+		// pnpm reads the pnpm-workspace.yaml and .npmrc of the workspace root,
+		// above the lockfile of a project.
+		"pnpm, a workspace above":        {"app/pkg/pnpm-lock.yaml", fakePNPM9, map[string]string{"pnpm-workspace.yaml": "sharedWorkspaceLockfile: false\nlockfile: false\n"}, true},
+		"pnpm, a workspace above, plain": {"app/pkg/pnpm-lock.yaml", fakePNPM9, map[string]string{"pnpm-workspace.yaml": "packages:\n  - 'app/*'\ncatalog:\n  fake-a: ^1.2.0\n", ".npmrc": "save-exact=true\n"}, false},
+		"pnpm, an .npmrc above":          {"app/pkg/pnpm-lock.yaml", fakePNPM9, map[string]string{".npmrc": "lockfile=false\n"}, true},
+		// Only a key at the top of a YAML file is a setting; one inside a
+		// catalog or overrides names a package.
+		"pnpm, a catalog entry":          {"app/pnpm-lock.yaml", fakePNPM9, map[string]string{"app/pnpm-workspace.yaml": "catalog:\n  lockfile: ^1.0.0\noverrides:\n  \"lockfile\": 1.0.0\n"}, false},
+		"yarn 3, a nested key":           {"app/yarn.lock", fakeYarn4, map[string]string{"app/.yarnrc.yml": "packageExtensions:\n  fake-a@*:\n    lockfileFilename: x\n"}, false},
+		"pnpm, a block of text":          {"app/pnpm-lock.yaml", fakePNPM9, map[string]string{"app/pnpm-workspace.yaml": "fakeNote: |\n  lockfile: false\n"}, false},
+		"pnpm, an indented document":     {"app/pnpm-lock.yaml", fakePNPM9, map[string]string{"app/pnpm-workspace.yaml": "  packages:\n    - fake\n  lockfile: false\n"}, true},
+		"pnpm, braces over lines":        {"app/pnpm-lock.yaml", fakePNPM9, map[string]string{"app/pnpm-workspace.yaml": "{\n  lockfile: false\n}\n"}, true},
+		"pnpm, an indent that goes back": {"app/pnpm-lock.yaml", fakePNPM9, map[string]string{"app/pnpm-workspace.yaml": "    fakeA: 1\n  fakeB:\n      lockfile: false\n"}, true},
+		"pnpm, a tab in an indent":       {"app/pnpm-lock.yaml", fakePNPM9, map[string]string{"app/pnpm-workspace.yaml": "catalog:\n\tlockfile: 1\n"}, true},
+		"pnpm, a merge key":              {"app/pnpm-lock.yaml", fakePNPM9, map[string]string{"app/pnpm-workspace.yaml": "fakeBase: &b\n  lockfile: false\n<<: *b\n"}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			files := map[string]string{tc.lock: tc.lockFile}
@@ -152,16 +175,16 @@ func TestNodeModulesWithNoLockfile(t *testing.T) {
 }
 
 // Whatever a settings file holds, reading it does not fail, and one that
-// names none of the settings, in any case and form, never makes a lockfile
-// unsure.
+// names none of the settings, in any case and form, and holds no backslash
+// (an escape may spell a name), never makes a lockfile unsure.
 func FuzzLockfileSettings(f *testing.F) {
-	for _, s := range []string{"package-lock=false\n", "lockfile: false\n", "{lockfile: false}\n", "lockfileFilename: x\n", "--install.no-lockfile true\n", "registry=https://registry.example.invalid/\n"} {
+	for _, s := range []string{"package-lock=false\n", "lockfile: false\n", "{lockfile: false}\n", "lockfileFilename: x\n", "--install.no-lockfile true\n", "registry=https://registry.example.invalid/\n", "catalog:\n  lockfile: 1\n", "\"lock\\x66ile\": false\n"} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, content string) {
 		names := []string{"packagelock", "shrinkwrap", "lockfile", "lockfiledir", "sharedworkspacelockfile", "gitbranchlockfile", "mergegitbranchlockfilesbranchpattern", "lockfilefilename", "nolockfile"}
 		plain := strings.ToLower(strings.NewReplacer("-", "", "_", "").Replace(content))
-		named := false
+		named := strings.Contains(content, `\`)
 		for _, n := range names {
 			named = named || strings.Contains(plain, n)
 		}

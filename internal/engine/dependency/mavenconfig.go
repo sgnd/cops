@@ -8,24 +8,34 @@ import (
 	"unicode/utf8"
 )
 
-// mavenUser is what the .mvn folder of the project a pom is built in changes
-// in how Maven reads the pom, for every project folder the pom may be built
-// in. The rules are those of Maven 3.9.9 and 3.8.8: the mvn script
-// (find_maven_basedir, concat_lines), MavenCli (cli, cliMerge,
-// populateProperties), CLIManager and CleanArgument, and
-// AbstractStringBasedModelInterpolator.createValueSources.
+// mavenUser is what the .mvn folders of the projects a pom may be built in
+// change in how Maven reads the pom. The rules are those of Maven 3.9.9 and
+// 3.8.8: the mvn and mvn.cmd scripts (find_maven_basedir, concat_lines),
+// MavenCli (cli, cliMerge, populateProperties), CLIManager and CleanArgument,
+// and AbstractStringBasedModelInterpolator.createValueSources. Where the
+// engine cannot follow a rule exactly, it leaves the properties not known
+// rather than model one more case.
 //
-//   - mvn starts in the folder of a pom: the pom's own, or one above that
-//     builds it as a module (or the folder -f names, which the command line
-//     decides). The project folder is the nearest one at or above it that has
-//     a .mvn folder; with none, there is no .mvn. Each folder above the pom
-//     that has a pom.xml may be the start, so each project folder that gives
-//     is one the pom may be built in. A .mvn folder above the scan root is not
-//     seen.
+//   - mvn starts in a folder (or the folder -f names, which the command line
+//     decides). It builds the pom when that folder's pom is the pom, builds it
+//     as a module (in any profile, through other poms that build that one),
+//     or is one of its parents or a folder above it: each such folder may be
+//     the start. A pom whose modules the engine cannot place (a ${property},
+//     a path out of the scan root, a file the walk did not meet as a pom.xml,
+//     a pom it cannot read) may build any pom, so its folder may be the start
+//     of every pom. A pom the walk does not meet (under node_modules, or in a
+//     folder Composer fills) is not seen.
+//   - The project folder of a start is the nearest folder at or above it
+//     with a .mvn: the mvn script asks [ -d ], mvn.cmd asks IF EXIST, which a
+//     file passes too. A .mvn that is not a folder, or that the engine cannot
+//     look into (a link out of the root), leaves no property known. With
+//     none, there is no .mvn. A .mvn above the scan root is not seen.
+//   - Every start counts. A property is known when each start's project
+//     folder gives it one value, or none sets it.
 //   - .mvn/maven.config holds options of the command line. Its -D and
 //     --define are user properties, which Maven takes before the properties
 //     of the poms and their profiles, and the last of a name wins. A -D with
-//     no "=" sets "true".
+//     no "=" sets "true"; -Dname= sets the empty string.
 //   - Maven 3.9 takes each line of maven.config whole, as one argument, and
 //     passes over empty lines and lines that start with "#"; Maven 3.8 splits
 //     the whole file at white space. Where the two read a property apart, it
@@ -43,9 +53,15 @@ import (
 //     them.
 //   - .mvn/extensions.xml loads code into Maven, which may read a pom in its
 //     own way: the pom is counted as unresolved once.
+//   - .mvn/wrapper/maven-wrapper.properties makes mvnw run the Maven its
+//     distributionUrl names. The rules above are those of Maven 3.8 and 3.9,
+//     so a wrapper of any other Maven, or one whose Maven the engine cannot
+//     tell from its coordinates, leaves no property known. mvnw finds the
+//     file beside itself, which may be above the nearest .mvn, so the wrapper
+//     of every folder at or above a start counts.
 //
-// What the command line, MAVEN_OPTS, MAVEN_ARGS and the settings.xml of the
-// machine say is not in the files.
+// What the command line, MAVEN_OPTS, MAVEN_ARGS, the settings.xml of the
+// machine and the Maven installed on it say is not in the files.
 type mavenUser struct {
 	props   map[string]string // the user properties, by name
 	unknown map[string]bool   // user properties whose value is not known
@@ -68,50 +84,140 @@ func (u *mavenUser) value(name string) (v string, set, known bool) {
 }
 
 // mavenUserOf is what the .mvn folders change for the pom at file, a path
-// below the scan root.
-func (c *siblings) mavenUserOf(file string) *mavenUser {
+// below the scan root, whose parents read from the disk are at parents.
+func (c *siblings) mavenUserOf(file string, parents []string) *mavenUser {
 	if c == nil || c.kind == nil {
 		return nil
 	}
-	// The folders from the pom's up to the root, and the project folder of
-	// each that may be the start: its index in dirs, or -1 for none.
-	var dirs []string
-	for dir := path.Dir(file); ; dir = path.Dir(dir) {
-		dirs = append(dirs, dir)
+	var users []*mavenUser
+	for _, start := range c.mavenStarts(file, parents) {
+		if u := c.mavenStart(start); !slices.Contains(users, u) {
+			users = append(users, u)
+		}
+	}
+	return mergeUsers(users)
+}
+
+// mavenStarts are the folders mvn may start in to build the pom at file: its
+// own, those of its parents and of the poms above it, and of every pom that
+// builds one of those as a module, or may build any.
+func (c *siblings) mavenStarts(file string, parents []string) []string {
+	c.mavenGraph()
+	queue := append([]string{file}, parents...)
+	for dir := path.Dir(file); dir != "."; {
+		dir = path.Dir(dir)
+		if c.kindOf(path.Join(dir, "pom.xml")) != kindNone {
+			queue = append(queue, path.Join(dir, "pom.xml"))
+		}
+	}
+	queue = append(queue, c.wild...)
+	seen := map[string]bool{}
+	var starts []string
+	for len(queue) > 0 {
+		pom := queue[0]
+		queue = queue[1:]
+		if seen[pom] {
+			continue
+		}
+		seen[pom] = true
+		if dir := path.Dir(pom); !slices.Contains(starts, dir) {
+			starts = append(starts, dir)
+		}
+		queue = append(queue, c.builtBy[pom]...)
+	}
+	return starts
+}
+
+// mavenGraph works out, once a scan, which poms of pomFiles build which as
+// modules, and which may build any.
+func (c *siblings) mavenGraph() {
+	if c.builtBy != nil {
+		return
+	}
+	c.builtBy = map[string][]string{}
+	for _, f := range c.pomFiles {
+		var counted Summary // counted where the walk meets the file
+		doc, ok := c.pom(f, &counted)
+		if !ok {
+			c.wild = append(c.wild, f)
+			continue
+		}
+		for _, m := range doc.modules {
+			target, placed := c.modulePom(f, m)
+			if !placed {
+				c.wild = append(c.wild, f)
+				break
+			}
+			if target != "" {
+				c.builtBy[target] = append(c.builtBy[target], f)
+			}
+		}
+	}
+}
+
+// modulePom is the pom of pomFiles that the module m of the pom at from
+// names, "" when it names none (Maven then stops), and false when the engine
+// cannot place it.
+func (c *siblings) modulePom(from, m string) (string, bool) {
+	if m == "" {
+		return "", true // the aggregator itself: Maven stops at the cycle
+	}
+	if path.IsAbs(m) || strings.ContainsAny(m, "$\\:\x00") {
+		return "", false
+	}
+	rel := path.Join(path.Dir(from), m)
+	if !belowRoot(rel) {
+		return "", false // out of the root, and maybe back in by another name
+	}
+	switch c.kindOf(rel) {
+	case kindNone:
+		return "", true
+	case kindDir:
+		rel = path.Join(rel, "pom.xml")
+	case kindFile:
+	default:
+		return "", false
+	}
+	if _, found := slices.BinarySearch(c.pomFiles, rel); found {
+		return rel, true
+	}
+	if c.kindOf(rel) == kindNone {
+		return "", true
+	}
+	return "", false // another file name, or a path through a link
+}
+
+// mavenStart is what the .mvn folders change when mvn starts in start: the
+// .mvn of its project folder, and the wrapper of every folder at or above
+// it.
+func (c *siblings) mavenStart(start string) *mavenUser {
+	if u, ok := c.starts[start]; ok {
+		return u
+	}
+	var u *mavenUser
+	for dir := start; ; dir = path.Dir(dir) {
+		if u == nil {
+			switch c.kindOf(path.Join(dir, ".mvn")) {
+			case kindNone:
+			case kindDir:
+				u = c.mavenProject(dir)
+			default: // mvn passes it, mvn.cmd stops at it; or it cannot be looked into
+				u = &mavenUser{all: true}
+			}
+		}
+		if !c.mavenWrapperRead(dir) {
+			u = &mavenUser{all: true}
+			break
+		}
 		if dir == "." {
 			break
 		}
 	}
-	hasMvn := make([]bool, len(dirs))
-	for i, dir := range dirs {
-		k := c.kindOf(path.Join(dir, ".mvn"))
-		hasMvn[i] = k == kindDir || k == kindOther // mvn asks [ -d ], which follows a link
+	if u == nil {
+		u = &mavenUser{}
 	}
-	var projects []int
-	for i, dir := range dirs {
-		if i > 0 && c.kindOf(path.Join(dir, "pom.xml")) == kindNone {
-			continue // mvn does not start here
-		}
-		at := -1
-		for j := i; j < len(dirs); j++ {
-			if hasMvn[j] {
-				at = j
-				break
-			}
-		}
-		if !slices.Contains(projects, at) {
-			projects = append(projects, at)
-		}
-	}
-	var users []*mavenUser
-	for _, at := range projects {
-		if at < 0 {
-			users = append(users, &mavenUser{})
-			continue
-		}
-		users = append(users, c.mavenProject(dirs[at]))
-	}
-	return mergeUsers(users)
+	c.starts[start] = u
+	return u
 }
 
 // mavenProject is what the .mvn folder of the project folder dir changes,
@@ -122,26 +228,89 @@ func (c *siblings) mavenProject(dir string) *mavenUser {
 	}
 	u := &mavenUser{}
 	mvn := path.Join(dir, ".mvn")
-	if c.kindOf(mvn) != kindDir {
-		u.all = true // a .mvn the engine cannot look into
-	} else {
-		switch c.kindOf(path.Join(mvn, "maven.config")) {
-		case kindNone:
-		case kindFile:
-			var counted Summary // a link or a large file: not known, below
-			if src, ok := c.read(path.Join(mvn, "maven.config"), &counted); ok {
-				u = parseMavenConfig(src)
-			} else {
-				u.all = true
-			}
-		default:
+	switch c.kindOf(path.Join(mvn, "maven.config")) {
+	case kindNone:
+	case kindFile:
+		var counted Summary // a link or a large file: not known, below
+		if src, ok := c.read(path.Join(mvn, "maven.config"), &counted); ok {
+			u = parseMavenConfig(src)
+		} else {
 			u.all = true
 		}
-		u.sys = c.kindOf(path.Join(mvn, "jvm.config")) != kindNone
-		u.ext = c.kindOf(path.Join(mvn, "extensions.xml")) != kindNone
+	default:
+		u.all = true
 	}
+	u.sys = c.kindOf(path.Join(mvn, "jvm.config")) != kindNone
+	u.ext = c.kindOf(path.Join(mvn, "extensions.xml")) != kindNone
 	c.mvn[dir] = u
 	return u
+}
+
+// mavenWrapperRead says whether the Maven that the wrapper of the folder dir
+// names, if it has one, is one whose reading of a pom the engine follows.
+func (c *siblings) mavenWrapperRead(dir string) bool {
+	if read, ok := c.wrappers[dir]; ok {
+		return read
+	}
+	read := true
+	if c.kindOf(path.Join(dir, ".mvn")) == kindDir {
+		props := path.Join(dir, ".mvn", "wrapper", "maven-wrapper.properties")
+		switch c.kindOf(props) {
+		case kindNone:
+		case kindFile:
+			var counted Summary
+			src, ok := c.read(props, &counted)
+			read = ok && mavenWrapperKnown(src)
+		default:
+			read = false
+		}
+	}
+	c.wrappers[dir] = read
+	return read
+}
+
+// mavenDistributionRe is a distributionUrl of Apache Maven 3.8 or 3.9, by
+// its coordinates in a Maven repository: the host may be a mirror.
+var mavenDistributionRe = regexp.MustCompile(`^https?://[^/?#\s]+(?:/[^?#\s]*)?/org/apache/maven/apache-maven/3\.[89]\.[0-9]+/apache-maven-3\.[89]\.[0-9]+-bin\.(?:zip|tar\.gz)$`)
+
+// mavenDistributionLine is the one form of a distributionUrl line the engine
+// reads.
+var mavenDistributionLine = regexp.MustCompile(`^distributionUrl[ \t]*[=:][ \t]*(\S+)[ \t]*$`)
+
+// mavenWrapperKnown says whether the maven-wrapper.properties src names
+// Apache Maven 3.8 or 3.9, or no Maven: the last distributionUrl wins, as in
+// java.util.Properties and the mvnw script. A line that goes on in the next
+// (a "\" at its end), a distributionUrl in another form, an escape other than
+// "\:" and "\=", or a file that is not UTF-8 is not known.
+func mavenWrapperKnown(src []byte) bool {
+	if !utf8.Valid(src) {
+		return false
+	}
+	url := ""
+	for _, line := range strings.Split(strings.ReplaceAll(string(src), "\r", "\n"), "\n") {
+		line = strings.TrimLeft(line, " \t\f")
+		if line == "" || line[0] == '#' || line[0] == '!' {
+			continue
+		}
+		if strings.HasSuffix(line, `\`) {
+			return false
+		}
+		if !strings.Contains(strings.ToLower(strings.ReplaceAll(line, `\`, "")), "distributionurl") {
+			continue
+		}
+		m := mavenDistributionLine.FindStringSubmatch(line)
+		if m == nil {
+			return false
+		}
+		url = strings.NewReplacer(`\:`, ":", `\=`, "=").Replace(m[1])
+		if strings.Contains(url, `\`) {
+			return false
+		}
+	}
+	if url == "" {
+		return true // no Maven named: mvnw stops
+	}
+	return mavenDistributionRe.MatchString(url)
 }
 
 // mergeUsers is what any of users may change: a property is known when each
@@ -323,11 +492,11 @@ func mavenArgs(args []string) (u *mavenUser, stops bool) {
 	return u, false
 }
 
-// mavenPlainValue says whether the engine takes v as the value of a -D: no
-// white space or control, nothing outside ASCII, and no ${, which Maven
+// mavenPlainValue says whether the engine takes v as the value of a -D: the
+// empty string, or one with no white space or control, nothing outside ASCII, and no ${, which Maven
 // replaces from the machine's properties.
 func mavenPlainValue(v string) bool {
-	if v == "" || len(v) > maxMavenText || strings.Contains(v, "${") {
+	if len(v) > maxMavenText || strings.Contains(v, "${") {
 		return false
 	}
 	return !strings.ContainsFunc(v, func(r rune) bool { return r <= ' ' || r > '~' })

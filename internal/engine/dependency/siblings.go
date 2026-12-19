@@ -17,6 +17,14 @@ type siblings struct {
 	poms  map[string]*sibling[*pomDoc]
 	reqs  map[string]*sibling[*reqFile]
 	mvn   map[string]*mavenUser // by project folder
+
+	// pomFiles are the files named pom.xml the walk met, read or not, in
+	// order: the poms that may build another as a module.
+	pomFiles []string
+	builtBy  map[string][]string   // by pom, the poms of pomFiles that build it as a module; nil until worked out
+	wild     []string              // the poms of pomFiles that may build any pom: modules the engine cannot place
+	starts   map[string]*mavenUser // by folder mvn may start in
+	wrappers map[string]bool       // by project folder: whether the Maven its wrapper names is one the engine reads
 }
 
 // fileKind is what is at a path below the scan root.
@@ -38,7 +46,8 @@ type sibling[T any] struct {
 
 func newSiblings(read readSibling) *siblings {
 	return &siblings{read: read, kinds: map[string]fileKind{}, poms: map[string]*sibling[*pomDoc]{},
-		reqs: map[string]*sibling[*reqFile]{}, mvn: map[string]*mavenUser{}}
+		reqs: map[string]*sibling[*reqFile]{}, mvn: map[string]*mavenUser{},
+		starts: map[string]*mavenUser{}, wrappers: map[string]bool{}}
 }
 
 // kindOf is what is at rel, looked at once a scan.

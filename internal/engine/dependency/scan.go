@@ -282,11 +282,27 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 	sib.kind = rr.kind
 	var pkgs []Package
 	read := map[string]bool{}
-	vendorDirs := map[string]bool{}   // folders, relative to root, that a composer.json names as its vendor-dir
+	vendorDirs := map[string]string{} // folders, relative to root, that a composer.json names as its vendor-dir, and the lock beside it
+	installed := map[string]bool{}    // folders, relative to root, that Composer fills from a lock
 	lockDirs := map[string]bool{}     // folders, relative to root, with an npm lockfile
 	var manifests []string            // folders, relative to root, with a package.json
 	composerDirs := map[string]bool{} // folders, relative to root, with a composer.lock
 	var composerManifests []string    // folders, relative to root, with a composer.json
+	// A pom is read after the walk: which .mvn folders count for it depends on
+	// every pom that may build it as a module (mavenUserOf).
+	var poms []walked
+	readOne := func(w walked, eco string) error {
+		files := sum.Files
+		got, err := readLockfile(w.p, w.rel, eco, w.d, max, sib, sum)
+		if err != nil {
+			return err
+		}
+		if sum.Files > files {
+			read[eco] = true
+		}
+		pkgs = append(pkgs, got...)
+		return nil
+	}
 	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
@@ -310,11 +326,13 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 			// at the root lists the same versions). A go.mod copied into
 			// vendor by hand is read like any other and can only add
 			// findings.
-			// The folder that composer install fills is passed over too: the
-			// composer.lock gives the version of every package in it. It is
-			// the folder that the composer.json beside that lock names as
-			// its vendor-dir, once Composer has filled it
-			// (composer/installed.json); any other folder is read.
+			// What composer install puts in its vendor-dir is passed over
+			// too: the composer.lock gives the version of every package in
+			// it. The vendor-dir is the folder below it that the
+			// composer.json beside that lock names, once Composer has filled
+			// it (composer/installed.json); in it, only composer/, bin/ and
+			// the folder of each package of the lock are passed over, and
+			// anything else in it is read.
 			// node_modules is the folder npm, pnpm and Yarn fill from the
 			// lockfile of its folder or of one above it; one with no such
 			// lockfile holds packages that no lockfile gives, and counts as
@@ -327,12 +345,17 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 					sum.Unsupported++
 				}
 				return fs.SkipDir
-			case vendorDirs[rel] && regularFile(filepath.Join(p, "composer", "installed.json")):
+			case installed[rel]:
 				return fs.SkipDir
+			}
+			if lock, ok := vendorDirs[rel]; ok && regularFile(filepath.Join(p, "composer", "installed.json")) {
+				for _, dir := range composerInstalled(sib, rel, lock) {
+					installed[dir] = true
+				}
 			}
 			if regularFile(filepath.Join(p, "composer.lock")) {
 				if v := composerVendor(sib, rel); v != "" {
-					vendorDirs[v] = true
+					vendorDirs[v] = path.Join(rel, "composer.lock")
 				}
 			}
 			return nil
@@ -358,21 +381,31 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		case !known:
 			sum.Unsupported++
 			return nil
+		}
+		if name == "pom.xml" {
+			sib.pomFiles = append(sib.pomFiles, rel)
+		}
+		switch {
 		case !d.Type().IsRegular():
 			sum.NotRegular++
 			return nil
+		case eco == ecosystemMaven:
+			poms = append(poms, walked{p, rel, d}) // read once every pom is known
+			return nil
 		}
-		files := sum.Files
-		got, err := readLockfile(p, rel, eco, d, max, sib, sum)
-		if err != nil {
-			return err
-		}
-		if sum.Files > files {
-			read[eco] = true
-		}
-		pkgs = append(pkgs, got...)
-		return nil
+		return readOne(walked{p, rel, d}, eco)
 	})
+	if walkErr == nil {
+		slices.Sort(sib.pomFiles)
+		for _, w := range poms {
+			if walkErr = ctx.Err(); walkErr != nil {
+				break
+			}
+			if walkErr = readOne(w, ecosystemMaven); walkErr != nil {
+				break
+			}
+		}
+	}
 	if walkErr != nil {
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, nil, cerr
@@ -393,6 +426,13 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 	pkgs = slices.CompactFunc(pkgs, func(a, b Package) bool { return comparePackage(a, b) == 0 })
 	sum.Packages = len(pkgs)
 	return pkgs, read, nil
+}
+
+// walked is a file the walk met: its path, its path relative to the root and
+// its entry.
+type walked struct {
+	p, rel string
+	d      fs.DirEntry
 }
 
 // npmLockAbove says whether dir, or a folder above it inside the scan root,

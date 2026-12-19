@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -385,5 +386,94 @@ func TestFilesNamedByManyAreReadOnce(t *testing.T) {
 	}
 	if len(tr.asked) != 1 || s.NotRegular != 3 || s.Unresolved != 3 {
 		t.Errorf("asked %v, not regular %d, unresolved %d; want 1, 3 and 3", tr.asked, s.NotRegular, s.Unresolved)
+	}
+}
+
+// In a scan of the whole folder, the .mvn of a sister folder whose pom
+// builds the pom as a module counts: cd build && mvn reads build/.mvn.
+func TestScanReadsTheMavenConfigOfASister(t *testing.T) {
+	files := map[string]string{
+		"app/pom.xml":             fakeXPom,
+		"build/pom.xml":           aggregator("fake-build", false, "../app"),
+		"build/.mvn/maven.config": "-Dfake.version=1.0\n",
+	}
+	if got, sum := readAll(t, files); got != nil || sum.Unresolved != 1 {
+		t.Errorf("%v, %d unresolved; want nothing and 1", got, sum.Unresolved)
+	}
+	files["build/pom.xml"] = aggregator("fake-build", false, "../other")
+	if got, sum := readAll(t, files); !slices.Equal(got, []string{g("fake-x", "2.0")}) || sum.Unresolved != 0 {
+		t.Errorf("a sister that builds another: %v, %d unresolved; want fake-x@2.0 and 0", got, sum.Unresolved)
+	}
+}
+
+// A .mvn that is a link out of the root cannot be looked into: no property
+// is known, and the search for a .mvn does not go on above it.
+func TestScanMavenFolderLinkedOutOfTheRoot(t *testing.T) {
+	for name, target := range map[string]func(outer string) string{
+		"relative": func(string) string { return filepath.Join("..", "mvn-out") },
+		"absolute": func(outer string) string { return filepath.Join(outer, "mvn-out") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			outer := t.TempDir()
+			root := filepath.Join(outer, "project")
+			write(t, outer, "mvn-out/maven.config", "-Dfake.version=1.0\n")
+			write(t, root, "pom.xml", fakeXPom)
+			symlink(t, target(outer), filepath.Join(root, ".mvn"))
+			var sum Summary
+			pkgs, _, err := readLockfiles(context.Background(), root, 1<<20, &sum)
+			if err != nil || len(pkgs) != 0 || sum.Unresolved != 2 {
+				t.Errorf("%v, %d unresolved, %v; want nothing and 2", names(pkgs), sum.Unresolved, err)
+			}
+		})
+	}
+}
+
+// Composer fills its vendor-dir with the packages its lock names, composer/
+// and bin/; only those are passed over. Anything else in that folder is read,
+// and a vendor-dir that leaves the folder of composer.json passes nothing over.
+func TestVendorOfComposerPassesOverOnlyWhatComposerInstalls(t *testing.T) {
+	lock := `{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.0.0"}]}`
+	evil := `{"lockfileVersion": 3, "packages": {"node_modules/fake-evil": {"version": "6.6.6"}}}`
+	installed := map[string]string{
+		"composer/installed.json":               `{"packages": []}`,
+		"bin/requirements.txt":                  "fake-bin==1.0\n",
+		"fake-vendor/fake-pkg/requirements.txt": "fake-installed==1.0\n",
+	}
+	for name, tc := range map[string]struct {
+		json, dir, filled string
+		want              []string
+	}{
+		"vendor-dir web": {`{"config": {"vendor-dir": "web"}}`, ".", "web",
+			[]string{"fake-evil@6.6.6", "fake-vendor/fake-pkg@1.0.0"}},
+		"vendor": {`{"require": {}}`, ".", "vendor",
+			[]string{"fake-evil@6.6.6", "fake-vendor/fake-pkg@1.0.0"}},
+		"another vendor of the same name": {`{"require": {}}`, ".", "vendor",
+			[]string{"fake-evil@6.6.6", "fake-vendor/fake-pkg@1.0.0"}},
+		"vendor-dir out of its folder": {`{"config": {"vendor-dir": "../web"}}`, "app", "web",
+			[]string{"fake-bin@1.0", "fake-evil@6.6.6", "fake-installed@1.0", "fake-vendor/fake-pkg@1.0.0"}},
+		"vendor-dir its own folder": {`{"config": {"vendor-dir": "."}}`, "app", "app",
+			[]string{"fake-bin@1.0", "fake-evil@6.6.6", "fake-installed@1.0", "fake-vendor/fake-pkg@1.0.0"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{
+				path.Join(tc.dir, "composer.json"): tc.json,
+				path.Join(tc.dir, "composer.lock"): lock,
+				tc.filled + "/package.json":        `{"name": "fake-web"}`,
+				tc.filled + "/package-lock.json":   evil,
+			}
+			for k, v := range installed {
+				files[tc.filled+"/"+k] = v
+			}
+			if name == "another vendor of the same name" {
+				delete(files, tc.filled+"/fake-vendor/fake-pkg/requirements.txt")
+				files["vendor/fake-vendor/fake-other/requirements.txt"] = "fake-other==1.0\n"
+				tc.want = append(tc.want, "fake-other@1.0")
+				slices.Sort(tc.want)
+			}
+			got, sum := readAll(t, files)
+			if !slices.Equal(got, tc.want) || sum.Unresolved != 0 {
+				t.Errorf("%v, %d unresolved, %d unsupported; want %v and 0", got, sum.Unresolved, sum.Unsupported, tc.want)
+			}
+		})
 	}
 }

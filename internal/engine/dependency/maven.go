@@ -33,6 +33,7 @@ func mavenCoordinate(s string) bool { return mavenCoordinateRe.MatchString(s) }
 type pomDoc struct {
 	group, artifact, version string
 	parent                   *pomParent
+	modules                  []string // the modules it builds, its own and its profiles'
 	main                     pomScope
 	profiles                 []*pomScope
 }
@@ -60,10 +61,10 @@ type pomDep struct {
 // There is no lockfile in Maven, so this is the nearest to one, and it reads
 // what a pom says and nothing a repository does: no dependency of a
 // dependency, no version a range or LATEST would pick, no BOM it imports.
-// The .mvn folder of the project is read (mavenUser): a -D of its
-// maven.config wins over the pom's property. What is not in the files is not
-// known: a -D on the command line, in MAVEN_OPTS or MAVEN_ARGS, and a profile
-// of the machine's settings.xml, which win over the pom's too.
+// The .mvn folders of every folder mvn may start in are read (mavenUser): a
+// -D of their maven.config wins over the pom's property. What is not in the
+// files is not known: a -D on the command line, in MAVEN_OPTS or MAVEN_ARGS,
+// and a profile of the machine's settings.xml, which win over the pom's too.
 //
 // The rules are Maven's, read in maven-model-builder 3.9.9
 // (DefaultModelBuilder, DefaultModelNormalizer, DefaultProfileInjector,
@@ -114,11 +115,8 @@ func mavenPackages(src []byte, file string, sib *siblings, s *Summary) ([]Packag
 	if err != nil {
 		return nil, err
 	}
-	user := sib.mavenUserOf(file)
-	if user != nil && (user.all || user.ext) {
-		s.Unresolved++ // a .mvn that may change more than the engine follows
-	}
 	chain := []*pomDoc{leaf}
+	var parents []string // the files of chain[1:]
 	seen := map[string]bool{file: true}
 	for cur, curFile := leaf, file; cur.parent != nil; {
 		if len(chain) > maxMavenParents {
@@ -130,8 +128,12 @@ func mavenPackages(src []byte, file string, sib *siblings, s *Summary) ([]Packag
 			s.Unresolved++ // what a parent that is not read holds is not known
 			break
 		}
-		chain = append(chain, next)
+		chain, parents = append(chain, next), append(parents, rel)
 		cur, curFile = next, rel
+	}
+	user := sib.mavenUserOf(file, parents)
+	if user != nil && (user.all || user.ext) {
+		s.Unresolved++ // a .mvn that may change more than the engine follows
 	}
 	m := newMavenModel(chain, user)
 	var out []Package
@@ -702,6 +704,10 @@ func (doc *pomDoc) take(path []string, name, value string) bool {
 		default:
 			return false
 		}
+		return true
+	case len(path) == 3 && (path[1] == "modules" && name == "module" || path[1] == "subprojects" && name == "subproject"),
+		len(path) == 5 && path[1] == "profiles" && path[2] == "profile" && (path[3] == "modules" && name == "module" || path[3] == "subprojects" && name == "subproject"):
+		doc.modules = append(doc.modules, value)
 		return true
 	case len(path) == 3 && path[1] == "properties":
 		doc.main.props[name] = value
