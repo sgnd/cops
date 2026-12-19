@@ -96,6 +96,7 @@ func TestRequirementsLinesAndForms(t *testing.T) {
 		"a marker with a ;":                 {"fake-a==1.0 ; extra == 'x;y'\n", []string{"fake-a@1.0"}, 0},
 		"a hash after":                      {"fake-a==1.0 --hash=sha256:abc\n", []string{"fake-a@1.0"}, 0},
 		"a continuation":                    {"fake-a\\\n==1.0\n", []string{"fake-a@1.0"}, 0},
+		"a backslash at both ends":          {"\\fake-a==1.0 \\\n--hash=sha256:abc\n", []string{"fake-a@1.0"}, 0},
 		"a comment line in a continuation":  {"fake-a==1.0 \\\n# between\nfake-b==2.0\n", []string{"fake-a@1.0", "fake-b@2.0"}, 0},
 		"a # in a URL":                      {"git+https://git.example.invalid/x.git#egg=fake-x\n", nil, 0},
 		"the last line ends in a backslash": {"fake-a==1.0 \\", []string{"fake-a@1.0"}, 0},
@@ -293,6 +294,7 @@ func TestRequirementsOptionsAsPipReadsThem(t *testing.T) {
 		"an editable on a requirement line":  {"fake-a==1.0 -e ./x\n", nil, 0},
 		"a tab is not a space to pip":        {"fake-a==1.0\t--hash=sha256:abc\n", nil, 1},
 		"-- ends the options":                {"--pre -- -r base.txt\n", nil, 0},
+		"-- at the end of a line":            {"fake-a==1.0 --\n", []string{"fake-a@1.0"}, 0},
 	} {
 		got, s, _ := reqPkgs(t, c.src, files)
 		if !slices.Equal(got, c.want) || s.Unresolved != c.unr {
