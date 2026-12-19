@@ -1,0 +1,479 @@
+package dependency
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/sgnd/cops/internal/engine"
+	"github.com/sgnd/cops/internal/finding"
+)
+
+const (
+	advMaven = `{"id": "GHSA-fake-mvn1-aaaa", "aliases": ["CVE-2099-0101"], "summary": "Fake flaw in fake-core",
+	  "database_specific": {"severity": "CRITICAL"},
+	  "affected": [{"package": {"ecosystem": "Maven", "name": "org.example.invalid:fake-core"},
+	    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "2.0-beta9"}, {"fixed": "2.15.0"}]}]}]}`
+	advPyPI = `{"id": "GHSA-fake-pypi-aaaa", "summary": "Fake flaw in fake-py",
+	  "affected": [{"package": {"ecosystem": "PyPI", "name": "Fake_Py"},
+	    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.2rc1"}]}]},
+	    {"package": {"ecosystem": "PyPI", "name": "fake-base"}, "versions": ["2.0"]}]}`
+	advPackagist = `{"id": "GHSA-fake-php1-aaaa", "summary": "Fake flaw in fake-pkg",
+	  "affected": [{"package": {"ecosystem": "Packagist", "name": "fake-vendor/fake-pkg"},
+	    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "1.0.0-beta1"}, {"fixed": "1.4.2"}]}]}]}`
+)
+
+// extPack is a pack with advisories for the three ecosystems, and one for
+// each of Go and npm so that it is whole for them too.
+func extPack(t *testing.T) string {
+	t.Helper()
+	pack := t.TempDir()
+	write(t, pack, "maven.json", advMaven)
+	write(t, pack, "pypi.json", advPyPI)
+	write(t, pack, "packagist.json", advPackagist)
+	write(t, pack, "npm.json", advNPM)
+	write(t, pack, "go.json", advGo)
+	return pack
+}
+
+func TestScanReadsMavenPipAndComposer(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "java/pom.xml", pom("<dependencies>"+
+		"<dependency><groupId>"+fakeGroup+"</groupId><artifactId>fake-core</artifactId><version>2.14.1</version></dependency>"+
+		dep("fake-core-fixed", "2.15.0")+dep("fake-unpinned", "")+"</dependencies>"))
+	write(t, root, "py/requirements.txt", "Fake_Py==1.0\nfake-open>=1.0\n-r base.txt\n")
+	write(t, root, "py/base.txt", "fake-base==2.0\n")
+	write(t, root, "php/composer.json", `{"require": {}}`)
+	write(t, root, "php/composer.lock", `{"packages": [{"name": "fake-vendor/fake-pkg", "version": "v1.4.1"}, {"name": "fake-vendor/fake-fixed", "version": "1.0.0"}], "packages-dev": []}`)
+	write(t, root, "lone/composer.json", `{"require": {}}`)
+	fs, sum := scan(t, New(Config{Pack: extPack(t)}), root)
+	got := map[string]finding.Finding{}
+	for _, f := range fs {
+		if err := f.Validate(); err != nil {
+			t.Errorf("finding not valid: %v", err)
+		}
+		got[f.Locations[0].File] = f
+	}
+	for file, want := range map[string]finding.Location{
+		"java/pom.xml":        {File: "java/pom.xml", Package: fakeGroup + ":fake-core", Version: "2.14.1"},
+		"py/requirements.txt": {File: "py/requirements.txt", Package: "fake-py", Version: "1.0"},
+		"py/base.txt":         {File: "py/base.txt", Package: "fake-base", Version: "2.0"},
+		"php/composer.lock":   {File: "php/composer.lock", Package: "fake-vendor/fake-pkg", Version: "v1.4.1"},
+	} {
+		f, ok := got[file]
+		if !ok || !slices.Equal(f.Locations, []finding.Location{want}) {
+			t.Errorf("%s: finding %v, want a location %v", file, f.Locations, want)
+		}
+	}
+	if len(fs) != 4 {
+		t.Errorf("%d findings, want 4: %v", len(fs), fs)
+	}
+	if f := got["java/pom.xml"]; f.Fix != "upgrade to 2.15.0 or later" || f.Severity != finding.SeverityCritical || f.CVE != "CVE-2099-0101" {
+		t.Errorf("maven finding = %v", f)
+	}
+	if f := got["py/requirements.txt"]; f.Fix != "upgrade to 1.2rc1 or later" {
+		t.Errorf("pypi finding = %v", f)
+	}
+	if f := got["php/composer.lock"]; f.Fix != "upgrade to 1.4.2 or later" {
+		t.Errorf("packagist finding = %v", f)
+	}
+	// Three files read. One composer.json has its lock beside it; the other has
+	// none, so it counts. One pom dependency and one requirement have no
+	// version to look up.
+	if sum.Files != 3 || sum.Unsupported != 1 || sum.Unresolved != 2 || sum.Packages != 6 {
+		t.Errorf("summary = %+v", sum)
+	}
+	res, err := New(Config{Pack: extPack(t)}).Run(context.Background(), engine.Target{Root: root})
+	if err != nil || res.Counts[engine.CountUnresolved] != 2 {
+		t.Errorf("run counts = %v, %v; want unresolved 2", res.Counts, err)
+	}
+}
+
+// What cannot be matched leaves the kind incomplete, so a gate never takes
+// its absence of findings for clean.
+func TestUnresolvedLeavesTheKindIncomplete(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "requirements.txt", "fake-py==1.2\nfake-open\n")
+	r, err := engine.New(1, New(Config{Pack: extPack(t)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := r.Run(context.Background(), engine.Options{Root: root, Only: []finding.Kind{finding.KindDependency}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inc := rep.Incomplete(); !slices.Equal(inc, []finding.Kind{finding.KindDependency}) {
+		t.Errorf("incomplete = %v, want the dependency kind", inc)
+	}
+	write(t, root, "requirements.txt", "fake-py==1.2\n")
+	rep, err = r.Run(context.Background(), engine.Options{Root: root, Only: []finding.Kind{finding.KindDependency}})
+	if err != nil || len(rep.Incomplete()) != 0 {
+		t.Errorf("a pinned file: incomplete %v, %v", rep.Incomplete(), err)
+	}
+}
+
+func TestPackWithoutTheNewEcosystemsFails(t *testing.T) {
+	npmOnly := t.TempDir()
+	write(t, npmOnly, "a.json", advNPM)
+	for file, content := range map[string]string{
+		"pom.xml":          pom("<dependencies>" + dep("fake-a", "1.0") + "</dependencies>"),
+		"requirements.txt": "fake-a==1.0\n",
+		"composer.lock":    `{"packages": []}`,
+	} {
+		root := t.TempDir()
+		write(t, root, file, content)
+		if fs, _, err := New(Config{Pack: npmOnly}).Scan(context.Background(), root); err != errPackEcosystem || fs != nil {
+			t.Errorf("%s with an npm-only pack = %v, %v; want %v", file, fs, err, errPackEcosystem)
+		}
+	}
+}
+
+func TestRequirementsAreFoundByTheirNames(t *testing.T) {
+	root := t.TempDir()
+	read := []string{"requirements.txt", "dev-requirements.txt", "requirements-dev.txt", "requirements_prod.txt", "other/Requirements.TXT",
+		"requirements/prod.txt", "deps/requirements/base.txt", "sub/REQUIREMENTS/Dev.txt"}
+	for i, f := range read {
+		write(t, root, f, "fake-py=="+string(rune('1'+i))+".0\n")
+	}
+	for _, f := range []string{"requirements.md", "notes.txt", "docs/readme.txt", "requirements.txt.bak", "requirements.in", "constraints.txt"} {
+		write(t, root, f, "fake-hostile-name==1.0\n")
+	}
+	fs, sum := scan(t, New(Config{Pack: extPack(t)}), root)
+	if sum.Files != len(read) || sum.Packages != len(read) || sum.Unsupported != 0 || len(fs) != 1 {
+		t.Errorf("summary %+v, %d findings; want %d files and packages, none unsupported, 1 finding", sum, len(fs), len(read))
+	}
+	// A file that is not UTF-8 is counted and not read.
+	bad := t.TempDir()
+	write(t, bad, "requirements.txt", "\xff\xfef\x00a\x00k\x00e\x00")
+	write(t, bad, "go.mod", modApp)
+	fs, sum = scan(t, New(Config{Pack: extPack(t)}), bad)
+	if sum.Unsupported != 1 || sum.Files != 1 || len(fs) != 1 {
+		t.Errorf("a UTF-16 file: summary %+v, %d findings", sum, len(fs))
+	}
+}
+
+// The other case of a name the engine reads is not read, so it counts.
+func TestFilesInAnotherCaseAreUnsupported(t *testing.T) {
+	for _, n := range []string{"POM.XML", "Pom.xml", "Composer.lock", "COMPOSER.LOCK"} {
+		if !unsupportedFile("sub/" + n) {
+			t.Errorf("%s is not counted as unsupported", n)
+		}
+	}
+	for _, n := range []string{"pom.xml", "composer.lock", "composer.json", "requirements.txt", "Requirements.txt", "dev-requirements.txt"} {
+		if unsupportedFile("sub/" + n) {
+			t.Errorf("%s is counted as unsupported", n)
+		}
+	}
+}
+
+// symlink makes a link, or skips the test on a system that does not allow
+// one (Windows without the right).
+func symlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+}
+
+// Nothing a file names may be read from outside the scan root, whatever the
+// way: a path with .., a link to a file, a link to a folder.
+func TestFilesNamedByAFileStayInTheRoot(t *testing.T) {
+	outer := t.TempDir()
+	root := filepath.Join(outer, "project")
+	write(t, outer, "outside.txt", "fake-py==1.0\n")
+	write(t, outer, "pom.xml", pom("<groupId>"+fakeGroup+"</groupId><artifactId>fake-outer</artifactId><version>1.0</version><properties><v>2.14.1</v></properties>"))
+	write(t, outer, "outside/pom.xml", pom("<groupId>"+fakeGroup+"</groupId><artifactId>fake-outer</artifactId><version>1.0</version><properties><v>2.14.1</v></properties>"))
+	write(t, root, "inside.txt", "fake-in==1.0\n")
+	symlink(t, filepath.Join(outer, "outside.txt"), filepath.Join(root, "link.txt"))
+	symlink(t, outer, filepath.Join(root, "linkdir"))
+	symlink(t, filepath.Join(root, "inside.txt"), filepath.Join(root, "inside-link.txt"))
+	for name, c := range map[string]struct {
+		file, content string
+		unresolved    int
+		notRegular    int
+	}{
+		"..":                 {"requirements.txt", "-r ../outside.txt\n", 1, 0},
+		"a link to a file":   {"requirements.txt", "-r link.txt\n", 1, 1},
+		"a link inside":      {"requirements.txt", "-r inside-link.txt\n", 1, 1},
+		"a link to a folder": {"requirements.txt", "-r linkdir/outside.txt\n", 1, 0},
+		"an absolute path":   {"requirements.txt", "-r " + filepath.ToSlash(filepath.Join(outer, "outside.txt")) + "\n", 1, 0},
+		"a parent above":     {"pom.xml", pom(parentOf("fake-outer", "1.0", "../pom.xml"), "<dependencies>"+dep("fake-core", "${v}")+"</dependencies>"), 2, 0},
+		"a parent by a link": {"pom.xml", pom(parentOf("fake-outer", "1.0", "linkdir/outside/pom.xml"), "<dependencies>"+dep("fake-core", "${v}")+"</dependencies>"), 2, 0},
+	} {
+		write(t, root, c.file, c.content)
+		fs, sum := scan(t, New(Config{Pack: extPack(t)}), root)
+		if len(fs) != 0 || sum.Unresolved != c.unresolved || sum.NotRegular != c.notRegular {
+			t.Errorf("%s: %d findings, summary %+v; want none, unresolved %d, not_regular %d", name, len(fs), sum, c.unresolved, c.notRegular)
+		}
+		if err := os.Remove(filepath.Join(root, c.file)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A file inside the root is read, also by a folder that is a link to
+	// another folder inside it.
+	write(t, root, "real/part.txt", "fake-py==1.0\n")
+	symlink(t, "real", filepath.Join(root, "alias")) // a link inside the root, by a relative path
+	write(t, root, "requirements.txt", "-r alias/part.txt\n")
+	fs, sum := scan(t, New(Config{Pack: extPack(t)}), root)
+	if len(fs) != 1 || sum.Unresolved != 0 {
+		t.Errorf("a link to a folder inside: %d findings, %+v", len(fs), sum)
+	}
+}
+
+func TestAnIncludeOverTheSizeLimitIsCounted(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "requirements.txt", "-r big.txt\n")
+	sparse(t, root, "big.txt", 4<<10)
+	_, sum := scan(t, New(Config{Pack: extPack(t), MaxLockfileSize: 1 << 10}), root)
+	if sum.TooLarge != 1 || sum.Unresolved != 1 {
+		t.Errorf("summary = %+v, want too_large 1 and unresolved 1", sum)
+	}
+}
+
+func TestReadingParentsBelowTheRoot(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "pom.xml", pom("<groupId>"+fakeGroup+"</groupId><artifactId>fake-parent</artifactId><version>1.0</version><properties><v>2.14.1</v></properties>"))
+	write(t, root, "app/pom.xml", pom(parentOf("fake-parent", "1.0"), "<dependencies>"+dep("fake-core", "${v}")+"</dependencies>"))
+	fs, sum := scan(t, New(Config{Pack: extPack(t)}), root)
+	if len(fs) != 1 || fs[0].Locations[0].File != "app/pom.xml" || sum.Unresolved != 0 || sum.Files != 2 {
+		t.Errorf("%d findings, summary %+v", len(fs), sum)
+	}
+}
+
+// composer install puts every package, with its composer.json, in vendor
+// beside composer.lock, and writes vendor/composer/installed.json; the lock
+// already gives their versions, so that vendor is passed over as node_modules
+// is. A vendor with no lock beside it is read.
+func TestVendorOfComposerIsPassedOver(t *testing.T) {
+	lock := `{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.0.0"}]}`
+	root := t.TempDir()
+	write(t, root, "app/composer.json", `{"require": {"fake-vendor/fake-pkg": "^1.0"}}`)
+	write(t, root, "app/composer.lock", lock)
+	write(t, root, "app/vendor/composer/installed.json", `{"packages": []}`)
+	write(t, root, "app/vendor/fake-vendor/fake-pkg/composer.json", `{"name": "fake-vendor/fake-pkg"}`)
+	write(t, root, "app/vendor/fake-vendor/fake-pkg/requirements.txt", "fake-hidden==1.0\n")
+	write(t, root, "other/vendor/fake-vendor/fake-pkg/composer.json", `{"name": "fake-vendor/fake-pkg"}`)
+	var sum Summary
+	pkgs, _, err := readLockfiles(context.Background(), root, 1<<20, &sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := names(pkgs); !slices.Equal(got, []string{"fake-vendor/fake-pkg@1.0.0"}) || sum.Unsupported != 1 {
+		t.Errorf("%v, %d unsupported; want the lock's package and the vendor without a lock", got, sum.Unsupported)
+	}
+}
+
+// The folder passed over is the one composer.json names in config.vendor-dir
+// (Config::get: relative to the folder of composer.json, "vendor" when it
+// names none), and only when Composer has filled it. A folder named vendor
+// that is not that one is read; so is every folder when the name is one the
+// engine cannot place (a home folder, a {$setting}, a path above).
+func TestVendorOfComposerIsTheFolderItNames(t *testing.T) {
+	lock := `{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.0.0"}]}`
+	own := map[string]string{
+		"vendor/frontend/package.json":      `{"name": "fake-frontend"}`,
+		"vendor/frontend/package-lock.json": `{"lockfileVersion": 3, "packages": {"node_modules/fake-a": {"version": "1.2.3"}}}`,
+		"vendor/tool/requirements.txt":      "fake-tool==1.0\n",
+	}
+	filled := func(dir string) map[string]string {
+		return map[string]string{
+			dir + "/composer/installed.json":                       `{"packages": []}`,
+			dir + "/fake-vendor/fake-pkg/composer.json":            `{"name": "fake-vendor/fake-pkg"}`,
+			dir + "/fake-vendor/fake-pkg/requirements.txt":         "fake-installed==1.0\n",
+			dir + "/fake-vendor/fake-pkg/assets/package-lock.json": `{"lockfileVersion": 3, "packages": {"node_modules/fake-c": {"version": "1.0.0"}}}`,
+		}
+	}
+	ownPkgs := []string{"fake-a@1.2.3", "fake-tool@1.0", "fake-vendor/fake-pkg@1.0.0"}
+	installedPkgs := []string{"fake-c@1.0.0", "fake-installed@1.0"}
+	for name, tc := range map[string]struct {
+		json        string
+		filledDir   string
+		want        []string
+		unsupported int
+	}{
+		"vendor-dir lib":           {`{"config": {"vendor-dir": "lib"}}`, "lib", ownPkgs, 0},
+		"vendor-dir ./lib/":        {`{"config": {"vendor-dir": "./lib/"}}`, "lib", ownPkgs, 0},
+		"vendor-dir build/vendor":  {`{"config": {"vendor-dir": "build/vendor"}}`, "build/vendor", ownPkgs, 0},
+		"the last vendor-dir wins": {`{"config": {"vendor-dir": "vendor", "vendor-dir": "lib"}}`, "lib", ownPkgs, 0},
+		"a vendor-dir in the home": {`{"config": {"vendor-dir": "~/lib"}}`, "~/lib", append(slices.Clone(ownPkgs), installedPkgs...), 1},
+		"a vendor-dir of settings": {`{"config": {"vendor-dir": "{$data-dir}/v"}}`, "lib", append(slices.Clone(ownPkgs), installedPkgs...), 1},
+		"a vendor-dir above":       {`{"config": {"vendor-dir": "../lib"}}`, "lib", append(slices.Clone(ownPkgs), installedPkgs...), 1},
+		"vendor, not filled":       {`{"require": {}}`, "lib", append(slices.Clone(ownPkgs), installedPkgs...), 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{"composer.json": tc.json, "composer.lock": lock}
+			for k, v := range own {
+				files[k] = v
+			}
+			for k, v := range filled(tc.filledDir) {
+				files[k] = v
+			}
+			got, sum := readAll(t, files)
+			want := slices.Clone(tc.want)
+			slices.Sort(want)
+			if !slices.Equal(got, want) || sum.Unresolved != 0 || sum.Unsupported != tc.unsupported {
+				t.Errorf("%v, %d unresolved, %d unsupported; want %v, 0, %d", got, sum.Unresolved, sum.Unsupported, want, tc.unsupported)
+			}
+		})
+	}
+}
+
+// .mvn/maven.config is read in a scan of the whole folder: its -D wins over
+// the pom's property.
+func TestScanReadsMavenConfig(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "pom.xml", pom("<groupId>"+fakeGroup+"</groupId><artifactId>fake-app</artifactId><version>1</version>",
+		"<properties><fake.version>2.15.0</fake.version></properties>",
+		"<dependencies>"+dep("fake-core", "${fake.version}")+"</dependencies>"))
+	write(t, root, ".mvn/maven.config", "-Dfake.version=2.14.1\n")
+	fs, sum := scan(t, New(Config{Pack: extPack(t)}), root)
+	if len(fs) != 1 || !slices.Equal(fs[0].Locations, []finding.Location{{File: "pom.xml", Package: fakeGroup + ":fake-core", Version: "2.14.1"}}) || sum.Unresolved != 0 {
+		t.Errorf("%v, summary %+v; want fake-core@2.14.1", fs, sum)
+	}
+	// A maven.config the engine does not read (a link, inside the root or
+	// out of it) leaves the property not known.
+	write(t, root, "other.config", "-Dfake.version=2.14.1\n")
+	for _, target := range []string{filepath.Join("..", "other.config"), filepath.Join(root, "other.config")} {
+		if err := os.Remove(filepath.Join(root, ".mvn", "maven.config")); err != nil {
+			t.Fatal(err)
+		}
+		symlink(t, target, filepath.Join(root, ".mvn", "maven.config"))
+		if fs, sum = scan(t, New(Config{Pack: extPack(t)}), root); len(fs) != 0 || sum.Unresolved != 2 {
+			t.Errorf("a maven.config linked to %s: %v, summary %+v; want no finding and 2 unresolved", target, fs, sum)
+		}
+	}
+}
+
+// A parent pom, or a file of requirements, that many files name is read and
+// parsed once a scan; what reading it counted is counted for each file that
+// names it, as before.
+func TestFilesNamedByManyAreReadOnce(t *testing.T) {
+	tr := &tree{files: map[string]string{
+		"pom.xml":  pom("<groupId>" + fakeGroup + "</groupId><artifactId>fake-parent</artifactId><version>1</version><dependencies>" + dep("fake-core", "1.0") + "</dependencies>"),
+		"base.txt": "fake-base==1.0\n",
+	}}
+	sib := newSiblings(tr.read)
+	var s Summary
+	for i := range 5 {
+		child := pom(parentOf("fake-parent", "1"), "<artifactId>fake-child</artifactId>")
+		pkgs, err := mavenPackages([]byte(child), fmt.Sprintf("c%d/pom.xml", i), sib, &s)
+		if err != nil || !slices.Equal(names(pkgs), []string{g("fake-core", "1.0")}) {
+			t.Fatalf("child %d: %v, %v", i, names(pkgs), err)
+		}
+		if got := names(requirementsPackages([]byte("-r ../base.txt\n"), fmt.Sprintf("r%d/requirements.txt", i), sib, &s)); !slices.Equal(got, []string{"fake-base@1.0"}) {
+			t.Fatalf("requirements %d: %v", i, got)
+		}
+	}
+	if !slices.Equal(tr.asked, []string{"pom.xml", "base.txt"}) {
+		t.Errorf("asked for %v, want each file once", tr.asked)
+	}
+	// A parent that cannot be read counts for each child that names it.
+	tr = &tree{files: map[string]string{}}
+	sib = newSiblings(func(rel string, s *Summary) ([]byte, bool) {
+		tr.asked = append(tr.asked, rel)
+		s.NotRegular++
+		return nil, false
+	})
+	s = Summary{}
+	for i := range 3 {
+		if _, err := mavenPackages([]byte(pom(parentOf("fake-parent", "1"))), fmt.Sprintf("c%d/pom.xml", i), sib, &s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(tr.asked) != 1 || s.NotRegular != 3 || s.Unresolved != 3 {
+		t.Errorf("asked %v, not regular %d, unresolved %d; want 1, 3 and 3", tr.asked, s.NotRegular, s.Unresolved)
+	}
+}
+
+// In a scan of the whole folder, the .mvn of a sister folder whose pom
+// builds the pom as a module counts: cd build && mvn reads build/.mvn.
+func TestScanReadsTheMavenConfigOfASister(t *testing.T) {
+	files := map[string]string{
+		"app/pom.xml":             fakeXPom,
+		"build/pom.xml":           aggregator("fake-build", false, "../app"),
+		"build/.mvn/maven.config": "-Dfake.version=1.0\n",
+	}
+	if got, sum := readAll(t, files); got != nil || sum.Unresolved != 1 {
+		t.Errorf("%v, %d unresolved; want nothing and 1", got, sum.Unresolved)
+	}
+	files["build/pom.xml"] = aggregator("fake-build", false, "../other")
+	if got, sum := readAll(t, files); !slices.Equal(got, []string{g("fake-x", "2.0")}) || sum.Unresolved != 0 {
+		t.Errorf("a sister that builds another: %v, %d unresolved; want fake-x@2.0 and 0", got, sum.Unresolved)
+	}
+}
+
+// A .mvn that is a link out of the root cannot be looked into: no property
+// is known, and the search for a .mvn does not go on above it.
+func TestScanMavenFolderLinkedOutOfTheRoot(t *testing.T) {
+	for name, target := range map[string]func(outer string) string{
+		"relative": func(string) string { return filepath.Join("..", "mvn-out") },
+		"absolute": func(outer string) string { return filepath.Join(outer, "mvn-out") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			outer := t.TempDir()
+			root := filepath.Join(outer, "project")
+			write(t, outer, "mvn-out/maven.config", "-Dfake.version=1.0\n")
+			write(t, root, "pom.xml", fakeXPom)
+			symlink(t, target(outer), filepath.Join(root, ".mvn"))
+			var sum Summary
+			pkgs, _, err := readLockfiles(context.Background(), root, 1<<20, &sum)
+			if err != nil || len(pkgs) != 0 || sum.Unresolved != 2 {
+				t.Errorf("%v, %d unresolved, %v; want nothing and 2", names(pkgs), sum.Unresolved, err)
+			}
+		})
+	}
+}
+
+// Composer fills its vendor-dir with the packages its lock names, composer/
+// and bin/; only those are passed over. Anything else in that folder is read,
+// and a vendor-dir that leaves the folder of composer.json passes nothing over.
+func TestVendorOfComposerPassesOverOnlyWhatComposerInstalls(t *testing.T) {
+	lock := `{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.0.0"}]}`
+	evil := `{"lockfileVersion": 3, "packages": {"node_modules/fake-evil": {"version": "6.6.6"}}}`
+	installed := map[string]string{
+		"composer/installed.json":               `{"packages": []}`,
+		"bin/requirements.txt":                  "fake-bin==1.0\n",
+		"fake-vendor/fake-pkg/requirements.txt": "fake-installed==1.0\n",
+	}
+	for name, tc := range map[string]struct {
+		json, dir, filled string
+		want              []string
+	}{
+		"vendor-dir web": {`{"config": {"vendor-dir": "web"}}`, ".", "web",
+			[]string{"fake-evil@6.6.6", "fake-vendor/fake-pkg@1.0.0"}},
+		"vendor": {`{"require": {}}`, ".", "vendor",
+			[]string{"fake-evil@6.6.6", "fake-vendor/fake-pkg@1.0.0"}},
+		"another vendor of the same name": {`{"require": {}}`, ".", "vendor",
+			[]string{"fake-evil@6.6.6", "fake-vendor/fake-pkg@1.0.0"}},
+		"vendor-dir out of its folder": {`{"config": {"vendor-dir": "../web"}}`, "app", "web",
+			[]string{"fake-bin@1.0", "fake-evil@6.6.6", "fake-installed@1.0", "fake-vendor/fake-pkg@1.0.0"}},
+		"vendor-dir its own folder": {`{"config": {"vendor-dir": "."}}`, "app", "app",
+			[]string{"fake-bin@1.0", "fake-evil@6.6.6", "fake-installed@1.0", "fake-vendor/fake-pkg@1.0.0"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{
+				path.Join(tc.dir, "composer.json"): tc.json,
+				path.Join(tc.dir, "composer.lock"): lock,
+				tc.filled + "/package.json":        `{"name": "fake-web"}`,
+				tc.filled + "/package-lock.json":   evil,
+			}
+			for k, v := range installed {
+				files[tc.filled+"/"+k] = v
+			}
+			if name == "another vendor of the same name" {
+				delete(files, tc.filled+"/fake-vendor/fake-pkg/requirements.txt")
+				files["vendor/fake-vendor/fake-other/requirements.txt"] = "fake-other==1.0\n"
+				tc.want = append(tc.want, "fake-other@1.0")
+				slices.Sort(tc.want)
+			}
+			got, sum := readAll(t, files)
+			if !slices.Equal(got, tc.want) || sum.Unresolved != 0 {
+				t.Errorf("%v, %d unresolved, %d unsupported; want %v and 0", got, sum.Unresolved, sum.Unsupported, tc.want)
+			}
+		})
+	}
+}

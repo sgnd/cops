@@ -29,9 +29,45 @@
 //     Yarn 1 fetched from an address that is not a folder or git is looked
 //     up by its name, and by the name in the address of a tarball. A file
 //     that is empty is counted as unsupported.
+//   - Maven: pom.xml (maven.go). There is no lockfile, so it is the
+//     dependencies a pom declares, with the version each has once the pom
+//     is put together with its parents below the scan root and its
+//     properties are replaced.
+//   - pip: requirements files (requirements*.txt, *requirements.txt and any
+//     .txt under a folder named requirements; requirements.go). A
+//     requirement is a package when it pins a version with == or ===; -r
+//     files below the scan root are read as part of it.
+//   - Composer: composer.lock, from "packages" and "packages-dev", and the
+//     packages a package replaces at its own version (composer.go). A
+//     composer.json beside a composer.lock is covered by it; one without is
+//     counted as unsupported.
 //
-// The last two are read line by line, in the form their package manager
-// writes. Another form is meant not to parse, so that it cannot hide a package.
+// The yarn, pnpm and npm readers are read line by line, in the form their
+// package manager writes. Another form is meant not to parse, so that it
+// cannot hide a package.
+//
+// # What cannot be told
+//
+// Maven, pip and Composer name dependencies without always naming a version.
+// A dependency with none that can be told (a requirement that is not pinned,
+// a version range, LATEST, a property that is not defined, a version managed
+// by a parent or a BOM that is not read, a branch, a line that is not
+// understood) is not matched and is counted as unresolved, never taken for
+// safe; a kind with any unresolved is incomplete for a gate. A parent pom that
+// is not read is counted once for what it may add. What these files hold and
+// the package managers decide is not resolved: no dependency of a dependency,
+// no marker (a requirement under a marker counts on every machine), no
+// profile (those of a pom count as active), no network.
+//
+// # The files these readers name
+//
+// A requirements file names others (-r), and a pom its parent. These come
+// from the repository that is scanned, so they are read as hostile: only a
+// regular file below the scan root, opened through os.Root so that a path
+// with "..", an absolute path or a link that leads out cannot reach any
+// other; each once, to a depth and a number of files that are limited; a pom
+// with a document type, which is where an entity would be declared, is an
+// error, and the size a property can grow to is limited.
 //
 // A lockfile is trusted as written: the engine checks its shape, not
 // that it matches what is installed (npm's "name" field, for one, can
@@ -48,12 +84,14 @@
 // are not regular files. When no lockfile was read and some were skipped
 // so, the engine fails.
 //
-// Manifests and lockfiles the engine does not read yet (bun.lock, Cargo.lock, requirements*.txt, poetry.lock,
-// Gemfile.lock, composer.lock, pom.xml, *.csproj and the like, matched
-// without case, and a lockfile it reads named in another case), and each
-// package.json with no npm lockfile in its folder or a folder above it,
+// Manifests and lockfiles the engine does not read yet (bun.lock, Cargo.lock, poetry.lock,
+// Gemfile.lock, build.gradle, *.csproj and the like, matched
+// without case, and a lockfile it reads named in another case), each
+// package.json with no npm lockfile in its folder or a folder above it, and
+// each composer.json with no composer.lock beside it,
 // are counted as unsupported. When no lockfile was read and some are
-// unsupported, the engine fails: zero findings there would look clean.
+// unsupported, the engine fails: zero findings there would look clean. A
+// requirements file that is not UTF-8 is counted as unsupported too.
 //
 // # The advisory data
 //
@@ -80,8 +118,11 @@
 // A package matches an advisory entry of its ecosystem with the same
 // name when a SEMVER or ECOSYSTEM range covers its version, or the
 // entry's version list holds it. Versions compare by semantic versioning
-// (Go pseudo-versions included; build metadata, and so +incompatible, is
-// not part of the order). In a range, introduced "0" is the lowest
+// for Go and npm (Go pseudo-versions included; build metadata, and so
+// +incompatible, is not part of the order), and in the order of their own
+// for the others: Maven's ComparableVersion, PEP 440 for PyPI, and Composer's
+// for Packagist (extversion.go). A PyPI name is compared as PEP 503 writes it,
+// and a Packagist name in lower case. In a range, introduced "0" is the lowest
 // version, fixed is exclusive and last_affected inclusive.
 //
 // A finding's severity is the highest CVSS 3 base score of the advisory,
@@ -100,7 +141,8 @@
 // # Not here
 //
 // Licences, an SBOM in or out, other
-// ecosystems (pip, Maven, Cargo and the rest), the Go standard library
+// ecosystems (Gradle, Cargo and the rest, and the lockfiles of Python
+// other than requirements files), the Go standard library
 // and toolchain, reachability and the store are later changes. The engine makes no network call and starts no other
 // program; a test reads its imports to keep it so.
 package dependency
@@ -193,8 +235,8 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 
 // Package is one package a lockfile names.
 type Package struct {
-	Ecosystem string // "Go" or "npm", as OSV names them
-	Name      string // the module path or the npm name
+	Ecosystem string // "Go", "npm", "Maven", "PyPI" or "Packagist", as OSV names them
+	Name      string // the module path, the npm name, group:artifact, the PEP 503 name or vendor/name
 	Version   string // as the lockfile gives it
 	PURL      string // the package URL
 	File      string // the lockfile, relative to the scan root, with forward slashes
@@ -212,6 +254,7 @@ type Summary struct {
 	Advisories  int `json:"advisories"`   // advisories read from the pack
 	Unreadable  int `json:"unreadable"`   // advisories that did not parse and are, or may be, about a package read
 	Unsupported int `json:"unsupported"`  // manifests and lockfiles not read yet
+	Unresolved  int `json:"unresolved"`   // dependencies named without a version cops can tell, so not matched
 }
 
 // counts are the Summary as the run report's counts; a zero is left out.
@@ -221,6 +264,7 @@ func (s Summary) counts() map[engine.Count]int {
 		engine.CountNotRegular: s.NotRegular, engine.CountPackages: s.Packages,
 		engine.CountNotRegistry: s.NotRegistry, engine.CountAdvisories: s.Advisories,
 		engine.CountUnreadable: s.Unreadable, engine.CountUnsupported: s.Unsupported,
+		engine.CountUnresolved: s.Unresolved,
 	}
 	out := map[engine.Count]int{}
 	for c, n := range all {

@@ -12,11 +12,20 @@ import (
 
 // The OSV ecosystems the engine reads, as OSV names them.
 const (
-	ecosystemGo  = "Go"
-	ecosystemNPM = "npm"
+	ecosystemGo        = "Go"
+	ecosystemNPM       = "npm"
+	ecosystemMaven     = "Maven"
+	ecosystemPyPI      = "PyPI"
+	ecosystemPackagist = "Packagist"
 )
 
 var errAdvisory = errors.New("dependency engine: an advisory does not parse")
+
+// knownEcosystem says whether the engine reads the lockfiles of eco and so
+// the advisories about it.
+func knownEcosystem(eco string) bool {
+	return eco == ecosystemGo || eco == ecosystemNPM || extEcosystem(eco)
+}
 
 // The OSV schema, the fields the engine reads.
 type osvFile struct {
@@ -58,7 +67,7 @@ type advisory struct {
 	title    string   // cleaned by cleanTitle
 	severity finding.Severity
 	malware  bool       // the package is malware itself, or was for a time
-	affected []affected // Go and npm entries only
+	affected []affected // entries of the ecosystems the engine reads only
 }
 
 type affected struct {
@@ -88,8 +97,16 @@ type event struct {
 // ECOSYSTEM (GIT) are passed over. In a Go or npm entry, an event that is
 // not exactly one of introduced, fixed, last_affected or limit, or a
 // version that does not parse, makes that entry broken. So does a range
-// without a start, and having neither ranges nor versions. A withdrawn
-// advisory parses with no entries.
+// without a start, and having neither ranges nor versions.
+//
+// The versions list of a Maven, PyPI or Packagist entry often holds tags of the project's repository that are no version of the ecosystem
+// (2.6.0-cu124, release-1.7.4). The list is matched by equality, and a
+// version cops reads is one the ecosystem reads, so it never equals one of
+// them; they are passed over, with white space at the ends trimmed first, as
+// packaging and Composer trim it. One longer than a version cops reads may
+// still equal one (Maven's 1.0.0.0 equals 1), so it makes the entry broken.
+// A range that does not parse makes it broken too: what it covers is not
+// known. A withdrawn advisory parses with no entries.
 func parseAdvisory(src []byte) (*advisory, error) {
 	var f osvFile
 	if err := json.Unmarshal(src, &f); err != nil || !advisoryIDRe.MatchString(f.ID) {
@@ -113,13 +130,13 @@ func parseAdvisory(src []byte) (*advisory, error) {
 	}
 	for _, fa := range f.Affected {
 		eco := fa.Package.Ecosystem
-		if eco != ecosystemGo && eco != ecosystemNPM {
+		if !knownEcosystem(eco) {
 			continue
 		}
 		if fa.Package.Name == "" {
 			return nil, errAdvisory
 		}
-		af := affected{ecosystem: eco, name: fa.Package.Name}
+		af := affected{ecosystem: eco, name: normalizeName(eco, fa.Package.Name)}
 		for _, r := range fa.Ranges {
 			if r.Type == "GIT" {
 				continue // the same in commits
@@ -128,7 +145,7 @@ func parseAdvisory(src []byte) (*advisory, error) {
 				af.broken = true
 				continue
 			}
-			evs, err := parseEvents(r.Events)
+			evs, err := parseEvents(eco, r.Events)
 			if err != nil {
 				af.broken = true
 				continue
@@ -140,7 +157,13 @@ func parseAdvisory(src []byte) (*advisory, error) {
 			af.ranges = append(af.ranges, evs)
 		}
 		for _, s := range fa.Versions {
-			v, _, err := parseLoose(s, false)
+			v, _, err := parseLooseIn(eco, s, false)
+			if err != nil && extEcosystem(eco) {
+				v, err = parseVersionIn(eco, strings.TrimSpace(s))
+				if err != nil && len(s) <= maxVersionLen {
+					continue // a tag that is no version
+				}
+			}
 			if err != nil {
 				af.broken = true
 				continue
@@ -167,7 +190,7 @@ func malicious(f osvFile) bool {
 // parseEvents reads the events of one range and sorts them by version,
 // and at one version introduced first. A limit event is for git ranges;
 // it is checked and not used.
-func parseEvents(in []map[string]string) ([]event, error) {
+func parseEvents(eco string, in []map[string]string) ([]event, error) {
 	var evs []event
 	for _, m := range in {
 		if len(m) != 1 {
@@ -183,14 +206,14 @@ func parseEvents(in []map[string]string) ([]event, error) {
 			case "last_affected":
 				kind = lastAffected
 			case "limit":
-				if _, _, err := parseLoose(text, false); err != nil && text != "*" {
+				if _, _, err := parseLooseIn(eco, text, false); err != nil && text != "*" {
 					return nil, errAdvisory
 				}
 				continue
 			default:
 				return nil, errAdvisory
 			}
-			v, text, err := parseLoose(text, kind == lastAffected)
+			v, text, err := parseLooseIn(eco, text, kind == lastAffected)
 			if err != nil || (v.zero && kind != introduced) {
 				return nil, errAdvisory
 			}

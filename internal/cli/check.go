@@ -160,7 +160,10 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, planned []f
 			d.Notes = append(d.Notes, "dependency: no package was checked; run cops update --data once to fetch the public advisory data, or give a folder of OSV files with --advisories")
 		}
 		if k.Kind == finding.KindDependency && k.Status == engine.StatusFailed {
-			d.Notes = append(d.Notes, "dependency: packages were not checked; cops cannot read the lockfiles here (it reads go.mod, package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml and yarn.lock), or the advisory data is missing or damaged (cops update --data fetches it again), or the time was up")
+			d.Notes = append(d.Notes, "dependency: packages were not checked; cops cannot read the lockfiles here (it reads go.mod, package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock, pom.xml, requirements files of pip and composer.lock), or the advisory data is missing or damaged (cops update --data fetches it again), or the time was up")
+		}
+		if n := k.Counts[engine.CountUnresolved]; k.Kind == finding.KindDependency && n > 0 {
+			d.Notes = append(d.Notes, unresolvedNote(n))
 		}
 		if k.Kind == finding.KindSecret && k.Counts[engine.CountUnsupported] > 0 {
 			d.Notes = append(d.Notes, "secret: text files in UTF-16 are not read yet; save them as UTF-8 to check them")
@@ -224,6 +227,17 @@ func (d checkData) text() string {
 		fmt.Fprintf(&b, "not checked, not built yet: %s\n", join(d.NotBuilt))
 	}
 	return b.String()
+}
+
+// unresolvedNote says that n dependencies were not checked, and why a
+// dependency has no version to look up.
+func unresolvedNote(n int) string {
+	who, was := "1 dependency has", "it was"
+	if n != 1 {
+		who, was = fmt.Sprintf("%d dependencies have", n), "they were"
+	}
+	return "dependency: " + who + " no version cops can tell, so " + was +
+		" not checked: a requirement that is not pinned with ==, a version range, a branch, a property that is not defined, or a file that a requirements file or a pom names and that is not in this folder; pin the version to check it"
 }
 
 func place(l finding.Location) string {

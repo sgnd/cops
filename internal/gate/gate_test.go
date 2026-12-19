@@ -32,6 +32,7 @@ func TestDefault(t *testing.T) {
 		{"one skipped beside one ok", engine.Report{Kinds: []engine.KindReport{ok, kind(finding.KindSecret, engine.StatusSkipped, nil)}}, nil},
 		{"an unsupported lockfile", count(finding.KindDependency, engine.CountUnsupported), []string{RuleIncomplete}},
 		{"an unreadable advisory", count(finding.KindDependency, engine.CountUnreadable), []string{RuleIncomplete}},
+		{"a dependency without a version", count(finding.KindDependency, engine.CountUnresolved), []string{RuleIncomplete}},
 		{"a linked lockfile", count(finding.KindDependency, engine.CountNotRegular), []string{RuleIncomplete}},
 		{"a large text file", count(finding.KindSecret, engine.CountTooLarge), []string{RuleIncomplete}},
 		{"capped findings", count(finding.KindWorkflow, engine.CountCapped), []string{RuleIncomplete}},

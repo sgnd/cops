@@ -87,7 +87,7 @@ func TestDependencyCountsAreInTheList(t *testing.T) {
 	e := newFake("x", finding.KindDependency)
 	e.counts = map[Count]int{
 		CountPackages: 3, CountNotRegistry: 1, CountAdvisories: 2, CountUnreadable: 1,
-		CountUnsupported: 2,
+		CountUnsupported: 2, CountUnresolved: 4,
 	}
 	rep := run(t, mustNew(t, 1, e), only(finding.KindDependency))
 	kr := kindOf(t, rep, finding.KindDependency)

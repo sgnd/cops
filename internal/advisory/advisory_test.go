@@ -239,16 +239,18 @@ func TestFind(t *testing.T) {
 	if err := errors.Join(os.Rename(f.EPSS, f.EPSS+".x"), os.Symlink(f.EPSS+".x", f.EPSS)); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := Find(dir); !errors.Is(err, ErrPart) || got.Pack != f.Pack || strings.Join(got.Ecosystems, " ") != "Go npm" {
+	if got, err := Find(dir); !errors.Is(err, ErrPart) || got.Pack != f.Pack || strings.Join(got.Ecosystems, " ") != "Go npm Maven PyPI Packagist" {
 		t.Errorf("with a link: %+v, %v", got, err)
 	}
 	// Only the files that are there count for their ecosystem, and with none
 	// of them the list is empty, not nil: nil means it is not known.
-	for _, want := range []string{"npm", ""} {
-		gone := map[string]string{"npm": "Go.zip", "": "npm.zip"}[want]
+	ecosystems := []string{"Go", "npm", "Maven", "PyPI", "Packagist"}
+	for i, eco := range ecosystems {
+		gone := eco + ".zip"
 		if err := os.Remove(filepath.Join(f.Pack, gone)); err != nil {
 			t.Fatal(err)
 		}
+		want := strings.Join(ecosystems[i+1:], " ")
 		if got, err := Find(dir); !errors.Is(err, ErrPart) || got.Ecosystems == nil || strings.Join(got.Ecosystems, " ") != want {
 			t.Errorf("without %s: %+v, %v", gone, got, err)
 		}
@@ -270,6 +272,18 @@ func TestSources(t *testing.T) {
 	for _, s := range sources {
 		if !strings.HasPrefix(s.url, "https://") || strings.Contains(s.url, "?") || s.max <= 0 || s.count == nil {
 			t.Errorf("source %s", s.name)
+		}
+	}
+}
+
+// A file of advisories may grow, but not without bound: each limit leaves
+// room for four times the size measured on 2026-12-19 and is no more than
+// 256 MB, so a server that sends without end is stopped early.
+func TestAdvisoryFileLimits(t *testing.T) {
+	measured := map[string]int64{"osv/Maven.zip": 10787085, "osv/PyPI.zip": 38826953, "osv/Packagist.zip": 11594873}
+	for _, s := range sources {
+		if size, ok := measured[s.file]; ok && (s.max < 4*size || s.max > 256<<20) {
+			t.Errorf("%s: limit %d, measured %d", s.file, s.max, size)
 		}
 	}
 }

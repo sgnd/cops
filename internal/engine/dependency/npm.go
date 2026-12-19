@@ -29,7 +29,8 @@ func npmPackage(name, ver, file string) (Package, bool) {
 }
 
 // npmLock is what the engine reads from a package-lock.json or
-// npm-shrinkwrap.json file. The v1 tree is decoded only for version 1.
+// npm-shrinkwrap.json file, read with decodeJSON as npm reads it. The v1
+// tree is decoded only for version 1.
 type npmLock struct {
 	LockfileVersion *int                `json:"lockfileVersion"`
 	Packages        map[string]npmEntry `json:"packages"`
@@ -68,7 +69,7 @@ type npmV1Dep struct {
 // entry without a version, is an error.
 func npmPackages(src []byte, file string, s *Summary) ([]Package, error) {
 	var lock npmLock
-	if err := json.Unmarshal(src, &lock); err != nil || lock.LockfileVersion == nil {
+	if err := decodeJSON(src, &lock); err != nil || lock.LockfileVersion == nil {
 		return nil, errNPM
 	}
 	var out []Package
@@ -106,7 +107,7 @@ func npmPackages(src []byte, file string, s *Summary) ([]Package, error) {
 	case 1:
 		var deps map[string]npmV1Dep
 		if len(lock.Dependencies) > 0 {
-			if err := json.Unmarshal(lock.Dependencies, &deps); err != nil {
+			if err := decodeJSON(lock.Dependencies, &deps); err != nil {
 				return nil, errNPM
 			}
 		}

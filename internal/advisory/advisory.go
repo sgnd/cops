@@ -60,6 +60,9 @@ func osv(ecosystem string) func(context.Context, string) (dependency.Tally, erro
 var sources = []source{
 	{"Go advisories (OSV)", "https://osv-vulnerabilities.storage.googleapis.com/Go/all.zip", "osv/Go.zip", 1 << 30, "Go", osv("Go")},
 	{"npm advisories (OSV)", "https://osv-vulnerabilities.storage.googleapis.com/npm/all.zip", "osv/npm.zip", 4 << 30, "npm", osv("npm")},
+	{"Maven advisories (OSV)", "https://osv-vulnerabilities.storage.googleapis.com/Maven/all.zip", "osv/Maven.zip", 256 << 20, "Maven", osv("Maven")},
+	{"PyPI advisories (OSV)", "https://osv-vulnerabilities.storage.googleapis.com/PyPI/all.zip", "osv/PyPI.zip", 256 << 20, "PyPI", osv("PyPI")},
+	{"Packagist advisories (OSV)", "https://osv-vulnerabilities.storage.googleapis.com/Packagist/all.zip", "osv/Packagist.zip", 256 << 20, "Packagist", osv("Packagist")},
 	{"known exploited vulnerabilities (CISA)", "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json", "kev.json", 64 << 20, "",
 		func(_ context.Context, p string) (dependency.Tally, error) { return dependency.CheckKEV(p) }},
 	{"exploit scores (EPSS, FIRST)", "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz", "epss.csv.gz", 64 << 20, "", dependency.CheckEPSS},

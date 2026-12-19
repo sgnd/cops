@@ -124,3 +124,33 @@ func FuzzNPMPackages(f *testing.F) {
 		}
 	})
 }
+
+// npm reads its lock with JavaScript's JSON.parse, which tells keys apart by
+// their case and keeps the last value of a key that comes twice.
+func TestNPMLockKeysAsJavaScriptReadsThem(t *testing.T) {
+	const entry = `"resolved": "https://registry.example.invalid/fake-a/-/fake-a-1.0.0.tgz"`
+	for name, c := range map[string]struct {
+		src  string
+		want []string
+	}{
+		"a version in another case":        {`{"lockfileVersion": 3, "packages": {"": {}, "node_modules/fake-a": {"version": "1.0.0", "Version": "9.9.9", ` + entry + `}}}`, []string{"fake-a@1.0.0"}},
+		"a name in another case":           {`{"lockfileVersion": 3, "packages": {"node_modules/fake-a": {"version": "1.0.0", "Name": "fake-other"}}}`, []string{"fake-a@1.0.0"}},
+		"a link in another case":           {`{"lockfileVersion": 3, "packages": {"node_modules/fake-a": {"version": "1.0.0", "Link": true}}}`, []string{"fake-a@1.0.0"}},
+		"packages in another case":         {`{"lockfileVersion": 3, "packages": {"node_modules/fake-a": {"version": "1.0.0"}}, "PACKAGES": {"": {}}}`, []string{"fake-a@1.0.0"}},
+		"the lock version in another case": {`{"lockfileVersion": 3, "LockfileVersion": 1, "packages": {"node_modules/fake-a": {"version": "1.0.0"}}}`, []string{"fake-a@1.0.0"}},
+		"v1, a version in another case":    {`{"lockfileVersion": 1, "dependencies": {"fake-a": {"version": "1.0.0", "Version": "9.9.9"}}}`, []string{"fake-a@1.0.0"}},
+		"v1, a tree in another case":       {`{"lockfileVersion": 1, "dependencies": {"fake-a": {"version": "1.0.0"}}, "Dependencies": {}}`, []string{"fake-a@1.0.0"}},
+		"a key twice, the last kept":       {`{"lockfileVersion": 3, "packages": {"node_modules/fake-a": {"version": "1.0.0", "version": "9.9.9"}}}`, []string{"fake-a@9.9.9"}},
+	} {
+		pkgs, _ := npmPkgs(t, c.src)
+		got := names(pkgs)
+		slices.Sort(got)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v; want %v", name, got, c.want)
+		}
+	}
+	var s Summary
+	if _, err := npmPackages([]byte("{\"lockfileVersion\": 3, \"packages\": {\"node_modules/fake-a\": {\"version\": \"1.0.0\", \"x\": \"\xff\"}}}"), "package-lock.json", &s); err != errNPM {
+		t.Errorf("not UTF-8: %v", err)
+	}
+}

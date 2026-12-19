@@ -33,11 +33,47 @@ var (
 	errPackEcosystem = errors.New("dependency engine: the advisory data pack has no advisory for the ecosystem of a lockfile that was read")
 )
 
-// lockfileNames are the files the walk reads, and the ecosystem of each.
+// lockfileNames are the files the walk reads by their name, and the ecosystem
+// of each. The requirements files of pip are read by a pattern
+// (requirementsFile).
 var lockfileNames = map[string]string{
 	"go.mod":            ecosystemGo,
 	"package-lock.json": ecosystemNPM, "npm-shrinkwrap.json": ecosystemNPM,
 	"pnpm-lock.yaml": ecosystemNPM, "yarn.lock": ecosystemNPM,
+	"pom.xml":       ecosystemMaven,
+	"composer.lock": ecosystemPackagist,
+}
+
+// lockfileEcosystem says whether the engine reads the file at rel, and the
+// ecosystem of what it holds.
+func lockfileEcosystem(rel string) (string, bool) {
+	if eco, ok := lockfileNames[path.Base(rel)]; ok {
+		return eco, true
+	}
+	if requirementsFile(rel) {
+		return ecosystemPyPI, true
+	}
+	return "", false
+}
+
+// requirementsFile says whether the file at rel is a requirements file of pip,
+// by its name: requirements*.txt and *requirements.txt, and any .txt file
+// under a folder named requirements, without case.
+func requirementsFile(rel string) bool {
+	rel = filepath.ToSlash(rel)
+	name := strings.ToLower(path.Base(rel))
+	if path.Ext(name) != ".txt" {
+		return false
+	}
+	if strings.HasPrefix(name, "requirements") || strings.HasSuffix(name, "requirements.txt") {
+		return true
+	}
+	for _, dir := range strings.Split(strings.ToLower(path.Dir(rel)), "/") {
+		if dir == "requirements" {
+			return true
+		}
+	}
+	return false
 }
 
 // unsupportedNames are manifests and lockfiles the engine does not read
@@ -49,8 +85,7 @@ var unsupportedNames = map[string]bool{
 	"pipfile": true, "pipfile.lock": true, "poetry.lock": true, "pyproject.toml": true,
 	"uv.lock": true, "pdm.lock": true, "setup.py": true, "setup.cfg": true,
 	"gemfile": true, "gemfile.lock": true, "gems.rb": true, "gems.locked": true,
-	"composer.json": true, "composer.lock": true,
-	"pom.xml": true, "build.gradle": true, "build.gradle.kts": true, "gradle.lockfile": true,
+	"build.gradle": true, "build.gradle.kts": true, "gradle.lockfile": true,
 	"packages.config": true, "packages.lock.json": true, "paket.lock": true, "paket.dependencies": true,
 	"mix.exs": true, "mix.lock": true, "pubspec.yaml": true, "pubspec.lock": true,
 	"package.swift": true, "package.resolved": true, "podfile": true, "podfile.lock": true,
@@ -61,10 +96,10 @@ var unsupportedNames = map[string]bool{
 
 // unsupportedFile says whether the file at rel, relative to the scan
 // root, is a manifest or lockfile the engine does not read yet. Names
-// match without case. Patterns: requirements*.txt, any .txt under a
-// folder named requirements, and *.csproj, *.fsproj, *.vbproj, *.gemspec, pnpm-lock.<branch>.yaml. A
-// lockfile the engine reads, named in another case, is not read, so it
-// counts here.
+// match without case. Patterns: *.csproj, *.fsproj, *.vbproj, *.gemspec,
+// pnpm-lock.<branch>.yaml. A lockfile the engine reads, named in another
+// case, is not read, so it counts here. The requirements files are read, in
+// any case, so they do not.
 func unsupportedFile(rel string) bool {
 	rel = filepath.ToSlash(rel)
 	base := path.Base(rel)
@@ -81,15 +116,6 @@ func unsupportedFile(rel string) bool {
 	switch path.Ext(name) {
 	case ".csproj", ".fsproj", ".vbproj", ".gemspec":
 		return true
-	case ".txt":
-		if strings.HasPrefix(name, "requirements") {
-			return true
-		}
-		for _, dir := range strings.Split(strings.ToLower(path.Dir(rel)), "/") {
-			if dir == "requirements" {
-				return true
-			}
-		}
 	}
 	return false
 }
@@ -156,7 +182,7 @@ type hit struct {
 
 // match adds a finding for each advisory that covers pkg.
 func (p *pack) match(pkg Package, set *finding.Set) error {
-	v, err := parseVersion(pkg.Version)
+	v, err := parseVersionIn(pkg.Ecosystem, pkg.Version)
 	if err != nil {
 		return errRead // the readers have checked it; this does not happen
 	}
@@ -170,7 +196,7 @@ func (p *pack) match(pkg Package, set *finding.Set) error {
 			}
 			in, f := af.affects(v)
 			covers = covers || in
-			if in && f != "" && (h.fix == "" || compareVersion(mustParse(f), mustParse(h.fix)) < 0) {
+			if in && f != "" && (h.fix == "" || compareVersion(mustParseIn(pkg.Ecosystem, f), mustParseIn(pkg.Ecosystem, h.fix)) < 0) {
 				h.fix = f
 			}
 		}
@@ -202,12 +228,6 @@ func told(a, o *advisory) bool {
 	return strings.HasPrefix(o.id, "GHSA-") && !strings.HasPrefix(a.id, "GHSA-") && o.severity >= a.severity && (o.malware || !a.malware) &&
 		!slices.ContainsFunc(a.cves, func(c string) bool { return !slices.Contains(o.cves, c) }) &&
 		(slices.Contains(a.aliases, o.id) || slices.Contains(o.aliases, a.id))
-}
-
-// mustParse parses a version that has passed parseVersion before.
-func mustParse(s string) version {
-	v, _ := parseVersion(s)
-	return v
 }
 
 // newFinding builds the finding of package p and advisory a. The place of
@@ -252,10 +272,37 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		return nil, nil, errRoot
 	}
 	clean := filepath.Clean(root)
+	below, err := os.OpenRoot(clean)
+	if err != nil {
+		return nil, nil, errRoot
+	}
+	defer below.Close()
+	rr := rootReader{below, max}
+	sib := newSiblings(rr.read)
+	sib.kind = rr.kind
 	var pkgs []Package
 	read := map[string]bool{}
-	lockDirs := map[string]bool{} // folders, relative to root, with an npm lockfile
-	var manifests []string        // folders, relative to root, with a package.json
+	vendorDirs := map[string]string{} // folders, relative to root, that a composer.json names as its vendor-dir, and the lock beside it
+	installed := map[string]bool{}    // folders, relative to root, that Composer fills from a lock
+	lockDirs := map[string]bool{}     // folders, relative to root, with an npm lockfile
+	var manifests []string            // folders, relative to root, with a package.json
+	composerDirs := map[string]bool{} // folders, relative to root, with a composer.lock
+	var composerManifests []string    // folders, relative to root, with a composer.json
+	// A pom is read after the walk: which .mvn folders count for it depends on
+	// every pom that may build it as a module (mavenUserOf).
+	var poms []walked
+	readOne := func(w walked, eco string) error {
+		files := sum.Files
+		got, err := readLockfile(w.p, w.rel, eco, w.d, max, sib, sum)
+		if err != nil {
+			return err
+		}
+		if sum.Files > files {
+			read[eco] = true
+		}
+		pkgs = append(pkgs, got...)
+		return nil
+	}
 	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
@@ -263,8 +310,13 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		if err != nil {
 			return errWalk
 		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return errPath
+		}
+		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			// Only node_modules and the root's .git are skipped. testdata
+			// node_modules and the root's .git are skipped. testdata
 			// and fixture folders are walked: a repository's own test data
 			// may hold real manifests, so their lockfiles give findings and
 			// their package.json files count as unsupported. That fails
@@ -274,46 +326,86 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 			// at the root lists the same versions). A go.mod copied into
 			// vendor by hand is read like any other and can only add
 			// findings.
-			if d.Name() == "node_modules" || (d.Name() == ".git" && filepath.Dir(p) == clean) {
+			// What composer install puts in its vendor-dir is passed over
+			// too: the composer.lock gives the version of every package in
+			// it. The vendor-dir is the folder below it that the
+			// composer.json beside that lock names, once Composer has filled
+			// it (composer/installed.json); in it, only composer/, bin/ and
+			// the folder of each package of the lock are passed over, and
+			// anything else in it is read.
+			// node_modules is the folder npm, pnpm and Yarn fill from the
+			// lockfile of its folder or of one above it; one with no such
+			// lockfile holds packages that no lockfile gives, and counts as
+			// unsupported once.
+			switch {
+			case d.Name() == ".git" && filepath.Dir(p) == clean:
 				return fs.SkipDir
+			case d.Name() == "node_modules":
+				if !npmLockAbove(path.Dir(rel), sib) {
+					sum.Unsupported++
+				}
+				return fs.SkipDir
+			case installed[rel]:
+				return fs.SkipDir
+			}
+			if lock, ok := vendorDirs[rel]; ok && regularFile(filepath.Join(p, "composer", "installed.json")) {
+				for _, dir := range composerInstalled(sib, rel, lock) {
+					installed[dir] = true
+				}
+			}
+			if regularFile(filepath.Join(p, "composer.lock")) {
+				if v := composerVendor(sib, rel); v != "" {
+					vendorDirs[v] = path.Join(rel, "composer.lock")
+				}
 			}
 			return nil
 		}
 		name := d.Name()
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return errPath
-		}
-		rel = filepath.ToSlash(rel)
-		eco, known := lockfileNames[name]
-		if !known && name != "package.json" && !unsupportedFile(rel) {
+		eco, known := lockfileEcosystem(rel)
+		if !known && name != "package.json" && name != "composer.json" && !unsupportedFile(rel) {
 			return nil
 		}
 		if npmLockNames[name] {
 			lockDirs[path.Dir(rel)] = true
 		}
+		if name == "composer.lock" {
+			composerDirs[path.Dir(rel)] = true
+		}
 		switch {
 		case name == "package.json":
 			manifests = append(manifests, path.Dir(rel))
 			return nil
+		case name == "composer.json":
+			composerManifests = append(composerManifests, path.Dir(rel))
+			return nil
 		case !known:
 			sum.Unsupported++
 			return nil
+		}
+		if name == "pom.xml" {
+			sib.pomFiles = append(sib.pomFiles, rel)
+		}
+		switch {
 		case !d.Type().IsRegular():
 			sum.NotRegular++
 			return nil
+		case eco == ecosystemMaven:
+			poms = append(poms, walked{p, rel, d}) // read once every pom is known
+			return nil
 		}
-		files := sum.Files
-		got, err := readLockfile(p, rel, d, max, sum)
-		if err != nil {
-			return err
-		}
-		if sum.Files > files {
-			read[eco] = true
-		}
-		pkgs = append(pkgs, got...)
-		return nil
+		return readOne(walked{p, rel, d}, eco)
 	})
+	if walkErr == nil {
+		slices.Sort(sib.pomFiles)
+		for _, w := range poms {
+			if walkErr = ctx.Err(); walkErr != nil {
+				break
+			}
+			if walkErr = readOne(w, ecosystemMaven); walkErr != nil {
+				break
+			}
+		}
+	}
 	if walkErr != nil {
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, nil, cerr
@@ -325,10 +417,45 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 			sum.Unsupported++
 		}
 	}
+	for _, dir := range composerManifests {
+		if !composerDirs[dir] { // composer.lock is in the folder of its composer.json
+			sum.Unsupported++
+		}
+	}
 	slices.SortFunc(pkgs, comparePackage)
 	pkgs = slices.CompactFunc(pkgs, func(a, b Package) bool { return comparePackage(a, b) == 0 })
 	sum.Packages = len(pkgs)
 	return pkgs, read, nil
+}
+
+// walked is a file the walk met: its path, its path relative to the root and
+// its entry.
+type walked struct {
+	p, rel string
+	d      fs.DirEntry
+}
+
+// npmLockAbove says whether dir, or a folder above it inside the scan root,
+// has an npm lockfile, looked at on the disk: the walk may not have met it
+// yet.
+func npmLockAbove(dir string, sib *siblings) bool {
+	for {
+		for name := range npmLockNames {
+			if sib.kindOf(path.Join(dir, name)) != kindNone {
+				return true
+			}
+		}
+		if dir == "." {
+			return false
+		}
+		dir = path.Dir(dir)
+	}
+}
+
+// regularFile says whether p is a regular file, not a link.
+func regularFile(p string) bool {
+	info, err := os.Lstat(p)
+	return err == nil && info.Mode().IsRegular()
 }
 
 // locked says whether dir, or a folder above it inside the scan root, has
@@ -350,8 +477,9 @@ func comparePackage(a, b Package) int {
 		cmp.Compare(a.Name, b.Name), cmp.Compare(a.Version, b.Version))
 }
 
-// readLockfile reads one lockfile, and for go.mod the go.sum beside it.
-func readLockfile(p, rel string, d fs.DirEntry, max int64, sum *Summary) ([]Package, error) {
+// readLockfile reads one lockfile of ecosystem eco, and for go.mod the go.sum
+// beside it. sib reads the files that a requirements file or a pom names.
+func readLockfile(p, rel, eco string, d fs.DirEntry, max int64, sib *siblings, sum *Summary) ([]Package, error) {
 	info, err := d.Info()
 	if err != nil {
 		return nil, errRead
@@ -374,14 +502,34 @@ func readLockfile(p, rel string, d fs.DirEntry, max int64, sum *Summary) ([]Pack
 		sum.Unsupported++
 		return nil, nil
 	}
+	if _, ok := requirementsText(src); eco == ecosystemPyPI && !ok {
+		sum.Unsupported++ // UTF-16 or another text: nothing of it is known
+		return nil, nil
+	}
 	sum.Files++
+	switch eco {
+	case ecosystemPyPI:
+		return requirementsPackages(src, rel, sib, sum), nil
+	case ecosystemMaven:
+		return mavenPackages(src, rel, sib, sum)
+	}
+	var read func([]byte, string, *Summary) ([]Package, error)
 	switch d.Name() {
+	case "composer.lock":
+		read = composerPackages
 	case "package-lock.json", "npm-shrinkwrap.json":
-		return npmPackages(src, rel, sum)
+		read = npmPackages
 	case "pnpm-lock.yaml":
-		return pnpmPackages(src, rel, sum)
+		read = pnpmPackages
 	case "yarn.lock":
-		return yarnPackages(src, rel, sum)
+		read = yarnPackages
+	}
+	if read != nil {
+		pkgs, err := read(src, rel, sum)
+		if err == nil && lockfilePassedOver(rel, sib) {
+			sum.Unresolved++ // the package manager may not read this lockfile
+		}
+		return pkgs, err
 	}
 	mf, err := parseGoMod(src)
 	if err != nil {
@@ -448,6 +596,83 @@ func readRegular(p string, info fs.FileInfo, max int64) ([]byte, bool, error) {
 		return nil, false, nil
 	}
 	return b, true, nil
+}
+
+// rootReader reads the files a file names, below the scan root. It opens
+// them through the root (os.Root), so a path with "..", a link that leads out
+// and an absolute path cannot reach a file outside, and reads a regular file
+// of at most max bytes: a link is counted as not regular, a file over the limit
+// as too large.
+type rootReader struct {
+	root *os.Root
+	max  int64
+}
+
+func (r rootReader) read(rel string, s *Summary) ([]byte, bool) {
+	if !belowRoot(rel) {
+		return nil, false
+	}
+	name := filepath.FromSlash(rel)
+	info, err := r.root.Lstat(name)
+	switch {
+	case err != nil:
+		return nil, false // not there, or leads out of the root
+	case !info.Mode().IsRegular():
+		s.NotRegular++
+		return nil, false
+	}
+	f, err := r.root.Open(name)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	now, err := f.Stat()
+	if err != nil || !now.Mode().IsRegular() || !os.SameFile(info, now) {
+		return nil, false
+	}
+	b, err := io.ReadAll(io.LimitReader(f, r.max+1))
+	if err != nil {
+		return nil, false
+	}
+	if int64(len(b)) > r.max {
+		s.TooLarge++
+		return nil, false
+	}
+	return b, true
+}
+
+// kind is what is at rel below the root. A link is followed inside the root,
+// as the package managers follow it; one that leads out, or that cannot be
+// looked at, is kindOther.
+func (r rootReader) kind(rel string) fileKind {
+	if !belowRoot(rel) {
+		return kindOther
+	}
+	name := filepath.FromSlash(rel)
+	info, err := r.root.Lstat(name)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return kindNone
+	case err != nil:
+		return kindOther
+	case info.Mode()&fs.ModeSymlink != 0:
+		if info, err = r.root.Stat(name); err != nil {
+			return kindOther
+		}
+	}
+	switch {
+	case info.Mode().IsRegular():
+		return kindFile
+	case info.IsDir():
+		return kindDir
+	}
+	return kindOther
+}
+
+// belowRoot says whether rel is a path of forward slashes that names a file
+// below the root.
+func belowRoot(rel string) bool {
+	return rel != "" && rel != "." && rel != ".." && !strings.HasPrefix(rel, "../") && !path.IsAbs(rel) && !strings.ContainsAny(rel, "\\:\x00")
 }
 
 // sortedKeys returns the keys of m in order.
