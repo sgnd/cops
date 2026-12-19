@@ -16,12 +16,6 @@ const (
 	maxReqInclude = 100      // files named, in all, by one requirements file
 )
 
-// readSibling reads the file at rel, a path of forward slashes below the scan
-// root, that a file being read names: an include of requirements, a parent
-// pom. It says false when there is none, and counts one it will not read (a
-// link, a file over the size limit). It never reads outside the scan root.
-type readSibling func(rel string, s *Summary) ([]byte, bool)
-
 // The reader follows pip's own: pip/_internal/req/req_file.py and
 // pip/_internal/cli/cmdoptions.py of pip 26.2.2, with Python's str.splitlines,
 // str.strip and shlex.split. The names in the comments below are pip's.
@@ -513,7 +507,7 @@ func requirement(args string) reqEntry {
 // read once in each of the two ways, down to maxReqDepth files deep and
 // maxReqInclude files in all; a package of it names that file. A file that
 // cannot be followed, or one over those limits, is counted as unresolved.
-func requirementsPackages(src []byte, file string, sib readSibling, s *Summary) []Package {
+func requirementsPackages(src []byte, file string, sib *siblings, s *Summary) []Package {
 	r := &reqReader{sib: sib, s: s, seen: map[reqSeen]bool{{file, false}: true}}
 	r.file(parseRequirements(src), file, 0, false)
 	return r.out
@@ -525,7 +519,7 @@ type reqSeen struct {
 }
 
 type reqReader struct {
-	sib      readSibling
+	sib      *siblings
 	s        *Summary
 	seen     map[reqSeen]bool // the files read, by their path and the way they were read
 	includes int              // the files asked for
@@ -562,7 +556,7 @@ func (r *reqReader) include(ref string, constraint bool, from string, depth int)
 	rel, ok := siblingPath(from, ref)
 	key := reqSeen{rel, constraint}
 	switch {
-	case !ok || r.sib == nil:
+	case !ok:
 		r.s.Unresolved++
 		return
 	case r.seen[key]:
@@ -573,12 +567,12 @@ func (r *reqReader) include(ref string, constraint bool, from string, depth int)
 	}
 	r.seen[key] = true
 	r.includes++
-	src, ok := r.sib(rel, r.s)
+	f, ok := r.sib.requirements(rel, r.s)
 	if !ok {
 		r.s.Unresolved++
 		return
 	}
-	r.file(parseRequirements(src), rel, depth+1, constraint)
+	r.file(f, rel, depth+1, constraint)
 }
 
 // siblingPath is the path, below the scan root, of the file ref names from the

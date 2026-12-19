@@ -51,7 +51,7 @@ func reqPkgs(t *testing.T, src string, files map[string]string) ([]string, Summa
 	t.Helper()
 	tr := &tree{files: files}
 	var s Summary
-	pkgs := requirementsPackages([]byte(src), "requirements.txt", tr.read, &s)
+	pkgs := requirementsPackages([]byte(src), "requirements.txt", newSiblings(tr.read), &s)
 	got := names(pkgs)
 	slices.Sort(got)
 	return got, s, tr
@@ -147,7 +147,7 @@ func TestRequirementsIncludes(t *testing.T) {
 	// The package is the file's own, so a finding names the file it is in.
 	var s2 Summary
 	tr2 := &tree{files: map[string]string{"sub/other/up.txt": "fake-up==3.0\n"}}
-	pkgs := requirementsPackages([]byte("-r other/up.txt\n"), "sub/requirements.txt", tr2.read, &s2)
+	pkgs := requirementsPackages([]byte("-r other/up.txt\n"), "sub/requirements.txt", newSiblings(tr2.read), &s2)
 	if len(pkgs) != 1 || pkgs[0].File != "sub/other/up.txt" || !slices.Equal(tr2.asked, []string{"sub/other/up.txt"}) {
 		t.Errorf("packages %+v, asked %v", pkgs, tr2.asked)
 	}
@@ -218,7 +218,7 @@ func FuzzRequirementsPackages(f *testing.F) {
 	f.Fuzz(func(t *testing.T, src []byte) {
 		tr := &tree{files: map[string]string{"a.txt": string(src), "b/a.txt": "-r ../a.txt\n"}}
 		var s Summary
-		for _, p := range requirementsPackages(src, "requirements.txt", tr.read, &s) {
+		for _, p := range requirementsPackages(src, "requirements.txt", newSiblings(tr.read), &s) {
 			if _, err := parseVersionIn(ecosystemPyPI, p.Version); err != nil || p.Name != normalizeName(ecosystemPyPI, p.Name) ||
 				p.Name == "" || !strings.HasPrefix(p.PURL, "pkg:pypi/") || p.Ecosystem != ecosystemPyPI {
 				t.Fatalf("out of shape: %+v", p)

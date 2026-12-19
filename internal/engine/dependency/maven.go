@@ -105,7 +105,7 @@ type pomDep struct {
 // expanded or fetched; the entities of XHTML are known, as Maven's reader
 // knows them. A pom that has a document type, that is not XML, is deeper
 // than maxMavenDepth or has a long coordinate or property is an error.
-func mavenPackages(src []byte, file string, sib readSibling, s *Summary) ([]Package, error) {
+func mavenPackages(src []byte, file string, sib *siblings, s *Summary) ([]Package, error) {
 	leaf, err := parsePom(src)
 	if err != nil {
 		return nil, err
@@ -200,13 +200,13 @@ func (m *mavenModel) versions(decls []pomDep) (found [][3]string, unresolved, no
 }
 
 // readParent reads the pom that cur names as its parent, or says nil.
-func readParent(cur *pomDoc, curFile string, sib readSibling, seen map[string]bool, s *Summary) (*pomDoc, string) {
+func readParent(cur *pomDoc, curFile string, sib *siblings, seen map[string]bool, s *Summary) (*pomDoc, string) {
 	p := cur.parent
 	ref := "../pom.xml"
 	if p.hasRelativePath {
 		ref = p.relativePath
 	}
-	if sib == nil || ref == "" {
+	if ref == "" {
 		return nil, ""
 	}
 	if !strings.HasSuffix(ref, ".xml") {
@@ -217,12 +217,8 @@ func readParent(cur *pomDoc, curFile string, sib readSibling, seen map[string]bo
 		return nil, ""
 	}
 	seen[rel] = true
-	src, ok := sib(rel, s)
+	doc, ok := sib.pom(rel, s)
 	if !ok {
-		return nil, ""
-	}
-	doc, err := parsePom(src)
-	if err != nil {
 		return nil, ""
 	}
 	// Maven takes the file only when it is the parent that was asked for.

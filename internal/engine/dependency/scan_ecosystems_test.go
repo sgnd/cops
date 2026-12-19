@@ -2,6 +2,7 @@ package dependency
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -260,5 +261,42 @@ func TestVendorOfComposerIsPassedOver(t *testing.T) {
 	}
 	if got := names(pkgs); !slices.Equal(got, []string{"fake-vendor/fake-pkg@1.0.0"}) || sum.Unsupported != 1 {
 		t.Errorf("%v, %d unsupported; want the lock's package and the vendor without a lock", got, sum.Unsupported)
+	}
+}
+
+// A parent pom, or a file of requirements, that many files name is read and
+// parsed once a scan; what reading it counted is counted for each file that
+// names it, as before.
+func TestFilesNamedByManyAreReadOnce(t *testing.T) {
+	tr := &tree{files: map[string]string{
+		"pom.xml":  pom("<groupId>"+fakeGroup+"</groupId><artifactId>fake-parent</artifactId><version>1</version><dependencies>"+dep("fake-core", "1.0")+"</dependencies>"),
+		"base.txt": "fake-base==1.0\n",
+	}}
+	sib := newSiblings(tr.read)
+	var s Summary
+	for i := range 5 {
+		child := pom(parentOf("fake-parent", "1"), "<artifactId>fake-child</artifactId>")
+		pkgs, err := mavenPackages([]byte(child), fmt.Sprintf("c%d/pom.xml", i), sib, &s)
+		if err != nil || !slices.Equal(names(pkgs), []string{g("fake-core", "1.0")}) {
+			t.Fatalf("child %d: %v, %v", i, names(pkgs), err)
+		}
+		if got := names(requirementsPackages([]byte("-r ../base.txt\n"), fmt.Sprintf("r%d/requirements.txt", i), sib, &s)); !slices.Equal(got, []string{"fake-base@1.0"}) {
+			t.Fatalf("requirements %d: %v", i, got)
+		}
+	}
+	if !slices.Equal(tr.asked, []string{"pom.xml", "base.txt"}) {
+		t.Errorf("asked for %v, want each file once", tr.asked)
+	}
+	// A parent that cannot be read counts for each child that names it.
+	tr = &tree{files: map[string]string{}}
+	sib = newSiblings(func(rel string, s *Summary) ([]byte, bool) { tr.asked = append(tr.asked, rel); s.NotRegular++; return nil, false })
+	s = Summary{}
+	for i := range 3 {
+		if _, err := mavenPackages([]byte(pom(parentOf("fake-parent", "1"))), fmt.Sprintf("c%d/pom.xml", i), sib, &s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(tr.asked) != 1 || s.NotRegular != 3 || s.Unresolved != 3 {
+		t.Errorf("asked %v, not regular %d, unresolved %d; want 1, 3 and 3", tr.asked, s.NotRegular, s.Unresolved)
 	}
 }

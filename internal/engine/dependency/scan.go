@@ -277,7 +277,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		return nil, nil, errRoot
 	}
 	defer below.Close()
-	sib := rootReader{below, max}.read
+	sib := newSiblings(rootReader{below, max}.read)
 	var pkgs []Package
 	read := map[string]bool{}
 	lockDirs := map[string]bool{}     // folders, relative to root, with an npm lockfile
@@ -402,7 +402,7 @@ func comparePackage(a, b Package) int {
 
 // readLockfile reads one lockfile of ecosystem eco, and for go.mod the go.sum
 // beside it. sib reads the files that a requirements file or a pom names.
-func readLockfile(p, rel, eco string, d fs.DirEntry, max int64, sib readSibling, sum *Summary) ([]Package, error) {
+func readLockfile(p, rel, eco string, d fs.DirEntry, max int64, sib *siblings, sum *Summary) ([]Package, error) {
 	info, err := d.Info()
 	if err != nil {
 		return nil, errRead

@@ -37,7 +37,7 @@ func mvnPkgs(t *testing.T, file, src string, files map[string]string) ([]string,
 	t.Helper()
 	tr := &tree{files: files}
 	var s Summary
-	pkgs, err := mavenPackages([]byte(src), file, tr.read, &s)
+	pkgs, err := mavenPackages([]byte(src), file, newSiblings(tr.read), &s)
 	if err != nil {
 		t.Fatalf("%v:\n%s", err, src)
 	}
@@ -290,7 +290,7 @@ func FuzzMavenPackages(f *testing.F) {
 	f.Fuzz(func(t *testing.T, src []byte) {
 		tr := &tree{files: map[string]string{"pom.xml": string(src), "a/pom.xml": string(src)}}
 		var s Summary
-		pkgs, err := mavenPackages(src, "a/b/pom.xml", tr.read, &s)
+		pkgs, err := mavenPackages(src, "a/b/pom.xml", newSiblings(tr.read), &s)
 		if err != nil {
 			return
 		}
