@@ -131,3 +131,37 @@ func FuzzComposerPackages(f *testing.F) {
 		}
 	})
 }
+
+// Composer reads its lock with PHP's json_decode, which tells keys apart by
+// their case and keeps the last value of a key that comes twice. A key in
+// another case is another key, so it changes nothing.
+func TestComposerLockKeysAsPHPReadsThem(t *testing.T) {
+	for name, c := range map[string]struct {
+		src  string
+		want []string
+	}{
+		"a list in another case":    {`{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.4.1"}], "PACKAGES": []}`, []string{"fake-vendor/fake-pkg@1.4.1"}},
+		"a version in another case": {`{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.4.1", "Version": "9.9.9"}]}`, []string{"fake-vendor/fake-pkg@1.4.1"}},
+		"a name in another case":    {`{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.4.1", "Name": "fake-vendor/other"}]}`, []string{"fake-vendor/fake-pkg@1.4.1"}},
+		"dev lists in other cases": {`{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.4.1"}], "Packages-Dev": [], "packages-dev": [{"name": "fake-vendor/dev", "version": "1.0.0"}], "PACKAGES-DEV": []}`,
+			[]string{"fake-vendor/dev@1.0.0", "fake-vendor/fake-pkg@1.4.1"}},
+		"a replace in another case": {`{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.4.1", "Replace": {"fake-vendor/fake-sub": "self.version"}}]}`, []string{"fake-vendor/fake-pkg@1.4.1"}},
+		"a dist type in another case": {`{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.4.1", "dist": {"Type": "path"}}]}`, []string{"fake-vendor/fake-pkg@1.4.1"}},
+		"a key twice, the last kept":  {`{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.4.1", "version": "9.9.9"}]}`, []string{"fake-vendor/fake-pkg@9.9.9"}},
+		"a list twice, the last kept": {`{"packages": [{"name": "fake-vendor/old", "version": "1.0.0"}], "packages": [{"name": "fake-vendor/new", "version": "2.0.0"}]}`, []string{"fake-vendor/new@2.0.0"}},
+	} {
+		var s Summary
+		pkgs, err := composerPackages([]byte(c.src), "composer.lock", &s)
+		got := names(pkgs)
+		slices.Sort(got)
+		if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, %v; want %v", name, got, err, c.want)
+		}
+	}
+	// json_decode refuses bytes that are not UTF-8, where Go would put
+	// U+FFFD in their place.
+	var s Summary
+	if _, err := composerPackages([]byte("{\"packages\": [{\"name\": \"fake-vendor/fake-pkg\", \"version\": \"1.4.1\", \"x\": \"\xff\"}]}"), "composer.lock", &s); err != errComposer {
+		t.Errorf("not UTF-8: %v", err)
+	}
+}

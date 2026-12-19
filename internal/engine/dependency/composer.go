@@ -1,7 +1,6 @@
 package dependency
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -20,9 +19,9 @@ const maxComposerName = 214
 
 func composerName(n string) bool { return len(n) <= maxComposerName && composerNameRe.MatchString(n) }
 
-// composerLock is what the engine reads from a composer.lock file. The lists
-// are kept as they are written, so that a list that is missing can be told
-// from one that is empty.
+// composerLock is what the engine reads from a composer.lock file, read with
+// decodeJSON as Composer reads it. The lists are kept as they are written, so
+// that a list that is missing can be told from one that is empty.
 type composerLock struct {
 	Packages    json.RawMessage `json:"packages"`
 	PackagesDev json.RawMessage `json:"packages-dev"`
@@ -52,8 +51,7 @@ type composerEntry struct {
 // a lock is an error.
 func composerPackages(src []byte, file string, s *Summary) ([]Package, error) {
 	var lock composerLock
-	dec := json.NewDecoder(bytes.NewReader(src))
-	if err := dec.Decode(&lock); err != nil || dec.More() || len(lock.Packages) == 0 {
+	if err := decodeJSON(src, &lock); err != nil || len(lock.Packages) == 0 {
 		return nil, errComposer
 	}
 	var out []Package
@@ -62,7 +60,7 @@ func composerPackages(src []byte, file string, s *Summary) ([]Package, error) {
 	}
 	for _, raw := range []json.RawMessage{lock.Packages, lock.PackagesDev} {
 		var entries []composerEntry
-		if len(raw) > 0 && json.Unmarshal(raw, &entries) != nil {
+		if len(raw) > 0 && decodeJSON(raw, &entries) != nil {
 			return nil, errComposer
 		}
 		for _, e := range entries {
@@ -82,12 +80,12 @@ func composerPackages(src []byte, file string, s *Summary) ([]Package, error) {
 				s.Unresolved++
 			}
 			var replace map[string]json.RawMessage
-			if json.Unmarshal(e.Replace, &replace) != nil {
+			if decodeJSON(e.Replace, &replace) != nil {
 				continue // none, or an empty list
 			}
 			for _, other := range sortedKeys(replace) {
 				var want string
-				if json.Unmarshal(replace[other], &want) != nil {
+				if decodeJSON(replace[other], &want) != nil {
 					continue
 				}
 				ver := want
@@ -114,10 +112,10 @@ func composerPackages(src []byte, file string, s *Summary) ([]Package, error) {
 // not an object, has no such key or holds another kind of value.
 func objectString(raw json.RawMessage, key string) string {
 	var obj map[string]json.RawMessage
-	if json.Unmarshal(raw, &obj) != nil {
+	if decodeJSON(raw, &obj) != nil {
 		return ""
 	}
 	var s string
-	_ = json.Unmarshal(obj[key], &s)
+	_ = decodeJSON(obj[key], &s) // another kind of value is ""
 	return s
 }
