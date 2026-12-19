@@ -152,8 +152,8 @@ func (r *reqReader) line(line, file string, depth int) {
 		r.s.Unresolved++
 		return
 	}
-	ver, ok := pinOf(m[2])
-	if _, err := parseVersionIn(ecosystemPyPI, ver); !ok || err != nil {
+	ver := pinOf(m[2])
+	if _, err := parseVersionIn(ecosystemPyPI, ver); err != nil {
 		r.s.Unresolved++
 		return
 	}
@@ -180,14 +180,12 @@ func directReference(head string) bool {
 
 // pinOf returns the version a list of specifiers pins: the one of its ==
 // and === clauses, when there is one and the others do not name another. A
-// clause it cannot read, a wildcard, or a list with no such clause pins none.
-func pinOf(spec string) (string, bool) {
+// clause it cannot read, a wildcard, or a list with no such clause pins none:
+// the answer is "", which is no version.
+func pinOf(spec string) string {
 	spec = strings.TrimSpace(spec)
 	if strings.HasPrefix(spec, "(") && strings.HasSuffix(spec, ")") {
 		spec = strings.TrimSpace(spec[1 : len(spec)-1])
-	}
-	if spec == "" {
-		return "", false
 	}
 	pin := ""
 	for _, clause := range strings.Split(spec, ",") {
@@ -201,16 +199,16 @@ func pinOf(spec string) (string, bool) {
 		}
 		ver := strings.TrimSpace(strings.TrimPrefix(clause, op))
 		if op == "" || !specVersionRe.MatchString(ver) {
-			return "", false
+			return ""
 		}
 		if (op == "==" || op == "===") && !strings.Contains(ver, "*") {
 			if pin != "" && pin != ver {
-				return "", false
+				return ""
 			}
 			pin = ver
 		}
 	}
-	return pin, pin != ""
+	return pin
 }
 
 func (r *reqReader) option(line, file string, depth int) {

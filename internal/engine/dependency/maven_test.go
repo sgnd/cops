@@ -253,6 +253,35 @@ func TestMavenPropertyBomb(t *testing.T) {
 	}
 }
 
+// Properties that expand to nothing never make a value long, so the size of
+// the value does not stop them: the number of replacements does.
+func TestMavenEmptyPropertyBomb(t *testing.T) {
+	var props strings.Builder
+	props.WriteString("<e0></e0>")
+	for i := 1; i <= 8; i++ {
+		fmt.Fprintf(&props, "<e%d>%s</e%d>", i, strings.Repeat(fmt.Sprintf("${e%d}", i-1), 50), i)
+	}
+	src := pom("<properties>" + props.String() + "</properties><dependencies>" + dep("fake-a", "1.${e8}") + dep("fake-b", "1.0") + "</dependencies>")
+	got, s, _ := mvnPkgs(t, "pom.xml", src, nil)
+	if !slices.Equal(got, []string{g("fake-b", "1.0")}) || s.Unresolved != 1 {
+		t.Errorf("%v, %d unresolved", got, s.Unresolved)
+	}
+}
+
+// A value that grows past the limit is not resolved, though no one property
+// is over its own: the limit is on what is built, and without it a pom of
+// many dependencies could make cops build a megabyte for each.
+func TestMavenValueSizeIsLimited(t *testing.T) {
+	big := strings.Repeat("a", maxMavenValue/2+1)
+	m := newMavenModel([]*pomDoc{{props: map[string]string{"big": big}}})
+	if v, ok := m.expand("${big}"); !ok || v != big {
+		t.Errorf("one property of %d bytes: %d bytes, %v", len(big), len(v), ok)
+	}
+	if v, ok := m.expand("${big}${big}"); ok {
+		t.Errorf("two of them gave %d bytes", len(v))
+	}
+}
+
 func FuzzMavenPackages(f *testing.F) {
 	f.Add([]byte(pom(parentOf("fake-parent", "1.0"), "<properties><v>1</v></properties><dependencies>"+dep("fake-a", "${v}")+dep("fake-b", "")+"</dependencies>")))
 	f.Add([]byte(`<!DOCTYPE project [<!ENTITY a "x">]><project><version>&a;</version></project>`))

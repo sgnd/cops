@@ -239,16 +239,18 @@ func TestFind(t *testing.T) {
 	if err := errors.Join(os.Rename(f.EPSS, f.EPSS+".x"), os.Symlink(f.EPSS+".x", f.EPSS)); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := Find(dir); !errors.Is(err, ErrPart) || got.Pack != f.Pack || strings.Join(got.Ecosystems, " ") != "Go npm" {
+	if got, err := Find(dir); !errors.Is(err, ErrPart) || got.Pack != f.Pack || strings.Join(got.Ecosystems, " ") != "Go npm Maven PyPI Packagist" {
 		t.Errorf("with a link: %+v, %v", got, err)
 	}
 	// Only the files that are there count for their ecosystem, and with none
 	// of them the list is empty, not nil: nil means it is not known.
-	for _, want := range []string{"npm", ""} {
-		gone := map[string]string{"npm": "Go.zip", "": "npm.zip"}[want]
+	ecosystems := []string{"Go", "npm", "Maven", "PyPI", "Packagist"}
+	for i, eco := range ecosystems {
+		gone := eco + ".zip"
 		if err := os.Remove(filepath.Join(f.Pack, gone)); err != nil {
 			t.Fatal(err)
 		}
+		want := strings.Join(ecosystems[i+1:], " ")
 		if got, err := Find(dir); !errors.Is(err, ErrPart) || got.Ecosystems == nil || strings.Join(got.Ecosystems, " ") != want {
 			t.Errorf("without %s: %+v, %v", gone, got, err)
 		}

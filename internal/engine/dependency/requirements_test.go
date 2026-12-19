@@ -99,6 +99,7 @@ func TestRequirementsLinesAndForms(t *testing.T) {
 		"a # in a URL":                      {"git+https://git.example.invalid/x.git#egg=fake-x\n", nil, 0},
 		"the last line ends in a backslash": {"fake-a==1.0 \\", []string{"fake-a@1.0"}, 0},
 		"a pin and a range":                 {"fake-a>=1.0,==1.2.3\n", []string{"fake-a@1.2.3"}, 0},
+		"a wildcard and a pin":              {"fake-a==1.*,==1.2.3\n", []string{"fake-a@1.2.3"}, 0},
 		"two pins":                          {"fake-a==1.0,==2.0\n", nil, 1},
 		"the same pin twice":                {"fake-a==1.0,===1.0\n", []string{"fake-a@1.0"}, 0},
 		"an epoch":                          {"fake-a==1!2.0\n", []string{"fake-a@1!2.0"}, 0},

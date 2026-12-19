@@ -176,3 +176,70 @@ func TestAgeNote(t *testing.T) {
 		t.Error(n)
 	}
 }
+
+// zipOf writes a zip file with one advisory in it, as OSV gives its data out.
+func zipOf(t *testing.T, p, advisory string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z := zip.NewWriter(f)
+	w, err := z.Create("a.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(w, advisory)
+	if err := errors.Join(z.Close(), f.Close()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A project of Maven, PyPI or Packagist is checked with the data of its own
+// ecosystem, and fails, never clean, when that file was not fetched: data
+// fetched before these ecosystems were read has only Go and npm.
+func TestBlueCheckReadsPomRequirementsAndComposerWithTheirData(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("COPS_HOME", home)
+	osvDir := filepath.Join(home, "data", "osv")
+	zipOf(t, filepath.Join(osvDir, "Go.zip"), `{"id": "GO-1", "affected": [{"package": {"ecosystem": "Go", "name": "x"}, "versions": ["1.2.3"]}]}`)
+	zipOf(t, filepath.Join(osvDir, "npm.zip"), `{"id": "GHSA-1", "affected": [{"package": {"ecosystem": "npm", "name": "x"}, "versions": ["1.2.3"]}]}`)
+	var epss bytes.Buffer
+	g := gzip.NewWriter(&epss)
+	io.WriteString(g, "cve,epss,percentile\nCVE-2000-1111,0.5,0.5\n")
+	if err := g.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for n, data := range map[string][]byte{"kev.json": []byte(`{"count": 1, "vulnerabilities": [{"cveID": "CVE-2000-1111"}]}`), "epss.csv.gz": epss.Bytes()} {
+		if err := os.WriteFile(filepath.Join(home, "data", n), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := tree(t, map[string]string{
+		"pom.xml":          `<project><dependencies><dependency><groupId>org.example.invalid</groupId><artifactId>fake-core</artifactId><version>2.14.1</version></dependency></dependencies></project>`,
+		"requirements.txt": "fake-py==1.0\nfake-open\n",
+		"composer.lock":    `{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.4.1"}]}`,
+	})
+	code, a, stdout := check(t, "blue", "check", root)
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-failed"}) || !strings.Contains(stdout, "a part of the advisory data is missing") {
+		t.Errorf("with the data of Go and npm only: exit %d, %s", code, stdout)
+	}
+	zipOf(t, filepath.Join(osvDir, "Maven.zip"), `{"id": "GHSA-m", "database_specific": {"severity": "HIGH"}, "affected": [{"package": {"ecosystem": "Maven", "name": "org.example.invalid:fake-core"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "2.0-beta9"}, {"fixed": "2.15.0"}]}]}]}`)
+	zipOf(t, filepath.Join(osvDir, "PyPI.zip"), `{"id": "GHSA-p", "database_specific": {"severity": "HIGH"}, "affected": [{"package": {"ecosystem": "PyPI", "name": "Fake_Py"}, "versions": ["1.0"]}]}`)
+	zipOf(t, filepath.Join(osvDir, "Packagist.zip"), `{"id": "GHSA-c", "database_specific": {"severity": "HIGH"}, "affected": [{"package": {"ecosystem": "Packagist", "name": "fake-vendor/fake-pkg"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.4.2"}]}]}]}`)
+	code, a, stdout = check(t, "blue", "check", root)
+	var rules []string
+	for _, f := range a.Findings {
+		rules = append(rules, f.Rule)
+	}
+	slices.Sort(rules)
+	// One requirement has no version, so the kind is incomplete as well.
+	if code != out.ExitGateFailed || !slices.Equal(rules, []string{"GHSA-c", "GHSA-m", "GHSA-p"}) ||
+		!slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete", "severity-high"}) || !strings.Contains(stdout, `"unresolved":1`) ||
+		!strings.Contains(stdout, "dependency: 1 dependency has no version cops can tell") {
+		t.Errorf("with their data: exit %d, rules %v, %s", code, rules, stdout)
+	}
+}

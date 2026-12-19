@@ -524,9 +524,6 @@ func (r rootReader) read(rel string, s *Summary) ([]byte, bool) {
 	case !info.Mode().IsRegular():
 		s.NotRegular++
 		return nil, false
-	case info.Size() > r.max:
-		s.TooLarge++
-		return nil, false
 	}
 	f, err := r.root.Open(name)
 	if err != nil {
