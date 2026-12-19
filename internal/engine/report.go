@@ -36,10 +36,10 @@ import (
 // conflict, the most severe first. "failed" is Failed() and "skipped" is
 // Skipped().
 //
-// A skipped kind does not fail the gate, and it was not checked either.
-// Every output of a report that is not failed and has skipped kinds says
-// that it passed with kinds skipped, and names them; a policy that needs a
-// kind checked reads Skipped.
+// A skipped kind was not checked. Failed does not count it as failed; a
+// policy reads the kinds and their reasons. The default gate fails on a
+// kind the run asked for and skipped, and passes over one with
+// ReasonNotAsked, which is no part of the run.
 type Report struct {
 	Kinds    []KindReport
 	Findings []finding.Finding
