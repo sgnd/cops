@@ -199,11 +199,12 @@ func TestMavenJVMConfig(t *testing.T) {
 
 // Whatever a maven.config holds, the engine keeps only property names and
 // values of the shape it takes, and one -D line of that shape is read as it
-// is written.
+// is written, unless it holds a quote, which leaves nothing known.
 func FuzzMavenConfig(f *testing.F) {
 	for _, s := range []string{"-Dfake.version=1.0\n", "-D\nfake=1\n-T 1C\n", "--define=a=b -Dc=d\n# x\r\n", "-s\nx.xml\n", "\"-Dx=1\"\n", "clean\n"} {
 		f.Add([]byte(s), "fake.version", "1.0")
 	}
+	f.Add([]byte("-D00!"), "0", `"`)
 	f.Fuzz(func(t *testing.T, src []byte, name, value string) {
 		u := parseMavenConfig(src)
 		for n, v := range u.props {
@@ -215,7 +216,14 @@ func FuzzMavenConfig(f *testing.F) {
 			return
 		}
 		u = parseMavenConfig([]byte("-D" + name + "=" + value + "\n"))
-		if v, set, known := u.value(name); !known || !set || v != value {
+		v, set, known := u.value(name)
+		if strings.Contains(value, `"`) {
+			if known {
+				t.Fatalf("-D%s=%s: known, though it holds a quote", name, value)
+			}
+			return
+		}
+		if !known || !set || v != value {
 			t.Fatalf("-D%s=%s: %q, %v, %v", name, value, v, set, known)
 		}
 	})
