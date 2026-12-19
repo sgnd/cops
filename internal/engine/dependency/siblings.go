@@ -11,10 +11,23 @@ type readSibling func(rel string, s *Summary) ([]byte, bool)
 // reading it counted is counted again for each file that names it. A nil
 // siblings reads nothing.
 type siblings struct {
-	read readSibling
-	poms map[string]*sibling[*pomDoc]
-	reqs map[string]*sibling[*reqFile]
+	read  readSibling
+	kind  func(rel string) fileKind // what is at rel; nil sees nothing
+	kinds map[string]fileKind
+	poms  map[string]*sibling[*pomDoc]
+	reqs  map[string]*sibling[*reqFile]
+	mvn   map[string]*mavenUser // by project folder
 }
+
+// fileKind is what is at a path below the scan root.
+type fileKind int
+
+const (
+	kindNone  fileKind = iota // nothing
+	kindFile                  // a regular file, or a link to one inside the root
+	kindDir                   // a folder, or a link to one inside the root
+	kindOther                 // something else, or what cannot be known: a link out of the root
+)
 
 // sibling is one file, parsed, and what reading it counted.
 type sibling[T any] struct {
@@ -24,7 +37,21 @@ type sibling[T any] struct {
 }
 
 func newSiblings(read readSibling) *siblings {
-	return &siblings{read: read, poms: map[string]*sibling[*pomDoc]{}, reqs: map[string]*sibling[*reqFile]{}}
+	return &siblings{read: read, kinds: map[string]fileKind{}, poms: map[string]*sibling[*pomDoc]{},
+		reqs: map[string]*sibling[*reqFile]{}, mvn: map[string]*mavenUser{}}
+}
+
+// kindOf is what is at rel, looked at once a scan.
+func (c *siblings) kindOf(rel string) fileKind {
+	if c == nil || c.kind == nil {
+		return kindNone
+	}
+	k, ok := c.kinds[rel]
+	if !ok {
+		k = c.kind(rel)
+		c.kinds[rel] = k
+	}
+	return k
 }
 
 // pom is the pom at rel, or false when it is not read or does not parse.

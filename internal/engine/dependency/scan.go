@@ -277,7 +277,9 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		return nil, nil, errRoot
 	}
 	defer below.Close()
-	sib := newSiblings(rootReader{below, max}.read)
+	rr := rootReader{below, max}
+	sib := newSiblings(rr.read)
+	sib.kind = rr.kind
 	var pkgs []Package
 	read := map[string]bool{}
 	lockDirs := map[string]bool{}     // folders, relative to root, with an npm lockfile
@@ -524,7 +526,7 @@ type rootReader struct {
 }
 
 func (r rootReader) read(rel string, s *Summary) ([]byte, bool) {
-	if rel == "" || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") || path.IsAbs(rel) || strings.ContainsAny(rel, "\\:\x00") {
+	if !belowRoot(rel) {
 		return nil, false
 	}
 	name := filepath.FromSlash(rel)
@@ -554,6 +556,40 @@ func (r rootReader) read(rel string, s *Summary) ([]byte, bool) {
 		return nil, false
 	}
 	return b, true
+}
+
+// kind is what is at rel below the root. A link is followed inside the root,
+// as the package managers follow it; one that leads out, or that cannot be
+// looked at, is kindOther.
+func (r rootReader) kind(rel string) fileKind {
+	if !belowRoot(rel) {
+		return kindOther
+	}
+	name := filepath.FromSlash(rel)
+	info, err := r.root.Lstat(name)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return kindNone
+	case err != nil:
+		return kindOther
+	case info.Mode()&fs.ModeSymlink != 0:
+		if info, err = r.root.Stat(name); err != nil {
+			return kindOther
+		}
+	}
+	switch {
+	case info.Mode().IsRegular():
+		return kindFile
+	case info.IsDir():
+		return kindDir
+	}
+	return kindOther
+}
+
+// belowRoot says whether rel is a path of forward slashes that names a file
+// below the root.
+func belowRoot(rel string) bool {
+	return rel != "" && rel != "." && rel != ".." && !strings.HasPrefix(rel, "../") && !path.IsAbs(rel) && !strings.ContainsAny(rel, "\\:\x00")
 }
 
 // sortedKeys returns the keys of m in order.

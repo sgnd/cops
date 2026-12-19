@@ -60,8 +60,10 @@ type pomDep struct {
 // There is no lockfile in Maven, so this is the nearest to one, and it reads
 // what a pom says and nothing a repository does: no dependency of a
 // dependency, no version a range or LATEST would pick, no BOM it imports.
-// What is not in the files is not known either: a property given with -D or
-// by a profile of settings.xml, which win over the pom's.
+// The .mvn folder of the project is read (mavenUser): a -D of its
+// maven.config wins over the pom's property. What is not in the files is not
+// known: a -D on the command line, in MAVEN_OPTS or MAVEN_ARGS, and a profile
+// of the machine's settings.xml, which win over the pom's too.
 //
 // The rules are Maven's, read in maven-model-builder 3.9.9
 // (DefaultModelBuilder, DefaultModelNormalizer, DefaultProfileInjector,
@@ -84,9 +86,11 @@ type pomDep struct {
 //     pom and its parents when there is none. A version managed twice in
 //     one list is the first or the last, by whether a parent or a profile
 //     manages versions too, so both are reported.
-//   - ${properties} are replaced: those of the poms and their profiles,
-//     ${project.version} and its forms, and the version and group of the
-//     parent.
+//   - ${properties} are replaced as the interpolator replaces them: a name
+//     with "project." or "pom." before a field of the model is that field
+//     (${project.version}, ${project.parent.groupId}); else a user property,
+//     then a property of the poms and their profiles; else the field of the
+//     model with no prefix (${version}).
 //
 // A parent is read when it is a file below the scan root that <relativePath>
 // names (../pom.xml by default) and its coordinates are the ones <parent>
@@ -110,6 +114,10 @@ func mavenPackages(src []byte, file string, sib *siblings, s *Summary) ([]Packag
 	if err != nil {
 		return nil, err
 	}
+	user := sib.mavenUserOf(file)
+	if user != nil && (user.all || user.ext) {
+		s.Unresolved++ // a .mvn that may change more than the engine follows
+	}
 	chain := []*pomDoc{leaf}
 	seen := map[string]bool{file: true}
 	for cur, curFile := leaf, file; cur.parent != nil; {
@@ -125,7 +133,7 @@ func mavenPackages(src []byte, file string, sib *siblings, s *Summary) ([]Packag
 		chain = append(chain, next)
 		cur, curFile = next, rel
 	}
-	m := newMavenModel(chain)
+	m := newMavenModel(chain, user)
 	var out []Package
 	for _, decls := range declarations(chain, func(sc *pomScope) []pomDep { return sc.deps }, false) {
 		found, unresolved, notRegistry := m.versions(decls)
@@ -253,6 +261,7 @@ func mavenKey(group, artifact, typ, classifier string) string {
 type mavenModel struct {
 	group, artifact, version string
 	parent                   *pomParent
+	user                     *mavenUser
 	props                    map[string][]string // by name, each value it may have, as written
 	managed                  map[string][]string // by key, each version it may have, as written
 	expanded                 map[string]*expansion
@@ -265,9 +274,9 @@ type expansion struct {
 	ok           bool // false while it is worked out, so a name that leads back to itself has none
 }
 
-func newMavenModel(chain []*pomDoc) *mavenModel {
+func newMavenModel(chain []*pomDoc, user *mavenUser) *mavenModel {
 	leaf := chain[0]
-	m := &mavenModel{group: leaf.group, artifact: leaf.artifact, version: leaf.version, parent: leaf.parent,
+	m := &mavenModel{group: leaf.group, artifact: leaf.artifact, version: leaf.version, parent: leaf.parent, user: user,
 		props: map[string][]string{}, managed: map[string][]string{}, expanded: map[string]*expansion{}}
 	if p := leaf.parent; p != nil { // what a pom does not say, it has from its parent
 		m.group, m.version = cmpOr(m.group, p.group), cmpOr(m.version, p.version)
@@ -470,34 +479,58 @@ func joinValues(a, b []string) ([]string, bool) {
 	return out, true
 }
 
-// lookup is each value a property may have: one Maven gives every pom, or
-// those the poms and their profiles set.
+// lookup is each value a property may have, in the order of the value
+// sources of AbstractStringBasedModelInterpolator: a field of the model
+// named with "project." or "pom.", a user property, a property of the poms
+// and their profiles, a system property (only known not to be one when
+// there is no jvm.config) and last a field of the model named with no
+// prefix.
 func (m *mavenModel) lookup(name string) ([]string, bool) {
-	var v string
-	switch name {
-	case "project.version", "pom.version", "version":
-		v = m.version
-	case "project.groupId", "pom.groupId", "groupId":
-		v = m.group
-	case "project.artifactId", "pom.artifactId", "artifactId":
-		v = m.artifact
-	case "project.parent.version", "parent.version", "pom.parent.version":
-		if m.parent != nil {
-			v = m.parent.version
+	for _, prefix := range []string{"project.", "pom."} {
+		if rest, ok := strings.CutPrefix(name, prefix); ok {
+			if v, isField := m.field(rest); isField {
+				return []string{v}, v != ""
+			}
 		}
-	case "project.parent.groupId", "parent.groupId", "pom.parent.groupId":
-		if m.parent != nil {
-			v = m.parent.group
-		}
-	case "project.parent.artifactId", "parent.artifactId", "pom.parent.artifactId":
-		if m.parent != nil {
-			v = m.parent.artifact
-		}
-	default:
-		vals, ok := m.props[name]
-		return vals, ok && len(vals) > 0
 	}
-	return []string{v}, v != ""
+	if v, set, known := m.user.value(name); !known {
+		return nil, false
+	} else if set {
+		return []string{v}, true
+	}
+	if vals, ok := m.props[name]; ok && len(vals) > 0 {
+		return vals, true
+	}
+	if v, isField := m.field(name); isField && (m.user == nil || !m.user.sys) {
+		return []string{v}, v != ""
+	}
+	return nil, false
+}
+
+// field is the field of the model that name names after its prefix, and
+// whether it names one the engine knows.
+func (m *mavenModel) field(name string) (string, bool) {
+	switch name {
+	case "version":
+		return m.version, true
+	case "groupId":
+		return m.group, true
+	case "artifactId":
+		return m.artifact, true
+	}
+	rest, ok := strings.CutPrefix(name, "parent.")
+	if !ok || (rest != "version" && rest != "groupId" && rest != "artifactId") {
+		return "", false
+	}
+	switch {
+	case m.parent == nil:
+		return "", true
+	case rest == "version":
+		return m.parent.version, true
+	case rest == "groupId":
+		return m.parent.group, true
+	}
+	return m.parent.artifact, true
 }
 
 // parsePom reads one pom.

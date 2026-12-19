@@ -264,6 +264,32 @@ func TestVendorOfComposerIsPassedOver(t *testing.T) {
 	}
 }
 
+// .mvn/maven.config is read in a scan of the whole folder: its -D wins over
+// the pom's property.
+func TestScanReadsMavenConfig(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "pom.xml", pom("<groupId>"+fakeGroup+"</groupId><artifactId>fake-app</artifactId><version>1</version>",
+		"<properties><fake.version>2.15.0</fake.version></properties>",
+		"<dependencies>"+dep("fake-core", "${fake.version}")+"</dependencies>"))
+	write(t, root, ".mvn/maven.config", "-Dfake.version=2.14.1\n")
+	fs, sum := scan(t, New(Config{Pack: extPack(t)}), root)
+	if len(fs) != 1 || !slices.Equal(fs[0].Locations, []finding.Location{{File: "pom.xml", Package: fakeGroup + ":fake-core", Version: "2.14.1"}}) || sum.Unresolved != 0 {
+		t.Errorf("%v, summary %+v; want fake-core@2.14.1", fs, sum)
+	}
+	// A maven.config the engine does not read (a link, inside the root or
+	// out of it) leaves the property not known.
+	write(t, root, "other.config", "-Dfake.version=2.14.1\n")
+	for _, target := range []string{filepath.Join("..", "other.config"), filepath.Join(root, "other.config")} {
+		if err := os.Remove(filepath.Join(root, ".mvn", "maven.config")); err != nil {
+			t.Fatal(err)
+		}
+		symlink(t, target, filepath.Join(root, ".mvn", "maven.config"))
+		if fs, sum = scan(t, New(Config{Pack: extPack(t)}), root); len(fs) != 0 || sum.Unresolved != 2 {
+			t.Errorf("a maven.config linked to %s: %v, summary %+v; want no finding and 2 unresolved", target, fs, sum)
+		}
+	}
+}
+
 // A parent pom, or a file of requirements, that many files name is read and
 // parsed once a scan; what reading it counted is counted for each file that
 // names it, as before.

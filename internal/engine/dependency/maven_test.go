@@ -275,7 +275,7 @@ func TestMavenEmptyPropertyBomb(t *testing.T) {
 // many dependencies could make cops build a megabyte for each.
 func TestMavenValueSizeIsLimited(t *testing.T) {
 	big := strings.Repeat("a", maxMavenValue/2+1)
-	m := newMavenModel([]*pomDoc{{main: pomScope{props: map[string]string{"big": big}}}})
+	m := newMavenModel([]*pomDoc{{main: pomScope{props: map[string]string{"big": big}}}}, nil)
 	if v, ok := m.expand("${big}"); !ok || len(v) != 1 || v[0] != big {
 		t.Errorf("one property of %d bytes: %v, %v", len(big), len(v), ok)
 	}
