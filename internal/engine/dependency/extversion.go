@@ -521,7 +521,10 @@ func compareLocal(a, b []pyLocal) int {
 //
 // phpVersion is a version as Composer normalizes it: up to four numbers, and
 // a stability with a number. A branch (dev-main, 1.x-dev) is not a version
-// and does not parse. Build metadata after '+' is dropped.
+// and does not parse, nor does a development version (1.0.0-dev): it is a
+// branch head, and ordered below the first alpha of its number it would pass
+// for older than the range that starts there. Build metadata after '+' is
+// dropped.
 type phpVersion struct {
 	nums      [4]string
 	stability int // alpha 1, beta 2, RC 3, stable 4, patch 5

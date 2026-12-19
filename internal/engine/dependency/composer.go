@@ -40,8 +40,10 @@ type composerEntry struct {
 
 // composerPackages reads a composer.lock file: the packages of "packages" and
 // of "packages-dev". A package from a path repository is not from a registry.
-// A version that is a branch (dev-main, 1.x-dev) or is not one Composer
-// orders is not matched and is counted as unresolved. A package that replaces
+// A version that is a branch (dev-main, 1.x-dev), a development version (a dev
+// suffix after the numbers: 1.0.0-dev, which Composer orders below the first
+// alpha, though the code in it is a branch head) or is not one Composer orders
+// is not matched and is counted as unresolved. A package that replaces
 // another at the version it has itself ("self.version"), or at an exact
 // version, stands for that package too, as the lock lists only the one: the
 // code of the replaced package is in it. A replace of any version ("*") or of

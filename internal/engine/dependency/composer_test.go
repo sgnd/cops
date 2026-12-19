@@ -78,6 +78,40 @@ func TestComposerLockShapes(t *testing.T) {
 	}
 }
 
+// Composer reads "1.0.0-dev" as a version: 1.0.0.0 of the dev stability, which
+// orders below 1.0.0.0-alpha1 (VersionParser::normalize takes a dev suffix after
+// the numbers). It is a development version, a branch head, and the lock holds
+// the commit that was installed, not the code the version string names. Matched
+// as a version, it sorts below the alphas of its own number, so a range that
+// starts there or later would pass it over as not affected, though the code in
+// it may be any later one. It is refused and counted as unresolved, as 1.x-dev
+// and dev-main are, also when it is the version of a package that replaces
+// another.
+func TestComposerLockDevSuffixIsUnresolved(t *testing.T) {
+	for name, c := range map[string]struct {
+		src  string
+		want []string
+		unr  int
+	}{
+		"a dev suffix":             {`{"packages": [{"name": "a/b", "version": "1.0.0-dev"}]}`, nil, 1},
+		"four numbers":             {`{"packages": [{"name": "a/b", "version": "1.0.0.0-dev"}]}`, nil, 1},
+		"one number":               {`{"packages": [{"name": "a/b", "version": "2-dev"}]}`, nil, 1},
+		"a v and capitals":         {`{"packages": [{"name": "a/b", "version": "v1.2-DEV"}]}`, nil, 1},
+		"a dot before dev":         {`{"packages": [{"name": "a/b", "version": "1.0.0.dev"}]}`, nil, 1},
+		"a stability and dev":      {`{"packages": [{"name": "a/b", "version": "1.0.0-alpha1-dev"}]}`, nil, 1},
+		"beside a version":         {`{"packages": [{"name": "a/b", "version": "1.0.0-dev"}, {"name": "a/c", "version": "1.0.0-alpha1"}]}`, []string{"a/c@1.0.0-alpha1"}, 1},
+		"in the list of dev":       {`{"packages": [], "packages-dev": [{"name": "a/b", "version": "1.0.0-dev"}]}`, nil, 1},
+		"a replace at its version": {`{"packages": [{"name": "a/b", "version": "1.0.0-dev", "replace": {"c/d": "self.version"}}]}`, nil, 2},
+		"a release that replaces":  {`{"packages": [{"name": "a/b", "version": "1.0.0", "replace": {"c/d": "self.version"}}]}`, []string{"a/b@1.0.0", "c/d@1.0.0"}, 0},
+		"a numbered branch":        {`{"packages": [{"name": "a/b", "version": "1.0.x-dev"}]}`, nil, 1},
+	} {
+		got, s := lockPkgs(t, composerPackages, c.src)
+		if !slices.Equal(got, c.want) || s.Unresolved != c.unr {
+			t.Errorf("%s: %v, %d unresolved; want %v, %d", name, got, s.Unresolved, c.want, c.unr)
+		}
+	}
+}
+
 // Anything that does not read as a Composer lock fails: a lock that is not
 // one must not look like a clean one.
 func TestComposerLockRefused(t *testing.T) {
