@@ -21,6 +21,7 @@ The gate runs gofmt, `go vet`, the tests with the race detector, the build, and 
 - Never run another scanner as a program from cops.
 - No real secrets, tokens or customer data in code, tests or issues. Test secrets are fake and clearly marked.
 - Plain words, short sentences in docs and commit messages.
+- A commit subject and a pull request title start with the area they change, in lower case, then a colon and a space, such as `docs: add the public roadmap`.
 
 ## Adding a dependency
 
