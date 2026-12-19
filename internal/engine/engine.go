@@ -89,6 +89,7 @@ const (
 	CountAdvisories  Count = "advisories"   // advisories read from a data pack
 	CountUnreadable  Count = "unreadable"   // files of a data pack that did not parse, not used
 	CountUnsupported Count = "unsupported"  // manifests, lockfiles, CI and infrastructure files and UTF-16 text no engine reads yet
+	CountUnresolved  Count = "unresolved"   // dependencies a manifest names without a version cops can tell, so not matched
 	CountRequests    Count = "requests"     // requests and connections made to the target
 	CountNoAnswer    Count = "no_answer"    // of those, the ones nothing answered at all
 	CountNotSeen     Count = "not_seen"     // ports that could not be judged: no way there, or a host that is silent
@@ -101,7 +102,7 @@ const (
 var counts = []Count{
 	CountFiles, CountTooLarge, CountBinary, CountNotRegular, CountCapped,
 	CountAllowed, CountIgnored, CountIgnoreOther, CountUnknownKeys,
-	CountPackages, CountNotRegistry, CountAdvisories, CountUnreadable, CountUnsupported,
+	CountPackages, CountNotRegistry, CountAdvisories, CountUnreadable, CountUnsupported, CountUnresolved,
 	CountRequests, CountNoAnswer, CountNotSeen, CountCommits, CountVersions, CountMissing, CountNotFound,
 }
 

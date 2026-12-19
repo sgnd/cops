@@ -316,7 +316,7 @@ func TestUnsupportedFilesAreCounted(t *testing.T) {
 	write(t, root, "other/yarn.lock", "")                     // +1
 	write(t, root, "other/package.json", `{}`)                // yarn.lock is its lockfile
 	write(t, root, "rust/Cargo.lock", "")                     // +1
-	write(t, root, "py/requirements.txt", "")                 // +1
+	write(t, root, "py/setup.py", "")                         // +1
 	write(t, root, "lone/package.json", `{}`)                 // +1: no lockfile
 	write(t, root, "web/node_modules/fake-a/package.json", `{}`)
 	fs, sum := scan(t, New(Config{Pack: pack}), root)
@@ -337,7 +337,7 @@ func TestOnlyUnsupportedFails(t *testing.T) {
 		"bun only":          {"bun.lock", "package.json"},
 		"package.json only": {"package.json"},
 		"pnpm deep":         {"a/b/PNPM-lock.yaml"},
-		"other ecosystems":  {"Cargo.lock", "poetry.lock", "Gemfile.lock", "composer.lock", "pom.xml"},
+		"other ecosystems":  {"Cargo.lock", "poetry.lock", "Gemfile.lock", "build.gradle", "composer.json"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -418,11 +418,9 @@ func TestUnsupportedFileNames(t *testing.T) {
 	names := []string{
 		"bun.lock", "bun.lockb", "deno.lock",
 		"Cargo.toml", "Cargo.lock",
-		"requirements.txt", "requirements-dev.txt", "requirements_prod.txt", "requirements/prod.txt", "deps/requirements/base.txt",
 		"Pipfile", "Pipfile.lock", "poetry.lock", "pyproject.toml", "uv.lock", "pdm.lock", "setup.py", "setup.cfg",
 		"Gemfile", "Gemfile.lock", "gems.rb", "gems.locked",
-		"composer.json", "composer.lock",
-		"pom.xml", "build.gradle", "build.gradle.kts", "gradle.lockfile",
+		"build.gradle", "build.gradle.kts", "gradle.lockfile",
 		"app.csproj", "app.fsproj", "app.vbproj", "packages.config", "packages.lock.json", "paket.lock", "paket.dependencies",
 		"mix.exs", "mix.lock", "pubspec.yaml", "pubspec.lock",
 		"Package.swift", "Package.resolved", "Podfile", "Podfile.lock",
@@ -438,7 +436,7 @@ func TestUnsupportedFileNames(t *testing.T) {
 		}
 	}
 	// Supported lockfiles in another case are not read, so they count.
-	for _, n := range []string{"GO.MOD", "Package-Lock.json", "NPM-SHRINKWRAP.JSON", "Yarn.lock", "PNPM-LOCK.YAML"} {
+	for _, n := range []string{"GO.MOD", "Package-Lock.json", "NPM-SHRINKWRAP.JSON", "Yarn.lock", "PNPM-LOCK.YAML", "POM.XML", "Composer.lock"} {
 		if !unsupportedFile(filepath.FromSlash("sub/" + n)) {
 			t.Errorf("%s is not counted as unsupported", n)
 		}
@@ -447,12 +445,5 @@ func TestUnsupportedFileNames(t *testing.T) {
 		if unsupportedFile(filepath.FromSlash(n)) {
 			t.Errorf("%s is counted as unsupported", n)
 		}
-	}
-	// A Python tree with only a requirements folder fails, not ok.
-	_, pack := fixture(t)
-	root := t.TempDir()
-	write(t, root, "requirements/prod.txt", "fake-hostile-name==1.0.0")
-	if _, _, err := New(Config{Pack: pack}).Scan(context.Background(), root); err != errUnsupported {
-		t.Errorf("a requirements folder alone = %v, want %v", err, errUnsupported)
 	}
 }

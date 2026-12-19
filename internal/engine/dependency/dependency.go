@@ -212,6 +212,7 @@ type Summary struct {
 	Advisories  int `json:"advisories"`   // advisories read from the pack
 	Unreadable  int `json:"unreadable"`   // advisories that did not parse and are, or may be, about a package read
 	Unsupported int `json:"unsupported"`  // manifests and lockfiles not read yet
+	Unresolved  int `json:"unresolved"`   // dependencies named without a version cops can tell, so not matched
 }
 
 // counts are the Summary as the run report's counts; a zero is left out.
@@ -221,6 +222,7 @@ func (s Summary) counts() map[engine.Count]int {
 		engine.CountNotRegular: s.NotRegular, engine.CountPackages: s.Packages,
 		engine.CountNotRegistry: s.NotRegistry, engine.CountAdvisories: s.Advisories,
 		engine.CountUnreadable: s.Unreadable, engine.CountUnsupported: s.Unsupported,
+		engine.CountUnresolved: s.Unresolved,
 	}
 	out := map[engine.Count]int{}
 	for c, n := range all {
