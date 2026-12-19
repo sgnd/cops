@@ -12,6 +12,9 @@ func TestDefault(t *testing.T) {
 	kind := func(k finding.Kind, s engine.Status, c map[engine.Count]int) engine.KindReport {
 		return engine.KindReport{Kind: k, Status: s, Counts: c}
 	}
+	skipped := func(k finding.Kind, why engine.Reason) engine.KindReport {
+		return engine.KindReport{Kind: k, Status: engine.StatusSkipped, Reason: why}
+	}
 	ok := kind(finding.KindIaC, engine.StatusOK, nil)
 	with := func(f finding.Finding) engine.Report {
 		f.Status = finding.StatusNew
@@ -28,8 +31,11 @@ func TestDefault(t *testing.T) {
 		{"clean", engine.Report{Kinds: []engine.KindReport{ok}}, nil},
 		{"never filled", engine.Report{}, []string{RuleFailed}},
 		{"one kind failed", engine.Report{Kinds: []engine.KindReport{ok, kind(finding.KindSecret, engine.StatusFailed, nil)}}, []string{RuleFailed}},
-		{"only skipped", engine.Report{Kinds: []engine.KindReport{kind(finding.KindSecret, engine.StatusSkipped, nil)}}, []string{RuleFailed}},
-		{"one skipped beside one ok", engine.Report{Kinds: []engine.KindReport{ok, kind(finding.KindSecret, engine.StatusSkipped, nil)}}, nil},
+		{"only kinds not asked for", engine.Report{Kinds: []engine.KindReport{skipped(finding.KindSecret, engine.ReasonNotAsked)}}, []string{RuleFailed}},
+		{"only skipped", engine.Report{Kinds: []engine.KindReport{skipped(finding.KindDependency, engine.ReasonOffline)}}, []string{RuleFailed, RuleSkipped}},
+		{"one not asked for beside one ok", engine.Report{Kinds: []engine.KindReport{ok, skipped(finding.KindSecret, engine.ReasonNotAsked)}}, nil},
+		{"one skipped offline beside one ok", engine.Report{Kinds: []engine.KindReport{ok, skipped(finding.KindDependency, engine.ReasonOffline)}}, []string{RuleSkipped}},
+		{"one skipped with no reason beside one ok", engine.Report{Kinds: []engine.KindReport{ok, skipped(finding.KindDependency, "")}}, []string{RuleSkipped}},
 		{"an unsupported lockfile", count(finding.KindDependency, engine.CountUnsupported), []string{RuleIncomplete}},
 		{"an unreadable advisory", count(finding.KindDependency, engine.CountUnreadable), []string{RuleIncomplete}},
 		{"a dependency without a version", count(finding.KindDependency, engine.CountUnresolved), []string{RuleIncomplete}},
@@ -46,7 +52,7 @@ func TestDefault(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			v := Default(tt.rep, nil)
+			v := Default(tt.rep)
 			if !slices.Equal(v.FailedRules, tt.want) {
 				t.Errorf("failed rules = %v, want %v", v.FailedRules, tt.want)
 			}
@@ -54,19 +60,5 @@ func TestDefault(t *testing.T) {
 				t.Errorf("passed = %v with failed rules %v", v.Passed, v.FailedRules)
 			}
 		})
-	}
-}
-
-// A kind somebody asked for by name may not be skipped quietly.
-func TestANamedKindMayNotBeSkipped(t *testing.T) {
-	rep := engine.Report{Kinds: []engine.KindReport{
-		{Kind: finding.KindSecret, Status: engine.StatusOK},
-		{Kind: finding.KindDependency, Status: engine.StatusSkipped, Reason: engine.ReasonOffline},
-	}}
-	if v := Default(rep, []finding.Kind{finding.KindSecret}); !v.Passed {
-		t.Errorf("a skipped kind nobody named failed the gate: %v", v.FailedRules)
-	}
-	if v := Default(rep, []finding.Kind{finding.KindSecret, finding.KindDependency}); !slices.Equal(v.FailedRules, []string{RuleSkipped}) {
-		t.Errorf("failed rules = %v, want %s", v.FailedRules, RuleSkipped)
 	}
 }

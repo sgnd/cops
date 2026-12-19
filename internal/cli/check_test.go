@@ -73,19 +73,21 @@ func check(t *testing.T, args ...string) (int, checkAnswer, string) {
 	return r.code, a, r.stdout
 }
 
+// advisories is a folder of advisory data with one advisory in it, so the
+// dependency kind is checked and not skipped.
+func advisories(t *testing.T) string {
+	t.Helper()
+	return tree(t, map[string]string{"a.json": `{"id":"GO-1","modified":"2026-01-01T00:00:00Z","affected":[{"package":{"ecosystem":"Go","name":"example.com/x"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"1.0.0"}]}]}]}`})
+}
+
 func TestBlueCheckPassesACleanFolder(t *testing.T) {
-	code, a, _ := check(t, "blue", "check", tree(t, map[string]string{"README.md": "hello\n"}))
+	code, a, _ := check(t, "blue", "check", tree(t, map[string]string{"README.md": "hello\n"}), "--advisories", advisories(t))
 	if code != out.ExitOK || !a.Gate.Passed || a.Team != "blue" || len(a.Findings) != 0 {
 		t.Errorf("exit %d, answer %+v", code, a)
 	}
 	// What was not checked is said, not left out.
 	if !slices.Equal(a.NotBuilt, []string{"code", "package", "license"}) {
 		t.Errorf("not built = %v", a.NotBuilt)
-	}
-	for _, k := range a.Kinds {
-		if k.Kind == "dependency" && (k.Status != "skipped" || k.Reason == "") {
-			t.Errorf("dependency without advisories = %+v, want skipped with a reason", k)
-		}
 	}
 }
 
@@ -115,12 +117,11 @@ func TestBlueCheckFailsOnASecretAndNeverPrintsIt(t *testing.T) {
 
 // A lockfile cops cannot read is not a clean project.
 func TestBlueCheckFailsWhenItLeftSomethingOut(t *testing.T) {
-	pack := tree(t, map[string]string{"a.json": `{"id":"GO-1","modified":"2026-01-01T00:00:00Z","affected":[{"package":{"ecosystem":"Go","name":"example.com/x"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"1.0.0"}]}]}]}`})
 	root := tree(t, map[string]string{
 		"go.mod":       "module example.com/m\n\ngo 1.27\n",
 		"web/bun.lock": "{}\n",
 	})
-	code, a, _ := check(t, "blue", "check", root, "--only", "dependency", "--advisories", pack)
+	code, a, _ := check(t, "blue", "check", root, "--only", "dependency", "--advisories", advisories(t))
 	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) {
 		t.Errorf("exit %d, gate %+v, kinds %+v", code, a.Gate, a.Kinds)
 	}
@@ -212,6 +213,10 @@ func TestRedCheckOfThisMachine(t *testing.T) {
 	if a.Team != "red" || len(a.Kinds) != 1 || a.Kinds[0].Kind != "service" || a.Kinds[0].Status != "ok" {
 		t.Errorf("answer = %+v", a)
 	}
+	// The kinds of the blue team are not asked for here, so they do not fail it.
+	if slices.Contains(a.Gate.FailedRules, "kind-skipped") {
+		t.Errorf("gate = %+v", a.Gate)
+	}
 }
 
 func TestParseHost(t *testing.T) {
@@ -258,12 +263,50 @@ func TestTheRouterStopsABuiltCommandThatDoesNotAsk(t *testing.T) {
 	}
 }
 
-// Packages somebody asked to check by name were not, so the gate fails and
-// the answer says what to give.
-func TestNamingDependencyWithoutAdvisoriesFails(t *testing.T) {
-	code, a, stdout := check(t, "blue", "check", "--only", "secret,dependency", tree(t, nil))
-	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-skipped"}) || !strings.Contains(stdout, "--advisories") {
-		t.Errorf("exit %d, gate %+v: %s", code, a.Gate, stdout)
+// A kind the run asked for and did not check fails the gate, whether it was
+// named or came by default; one left out with --skip or by --only does not.
+// The data here is a lockfile and no advisory data, so the dependency kind
+// is skipped whenever it is asked for.
+func TestASkippedKindFailsTheGate(t *testing.T) {
+	root := tree(t, map[string]string{"package-lock.json": `{"lockfileVersion":3,"packages":{"":{"name":"m"}}}` + "\n"})
+	for _, tt := range []struct {
+		name  string
+		args  []string
+		rules []string
+	}{
+		{"default kinds", nil, []string{"kind-skipped"}},
+		{"named with another", []string{"--only", "secret,dependency"}, []string{"kind-skipped"}},
+		{"named alone", []string{"--only", "dependency"}, []string{"kind-failed", "kind-skipped"}},
+		{"left out with --skip", []string{"--skip", "dependency"}, []string{}},
+		{"left out by --only", []string{"--only", "secret"}, []string{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			code, a, _ := check(t, append([]string{"blue", "check", root}, tt.args...)...)
+			want := out.ExitOK
+			if len(tt.rules) > 0 {
+				want = out.ExitGateFailed
+			}
+			if code != want || a.Gate.Passed != (len(tt.rules) == 0) || !slices.Equal(a.Gate.FailedRules, tt.rules) {
+				t.Errorf("exit %d, gate %+v; want exit %d, failed rules %v", code, a.Gate, want, tt.rules)
+			}
+			asked := slices.ContainsFunc(a.Kinds, func(k struct{ Kind, Status, Reason string }) bool { return k.Kind == "dependency" })
+			if asked != (len(tt.rules) > 0) {
+				t.Errorf("dependency in kinds = %v, kinds %+v", asked, a.Kinds)
+			}
+		})
+	}
+
+	// The answer names both ways out next to the failure.
+	r := run(t, false, "blue", "check", root)
+	for _, s := range []string{"blue team: FAILED (kind-skipped)", "dependency skipped", "cops update --data", "--advisories", "--skip dependency"} {
+		if !strings.Contains(r.stdout, s) {
+			t.Errorf("the text lacks %q:\n%s", s, r.stdout)
+		}
+	}
+	// The JSON keeps its shape.
+	r = run(t, true, "blue", "check", root)
+	if !strings.Contains(r.stdout, `"gate":{"passed":false,"policy":"default","failed_rules":["kind-skipped"]}`) {
+		t.Errorf("the gate in JSON: %s", r.stdout)
 	}
 }
 
@@ -287,7 +330,8 @@ func TestBlueCheckReadsTheGitHistory(t *testing.T) {
 	gitIn(t, root, "commit", "-q", "-a", "-m", "two")
 
 	// Without the flag the folder passes, and the answer says what it left.
-	code, a, stdout := check(t, "blue", "check", root)
+	pack := advisories(t)
+	code, a, stdout := check(t, "blue", "check", root, "--advisories", pack)
 	if code != out.ExitOK || len(a.Findings) != 0 || !strings.Contains(stdout, "add --history") {
 		t.Errorf("without --history: exit %d, %s", code, stdout)
 	}
@@ -311,7 +355,7 @@ func TestBlueCheckReadsTheGitHistory(t *testing.T) {
 	gitIn(t, root, "commit", "-q", "-m", "three")
 	shallow := filepath.Join(t.TempDir(), "s")
 	gitIn(t, root, "clone", "-q", "--depth=1", "file://"+filepath.ToSlash(root), shallow)
-	code, a, stdout = check(t, "blue", "check", "--history", shallow)
+	code, a, stdout = check(t, "blue", "check", "--history", "--advisories", pack, shallow)
 	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || !strings.Contains(stdout, "--unshallow") {
 		t.Errorf("shallow: exit %d, %s", code, stdout)
 	}
@@ -319,7 +363,7 @@ func TestBlueCheckReadsTheGitHistory(t *testing.T) {
 	// An empty history is said to be one.
 	empty := tree(t, nil)
 	gitIn(t, empty, "init", "-q")
-	if code, _, stdout = check(t, "blue", "check", "--history", empty); code != out.ExitOK || !strings.Contains(stdout, "no commit was read") {
+	if code, _, stdout = check(t, "blue", "check", "--history", "--advisories", pack, empty); code != out.ExitOK || !strings.Contains(stdout, "no commit was read") {
 		t.Errorf("no commits: exit %d, %s", code, stdout)
 	}
 

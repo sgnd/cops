@@ -147,17 +147,13 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, planned []f
 	}
 	d := checkData{Team: team, NotBuilt: planned, Findings: rep.Findings, Notes: append([]string{}, notes...)}
 	history := f.set.Lookup("history") != nil && f.set.Lookup("history").Value.String() == "true"
-	var named []finding.Kind
-	if f.only != "" {
-		named = kinds
-	}
-	d.Gate = gate.Default(rep, named)
+	d.Gate = gate.Default(rep)
 	for _, k := range rep.Kinds {
 		if k.Reason != engine.ReasonNotAsked {
 			d.Kinds = append(d.Kinds, k)
 		}
 		if k.Kind == finding.KindDependency && k.Reason == engine.ReasonOffline {
-			d.Notes = append(d.Notes, "dependency: no package was checked; run cops update --data once to fetch the public advisory data, or give a folder of OSV files with --advisories")
+			d.Notes = append(d.Notes, "dependency: no package was checked, so the gate fails; run cops update --data once to fetch the public advisory data, give a folder of OSV files with --advisories, or leave the kind out on purpose with --skip dependency")
 		}
 		if k.Kind == finding.KindDependency && k.Status == engine.StatusFailed {
 			d.Notes = append(d.Notes, "dependency: packages were not checked; cops cannot read the lockfiles here (it reads go.mod, package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock, pom.xml, requirements files of pip and composer.lock), or the advisory data is missing or damaged (cops update --data fetches it again), or the time was up")
