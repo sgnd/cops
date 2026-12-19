@@ -74,7 +74,7 @@ Maven, where `mvn` may start, and what each start reads:
 - **`.mvn`.** Each start reads the nearest `.mvn` at or above it. A `.mvn` that is a file (the `mvn` script passes it, `mvn.cmd` stops at it) or a link out of the folder leaves no property known.
 - **`.mvn/maven.config`.** A `-D` wins over the pom; `-Dname=` sets the empty string. A settings file, another pom, an option cops does not know, a goal, a quote or a file that is not UTF-8 leaves no property known; a line that Maven 3.8 and 3.9 read apart leaves that property unknown.
 - **`.mvn/jvm.config`** leaves `${version}` and the other fields named with no prefix unknown, unless a `-D` or a pom sets them. **`.mvn/extensions.xml`** makes the pom unresolved.
-- **`.mvn/wrapper/maven-wrapper.properties`**, in any folder at or above a start: its `distributionUrl` must name Apache Maven 3.8 or 3.9 by its coordinates (any host). Another Maven, another file, or a line cops cannot read leaves no property known.
+- **`.mvn/wrapper/maven-wrapper.properties`**, in any folder at or above a start: its `distributionUrl` must name Apache Maven 3.8 or 3.9 by its coordinates (any host). Another Maven, another file, a `.mvn` cops cannot look into (a link out of the folder) or a line cops cannot read leaves no property known.
 - **Not in the folder:** a `-D` on the command line, `MAVEN_OPTS`, `MAVEN_ARGS`, the `settings.xml` of the machine and the Maven installed on it. A pom under `node_modules` or in a package folder Composer fills is not seen.
 
 ## Advisory data

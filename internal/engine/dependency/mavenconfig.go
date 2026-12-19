@@ -58,7 +58,8 @@ import (
 //     so a wrapper of any other Maven, or one whose Maven the engine cannot
 //     tell from its coordinates, leaves no property known. mvnw finds the
 //     file beside itself, which may be above the nearest .mvn, so the wrapper
-//     of every folder at or above a start counts.
+//     of every folder at or above a start counts, and a .mvn there that the
+//     engine cannot look into (a link out of the root) leaves no property known.
 //
 // What the command line, MAVEN_OPTS, MAVEN_ARGS, the settings.xml of the
 // machine and the Maven installed on it say is not in the files.
@@ -286,7 +287,8 @@ func (c *siblings) mavenWrapperRead(dir string) bool {
 		return read
 	}
 	read := true
-	if c.kindOf(path.Join(dir, ".mvn")) == kindDir {
+	switch c.kindOf(path.Join(dir, ".mvn")) {
+	case kindDir:
 		props := path.Join(dir, ".mvn", "wrapper", "maven-wrapper.properties")
 		switch c.kindOf(props) {
 		case kindNone:
@@ -297,6 +299,8 @@ func (c *siblings) mavenWrapperRead(dir string) bool {
 		default:
 			read = false
 		}
+	case kindOther:
+		read = false // a link out of the root, or what cannot be looked at: its wrapper is not known
 	}
 	c.wrappers[dir] = read
 	return read

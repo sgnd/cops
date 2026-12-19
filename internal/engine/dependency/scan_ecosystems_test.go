@@ -620,3 +620,51 @@ func TestManyPomsWithModulesTheEngineCannotPlace(t *testing.T) {
 			small, few, large, many, float64(many)/float64(few), float64(large)/small, most)
 	}
 }
+
+// mvnw reads the wrapper beside itself, which may be above the nearest .mvn,
+// so a wrapper the engine cannot look into leaves no property known, also when
+// a nearer .mvn is a folder it can read. A link out of the root is not
+// followed, whichever part of the way to the properties it is.
+func TestScanWrapperLinkedOutOfTheRoot(t *testing.T) {
+	const props = "distributionUrl=https://repo.example.invalid/maven2/org/apache/maven/apache-maven/4.0.0/apache-maven-4.0.0-bin.zip\n"
+	for name, tc := range map[string]struct {
+		link string // what is a link, below the root
+		file bool   // the link leads to the properties file, not to a folder
+	}{
+		"the .mvn of the root":                      {".mvn", false},
+		"the wrapper folder of the root":            {".mvn/wrapper", false},
+		"the properties file of the root":           {".mvn/wrapper/maven-wrapper.properties", true},
+		"the .mvn of a folder in between":           {"mid/.mvn", false},
+		"the wrapper folder of a folder in between": {"mid/.mvn/wrapper", false},
+	} {
+		for how, relative := range map[string]bool{"relative": true, "absolute": false} {
+			t.Run(name+", "+how, func(t *testing.T) {
+				outer := t.TempDir()
+				root := filepath.Join(outer, "scan")
+				write(t, outer, "out/wrapper/maven-wrapper.properties", props)
+				write(t, root, "mid/app/pom.xml", fakeXPom)
+				write(t, root, "mid/app/.mvn/maven.config", "-B\n") // the nearest .mvn, a folder the engine reads
+				target := filepath.Join(outer, "out")
+				if tc.file {
+					target = filepath.Join(target, "wrapper", "maven-wrapper.properties")
+				}
+				at := filepath.Join(root, filepath.FromSlash(tc.link))
+				if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if relative {
+					var err error
+					if target, err = filepath.Rel(filepath.Dir(at), target); err != nil {
+						t.Fatal(err)
+					}
+				}
+				symlink(t, target, at)
+				var sum Summary
+				pkgs, _, err := readLockfiles(context.Background(), root, 1<<20, &sum)
+				if err != nil || len(pkgs) != 0 || sum.Unresolved != 2 {
+					t.Errorf("%v, %d unresolved, %v; want nothing and 2", names(pkgs), sum.Unresolved, err)
+				}
+			})
+		}
+	}
+}
