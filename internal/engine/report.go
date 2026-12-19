@@ -33,13 +33,14 @@ import (
 // nothing to count. "reason" is empty for ok and one of the fixed
 // reasons otherwise. "findings" are the merged findings of the engines that
 // ended ok, and the findings that merged of an engine failed for a merge
-// conflict, the most severe first. "failed" is Failed() and "skipped" is
-// Skipped().
+// conflict, the most severe first. "failed" is Failed(). "skipped" has every
+// kind with status skipped, whatever the reason, and "not_asked" is NotAsked(),
+// the part of it that the run did not ask for; the rest is AskedSkipped().
 //
 // A skipped kind was not checked. Failed does not count it as failed; a
 // policy reads the kinds and their reasons. The default gate fails on a
-// kind the run asked for and skipped, and passes over one with
-// ReasonNotAsked, which is no part of the run.
+// kind the run asked for and skipped (AskedSkipped), and passes over one
+// with ReasonNotAsked (NotAsked), which is no part of the run.
 type Report struct {
 	Kinds    []KindReport
 	Findings []finding.Finding
@@ -100,12 +101,24 @@ func (r Report) Incomplete() []finding.Kind {
 	return ks
 }
 
-// Skipped returns the kinds that were skipped, for any reason, in the
-// fixed order. They were not checked.
-func (r Report) Skipped() []finding.Kind {
+// NotAsked returns the kinds the run did not ask for, in the fixed order.
+// They are no part of the run.
+func (r Report) NotAsked() []finding.Kind {
+	return r.skippedWhere(func(k KindReport) bool { return k.Reason == ReasonNotAsked })
+}
+
+// AskedSkipped returns the kinds the run asked for and skipped, for any
+// reason, in the fixed order. They were not checked.
+func (r Report) AskedSkipped() []finding.Kind {
+	return r.skippedWhere(func(k KindReport) bool { return k.Reason != ReasonNotAsked })
+}
+
+// skippedWhere returns the skipped kinds that is true of, in the fixed
+// order, as [] and not nil.
+func (r Report) skippedWhere(is func(KindReport) bool) []finding.Kind {
 	ks := []finding.Kind{}
 	for _, k := range r.Kinds {
-		if k.Status == StatusSkipped {
+		if k.Status == StatusSkipped && is(k) {
 			ks = append(ks, k.Kind)
 		}
 	}
@@ -139,5 +152,6 @@ func (r Report) MarshalJSON() ([]byte, error) {
 		Skipped  []finding.Kind    `json:"skipped"`
 		Kinds    []KindReport      `json:"kinds"`
 		Findings []finding.Finding `json:"findings"`
-	}{r.Failed(), r.Skipped(), kinds, findings})
+		NotAsked []finding.Kind    `json:"not_asked"`
+	}{r.Failed(), r.skippedWhere(func(KindReport) bool { return true }), kinds, findings, r.NotAsked()})
 }

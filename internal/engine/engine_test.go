@@ -572,9 +572,11 @@ func TestNewRefusesBadEngines(t *testing.T) {
 	}
 }
 
-// Skipped names every skipped kind, so a caller can say the run passed
-// with kinds skipped, and a policy can require a kind.
-func TestSkippedKinds(t *testing.T) {
+// NotAsked names the kinds the run did not ask for, and AskedSkipped the
+// kinds it asked for and could not check, so a caller cannot take one list
+// for the other. A report with a kind in AskedSkipped is not failed, but
+// the default gate fails on it; it never fails on a kind in NotAsked.
+func TestNotAskedAndAskedSkippedKinds(t *testing.T) {
 	e := newFake("tls-probe", finding.KindTLS)
 	e.spec.Network = true
 	local := newFake("local", finding.KindSecret)
@@ -583,16 +585,31 @@ func TestSkippedKinds(t *testing.T) {
 	if rep.Failed() {
 		t.Fatal("Failed() = true")
 	}
-	got := rep.Skipped()
-	if !slices.Contains(got, finding.KindTLS) || slices.Contains(got, finding.KindSecret) || len(got) != len(finding.Kinds())-1 {
-		t.Errorf("Skipped() = %v", got)
+	if got := rep.AskedSkipped(); !slices.Equal(got, []finding.Kind{finding.KindTLS}) {
+		t.Errorf("AskedSkipped() = %v, want only tls", got)
+	}
+	got := rep.NotAsked()
+	if slices.Contains(got, finding.KindTLS) || slices.Contains(got, finding.KindSecret) || len(got) != len(finding.Kinds())-2 {
+		t.Errorf("NotAsked() = %v", got)
 	}
 	b, err := json.Marshal(rep)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// "skipped" keeps its meaning, every kind not checked and not failed;
+	// "not_asked" is added, so a reader can tell the two apart.
 	if !strings.Contains(string(b), `"skipped":["code",`) || !strings.Contains(string(b), `"tls"`) {
 		t.Errorf("json has no skipped list: %s", b)
+	}
+	var shape struct {
+		Skipped  []finding.Kind `json:"skipped"`
+		NotAsked []finding.Kind `json:"not_asked"`
+	}
+	if err := json.Unmarshal(b, &shape); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(shape.NotAsked, got) || !slices.Contains(shape.Skipped, finding.KindTLS) || len(shape.Skipped) != len(finding.Kinds())-1 {
+		t.Errorf("json lists = %v and %v", shape.Skipped, shape.NotAsked)
 	}
 }
 
