@@ -68,9 +68,11 @@ func (f *checkFlags) parse(rest []string) (string, *out.Error) {
 }
 
 // kinds are the kinds to check out of those the team has, after --only and
-// --skip, and leftOut the kinds that --skip took out of them, in the same
-// order. A kind of the team that is not built may be named: it then fails
-// the run, as it was asked for and not checked.
+// --skip, each once. leftOut are the built kinds that --only named (or the
+// default named) and --skip took out, in the order of the team's kinds. A
+// kind of the team that is not built may be named: it then fails the run, as
+// it was asked for and not checked; --skip takes it out, and it is then
+// named under "not built yet" only.
 func (f *checkFlags) kinds(built, planned []finding.Kind) (ks, leftOut []finding.Kind, _ *out.Error) {
 	has := func(ks []finding.Kind, k finding.Kind) bool {
 		for _, x := range ks {
@@ -90,7 +92,9 @@ func (f *checkFlags) kinds(built, planned []finding.Kind) (ks, leftOut []finding
 			if err != nil || !has(built, k) && !has(planned, k) {
 				return nil, out.Usage("%s names a kind this team does not check; the kinds are %s", flagName, join(append(append([]finding.Kind{}, built...), planned...)))
 			}
-			ks = append(ks, k)
+			if !has(ks, k) {
+				ks = append(ks, k)
+			}
 		}
 		return ks, nil
 	}
@@ -105,12 +109,17 @@ func (f *checkFlags) kinds(built, planned []finding.Kind) (ks, leftOut []finding
 	if len(only) == 0 {
 		only = built
 	}
-	leftOut = []finding.Kind{}
 	for _, k := range only {
-		if has(skip, k) {
-			leftOut = append(leftOut, k)
-		} else {
+		if !has(skip, k) {
 			ks = append(ks, k)
+		}
+	}
+	// A kind that is not built could not have been checked, so it is not
+	// left out: the answer names it under "not built yet".
+	leftOut = []finding.Kind{}
+	for _, k := range built {
+		if has(only, k) && has(skip, k) {
+			leftOut = append(leftOut, k)
 		}
 	}
 	if len(ks) == 0 {
