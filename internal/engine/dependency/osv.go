@@ -12,11 +12,20 @@ import (
 
 // The OSV ecosystems the engine reads, as OSV names them.
 const (
-	ecosystemGo  = "Go"
-	ecosystemNPM = "npm"
+	ecosystemGo        = "Go"
+	ecosystemNPM       = "npm"
+	ecosystemMaven     = "Maven"
+	ecosystemPyPI      = "PyPI"
+	ecosystemPackagist = "Packagist"
 )
 
 var errAdvisory = errors.New("dependency engine: an advisory does not parse")
+
+// knownEcosystem says whether the engine reads the lockfiles of eco and so
+// the advisories about it.
+func knownEcosystem(eco string) bool {
+	return eco == ecosystemGo || eco == ecosystemNPM || extEcosystem(eco)
+}
 
 // The OSV schema, the fields the engine reads.
 type osvFile struct {
@@ -58,7 +67,7 @@ type advisory struct {
 	title    string   // cleaned by cleanTitle
 	severity finding.Severity
 	malware  bool       // the package is malware itself, or was for a time
-	affected []affected // Go and npm entries only
+	affected []affected // entries of the ecosystems the engine reads only
 }
 
 type affected struct {
@@ -113,13 +122,13 @@ func parseAdvisory(src []byte) (*advisory, error) {
 	}
 	for _, fa := range f.Affected {
 		eco := fa.Package.Ecosystem
-		if eco != ecosystemGo && eco != ecosystemNPM {
+		if !knownEcosystem(eco) {
 			continue
 		}
 		if fa.Package.Name == "" {
 			return nil, errAdvisory
 		}
-		af := affected{ecosystem: eco, name: fa.Package.Name}
+		af := affected{ecosystem: eco, name: normalizeName(eco, fa.Package.Name)}
 		for _, r := range fa.Ranges {
 			if r.Type == "GIT" {
 				continue // the same in commits
@@ -128,7 +137,7 @@ func parseAdvisory(src []byte) (*advisory, error) {
 				af.broken = true
 				continue
 			}
-			evs, err := parseEvents(r.Events)
+			evs, err := parseEvents(eco, r.Events)
 			if err != nil {
 				af.broken = true
 				continue
@@ -140,7 +149,7 @@ func parseAdvisory(src []byte) (*advisory, error) {
 			af.ranges = append(af.ranges, evs)
 		}
 		for _, s := range fa.Versions {
-			v, _, err := parseLoose(s, false)
+			v, _, err := parseLooseIn(eco, s, false)
 			if err != nil {
 				af.broken = true
 				continue
@@ -167,7 +176,7 @@ func malicious(f osvFile) bool {
 // parseEvents reads the events of one range and sorts them by version,
 // and at one version introduced first. A limit event is for git ranges;
 // it is checked and not used.
-func parseEvents(in []map[string]string) ([]event, error) {
+func parseEvents(eco string, in []map[string]string) ([]event, error) {
 	var evs []event
 	for _, m := range in {
 		if len(m) != 1 {
@@ -183,14 +192,14 @@ func parseEvents(in []map[string]string) ([]event, error) {
 			case "last_affected":
 				kind = lastAffected
 			case "limit":
-				if _, _, err := parseLoose(text, false); err != nil && text != "*" {
+				if _, _, err := parseLooseIn(eco, text, false); err != nil && text != "*" {
 					return nil, errAdvisory
 				}
 				continue
 			default:
 				return nil, errAdvisory
 			}
-			v, text, err := parseLoose(text, kind == lastAffected)
+			v, text, err := parseLooseIn(eco, text, kind == lastAffected)
 			if err != nil || (v.zero && kind != introduced) {
 				return nil, errAdvisory
 			}

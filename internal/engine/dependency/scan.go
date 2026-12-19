@@ -156,7 +156,7 @@ type hit struct {
 
 // match adds a finding for each advisory that covers pkg.
 func (p *pack) match(pkg Package, set *finding.Set) error {
-	v, err := parseVersion(pkg.Version)
+	v, err := parseVersionIn(pkg.Ecosystem, pkg.Version)
 	if err != nil {
 		return errRead // the readers have checked it; this does not happen
 	}
@@ -170,7 +170,7 @@ func (p *pack) match(pkg Package, set *finding.Set) error {
 			}
 			in, f := af.affects(v)
 			covers = covers || in
-			if in && f != "" && (h.fix == "" || compareVersion(mustParse(f), mustParse(h.fix)) < 0) {
+			if in && f != "" && (h.fix == "" || compareVersion(mustParseIn(pkg.Ecosystem, f), mustParseIn(pkg.Ecosystem, h.fix)) < 0) {
 				h.fix = f
 			}
 		}
@@ -202,12 +202,6 @@ func told(a, o *advisory) bool {
 	return strings.HasPrefix(o.id, "GHSA-") && !strings.HasPrefix(a.id, "GHSA-") && o.severity >= a.severity && (o.malware || !a.malware) &&
 		!slices.ContainsFunc(a.cves, func(c string) bool { return !slices.Contains(o.cves, c) }) &&
 		(slices.Contains(a.aliases, o.id) || slices.Contains(o.aliases, a.id))
-}
-
-// mustParse parses a version that has passed parseVersion before.
-func mustParse(s string) version {
-	v, _ := parseVersion(s)
-	return v
 }
 
 // newFinding builds the finding of package p and advisory a. The place of

@@ -18,10 +18,14 @@ var errVersion = errors.New("dependency engine: a version is not a semantic vers
 // not part of the order. Go's "+incompatible" is build metadata.
 //
 // zero is the "0" an OSV range starts with: lower than every version.
+//
+// ext is set instead of the numbers for a version of Maven, PyPI or
+// Packagist, which order by rules of their own (extversion.go).
 type version struct {
 	zero                bool
 	major, minor, patch string
 	pre                 []string
+	ext                 extVersion
 }
 
 // parseVersion reads "1.2.3", "v1.2.3", "1.2.3-rc.1+build" and the "0"
@@ -159,6 +163,8 @@ func compareVersion(a, b version) int {
 		return -1
 	case b.zero:
 		return 1
+	case a.ext != nil || b.ext != nil:
+		return compareExt(a, b)
 	}
 	if c := cmp.Or(compareNumbers(a.major, b.major), compareNumbers(a.minor, b.minor), compareNumbers(a.patch, b.patch)); c != 0 {
 		return c
