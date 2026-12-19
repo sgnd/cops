@@ -268,3 +268,48 @@ func FuzzParseAdvisory(f *testing.F) {
 		}
 	})
 }
+
+// The versions lists of Maven, PyPI and Packagist advisories hold tags that
+// are no version of the ecosystem, such as 2.6.0-cu124 or release-1.7.4. No
+// version cops reads can equal one, so they are passed over and the entry
+// stays in use. A range stays strict, and so do Go and npm.
+func TestAdvisoryVersionsThatAreNoVersion(t *testing.T) {
+	entry := func(eco, body string) string {
+		return `{"id": "GHSA-fake-fake-fake", "summary": "Fake", "affected": [{"package": {"ecosystem": "` + eco + `", "name": "fake-pkg"}, ` + body + `}]}`
+	}
+	for eco, c := range map[string]struct{ odd, hit, miss string }{
+		ecosystemPyPI:      {`"2.6.0-cu124", "release-1.7.4"`, "1.0", "1.1"},
+		ecosystemMaven:     {`"release~1.7.4", "1.0 beta"`, "1.0", "1.1"},
+		ecosystemPackagist: {`"release/1.7.4", "2.x branch"`, "1.0.0", "1.1.0"},
+	} {
+		a := mustAdvisory(t, entry(eco, `"versions": [`+c.odd+`, " `+c.hit+` "]`))
+		af := a.affected[0]
+		if af.broken {
+			t.Errorf("%s: a tag in the list breaks the entry", eco)
+		}
+		for v, want := range map[string]bool{c.hit: true, c.miss: false} {
+			pv, err := parseVersionIn(eco, v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := af.affects(pv); got != want {
+				t.Errorf("%s %s = %v, want %v", eco, v, got, want)
+			}
+		}
+		// A version too long to read may still equal one that is not.
+		long := mustAdvisory(t, entry(eco, `"versions": ["1`+strings.Repeat(".0", maxVersionLen)+`"]`))
+		if !long.affected[0].broken {
+			t.Errorf("%s: a version over the length limit is passed over", eco)
+		}
+		// A range is not passed over.
+		r := mustAdvisory(t, entry(eco, `"ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "1~x"}]}]`))
+		if !r.affected[0].broken {
+			t.Errorf("%s: a range that does not parse is not broken", eco)
+		}
+	}
+	for _, eco := range []string{ecosystemGo, ecosystemNPM} {
+		if a := mustAdvisory(t, entry(eco, `"versions": ["release-1.7.4", "1.0.0"]`)); !a.affected[0].broken {
+			t.Errorf("%s: a version that does not parse is passed over", eco)
+		}
+	}
+}

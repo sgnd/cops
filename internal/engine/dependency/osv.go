@@ -97,8 +97,16 @@ type event struct {
 // ECOSYSTEM (GIT) are passed over. In a Go or npm entry, an event that is
 // not exactly one of introduced, fixed, last_affected or limit, or a
 // version that does not parse, makes that entry broken. So does a range
-// without a start, and having neither ranges nor versions. A withdrawn
-// advisory parses with no entries.
+// without a start, and having neither ranges nor versions.
+//
+// The versions list of a Maven, PyPI or Packagist entry often holds tags of the project's repository that are no version of the ecosystem
+// (2.6.0-cu124, release-1.7.4). The list is matched by equality, and a
+// version cops reads is one the ecosystem reads, so it never equals one of
+// them; they are passed over, with white space at the ends trimmed first, as
+// packaging and Composer trim it. One longer than a version cops reads may
+// still equal one (Maven's 1.0.0.0 equals 1), so it makes the entry broken.
+// A range that does not parse makes it broken too: what it covers is not
+// known. A withdrawn advisory parses with no entries.
 func parseAdvisory(src []byte) (*advisory, error) {
 	var f osvFile
 	if err := json.Unmarshal(src, &f); err != nil || !advisoryIDRe.MatchString(f.ID) {
@@ -150,6 +158,12 @@ func parseAdvisory(src []byte) (*advisory, error) {
 		}
 		for _, s := range fa.Versions {
 			v, _, err := parseLooseIn(eco, s, false)
+			if err != nil && extEcosystem(eco) {
+				v, err = parseVersionIn(eco, strings.TrimSpace(s))
+				if err != nil && len(s) <= maxVersionLen {
+					continue // a tag that is no version
+				}
+			}
 			if err != nil {
 				af.broken = true
 				continue
