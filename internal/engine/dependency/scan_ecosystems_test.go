@@ -269,7 +269,7 @@ func TestVendorOfComposerIsPassedOver(t *testing.T) {
 // names it, as before.
 func TestFilesNamedByManyAreReadOnce(t *testing.T) {
 	tr := &tree{files: map[string]string{
-		"pom.xml":  pom("<groupId>"+fakeGroup+"</groupId><artifactId>fake-parent</artifactId><version>1</version><dependencies>"+dep("fake-core", "1.0")+"</dependencies>"),
+		"pom.xml":  pom("<groupId>" + fakeGroup + "</groupId><artifactId>fake-parent</artifactId><version>1</version><dependencies>" + dep("fake-core", "1.0") + "</dependencies>"),
 		"base.txt": "fake-base==1.0\n",
 	}}
 	sib := newSiblings(tr.read)
@@ -289,7 +289,11 @@ func TestFilesNamedByManyAreReadOnce(t *testing.T) {
 	}
 	// A parent that cannot be read counts for each child that names it.
 	tr = &tree{files: map[string]string{}}
-	sib = newSiblings(func(rel string, s *Summary) ([]byte, bool) { tr.asked = append(tr.asked, rel); s.NotRegular++; return nil, false })
+	sib = newSiblings(func(rel string, s *Summary) ([]byte, bool) {
+		tr.asked = append(tr.asked, rel)
+		s.NotRegular++
+		return nil, false
+	})
 	s = Summary{}
 	for i := range 3 {
 		if _, err := mavenPackages([]byte(pom(parentOf("fake-parent", "1"))), fmt.Sprintf("c%d/pom.xml", i), sib, &s); err != nil {
