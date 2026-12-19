@@ -2,7 +2,7 @@
 
 One local command line for DevSecOps, for people and AI agents.
 
-> **Status: early.** There is no release yet. The first check of each team runs: build it with `make build` and see "What works today". The planned work is in the [issues](https://github.com/sgnd/cops/issues). This repository was named `oops` until 2026-12-14.
+> **Status: early.** There is no release yet. The first check of each team runs: build it with `make build` and see "What works today". Where cops is going is in the [roadmap](docs/plan.md); the planned work is in the [issues](https://github.com/sgnd/cops/issues). This repository was named `oops` until 2026-12-14.
 
 ## What it will do
 
