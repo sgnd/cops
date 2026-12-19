@@ -49,7 +49,7 @@ Both checks take `--only`, `--skip` and `--timeout`. The answer ends with what w
 
 ## Advisory data
 
-`cops update --data` fetches seven public files into `~/.cops/data`. It asks for whole files at fixed addresses, so nobody learns which packages you have. Run it again whenever you want newer data: new malware is reported every hour. A check names the day the data was fetched, and says so when it is a week old or more; it never fetches by itself.
+`cops update --data` fetches seven public files, about 300 MB on 2026-12-19 (npm 225 MB, PyPI 39 MB, Go 13 MB, Packagist 12 MB, Maven 11 MB, the exploit scores 3 MB, the exploited list 2 MB), into `~/.cops/data`. It asks for whole files at fixed addresses, so nobody learns which packages you have. Run it again whenever you want newer data: new malware is reported every hour. A check names the day the data was fetched, and says so when it is a week old or more; it never fetches by itself.
 
 | Data | From | Licence |
 |---|---|---|

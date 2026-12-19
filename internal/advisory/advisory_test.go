@@ -275,3 +275,15 @@ func TestSources(t *testing.T) {
 		}
 	}
 }
+
+// A file of advisories may grow, but not without bound: each limit leaves
+// room for four times the size measured on 2026-12-19 and is no more than
+// 256 MB, so a server that sends without end is stopped early.
+func TestAdvisoryFileLimits(t *testing.T) {
+	measured := map[string]int64{"osv/Maven.zip": 10787085, "osv/PyPI.zip": 38826953, "osv/Packagist.zip": 11594873}
+	for _, s := range sources {
+		if size, ok := measured[s.file]; ok && (s.max < 4*size || s.max > 256<<20) {
+			t.Errorf("%s: limit %d, measured %d", s.file, s.max, size)
+		}
+	}
+}
