@@ -88,7 +88,7 @@ const (
 	CountNotRegistry Count = "not_registry" // packages from a folder, a link or git, not matched
 	CountAdvisories  Count = "advisories"   // advisories read from a data pack
 	CountUnreadable  Count = "unreadable"   // files of a data pack that did not parse, not used; text files with a NUL byte, not checked
-	CountUnsupported Count = "unsupported"  // manifests, lockfiles, CI and infrastructure files no engine reads yet
+	CountUnsupported Count = "unsupported"  // manifests, lockfiles, CI and infrastructure files and UTF-32 text no engine reads yet
 	CountUnresolved  Count = "unresolved"   // dependencies a manifest names without a version cops can tell, so not matched
 	CountRequests    Count = "requests"     // requests and connections made to the target
 	CountNoAnswer    Count = "no_answer"    // of those, the ones nothing answered at all

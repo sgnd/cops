@@ -444,6 +444,10 @@ func TestUTF16TextIsReadAndWhatIsNotReadIsNotAPass(t *testing.T) {
 	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || !strings.Contains(stdout, "NUL byte") {
 		t.Errorf("NUL byte: exit %d, gate %+v: %s", code, a.Gate, stdout)
 	}
+	code, a, stdout = check(t, "blue", "check", "--only", "secret", tree(t, map[string]string{"a.txt": "\xff\xfe\x00\x00" + "T\x00\x00\x00"}))
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || !strings.Contains(stdout, "UTF-32") {
+		t.Errorf("UTF-32: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
 	root := tree(t, map[string]string{"ok.txt": "clean\n"})
 	if err := os.Symlink(t.TempDir(), filepath.Join(root, "out")); err != nil {
 		t.Fatal(err)

@@ -113,6 +113,35 @@ func TestPlainTextInAUTF16FileIsScanned(t *testing.T) {
 	}
 }
 
+// A file that starts with the byte-order mark of UTF-32 is not read and is
+// counted unsupported, whatever its name. Text read as UTF-16 that holds
+// U+0000 in its first 8000 bytes is not read and is counted unreadable,
+// with a mark or without, whatever its name.
+func TestUTF32AndNULInUTF16TextAreNotRead(t *testing.T) {
+	text := "one\n" + tok("0001") + "\n"
+	root := writeTree(t, map[string]string{
+		"le32.txt":     "\xff\xfe\x00\x00" + utf32Of(text, false),
+		"be32":         "\x00\x00\xfe\xff" + utf32Of(text, true),
+		"le16-nul":     "\xff\xfe" + utf16Of("a\x00"+text, false),
+		"be16-nul.txt": "\xfe\xff" + utf16Of("a\x00"+text, true),
+		// No mark: the first 8000 bytes have no zero unit, so the guess
+		// takes it for UTF-16; its decoded text has U+0000 at byte 4500.
+		"no-mark-nul": utf16Of(strings.Repeat("a", 4500)+"\x00"+text, false),
+	})
+	fs, sum := scan(t, testCfg, root)
+	if len(fs) != 0 {
+		t.Errorf("found %v, want none", where(fs))
+	}
+	if want := (Summary{Unsupported: 2, Unreadable: 3}); sum != want {
+		t.Errorf("summary %+v, want %+v", sum, want)
+	}
+	// Over the size limit UTF-32 is still unsupported; the rest is too large.
+	_, sum = scan(t, Config{Rules: []byte(testRules), MaxFileSize: 10}, root)
+	if want := (Summary{Unsupported: 2, TooLarge: 3}); sum != want {
+		t.Errorf("over the limit: summary %+v, want %+v", sum, want)
+	}
+}
+
 // A NUL byte in a file whose name says it holds text does not make it
 // binary: it is not read, and counted unreadable, which a gate sees. A file
 // with no such name stays binary.

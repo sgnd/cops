@@ -206,11 +206,14 @@ func (e *Engine) scanHistory(ctx context.Context, root string, s *tally) error {
 // name. A large picture or archive is binary, as a small one is; only a
 // large text file is a file that should have been checked.
 func (sum *Summary) notRead(head []byte, file string) {
-	if _, isBinary := textsOf(head); isBinary && !namedText(file) {
+	switch _, form := textsOf(head); {
+	case form == formUTF32:
+		sum.Unsupported++
+	case form == formBinary && !namedText(file):
 		sum.Binary++
-		return
+	default:
+		sum.TooLarge++
 	}
-	sum.TooLarge++
 }
 
 // scanFile reads one file and adds its findings to set.
@@ -244,15 +247,19 @@ func (e *Engine) scanFile(ctx context.Context, p, rel string, d fs.DirEntry, s *
 
 // checkContent runs the rules over one file and counts it in read. A file
 // that is binary is not checked: it is counted binary, or unreadable when
-// its name says it holds text.
+// its name says it holds text. Text in UTF-32 is counted unsupported, and
+// UTF-16 text with U+0000 unreadable.
 func (e *Engine) checkContent(ctx context.Context, at place, content []byte, read *int, s *tally) error {
-	texts, isBinary := textsOf(content)
-	if isBinary {
-		if namedText(at.file) {
-			s.sum.Unreadable++
-		} else {
-			s.sum.Binary++
-		}
+	texts, form := textsOf(content)
+	switch {
+	case form == formUTF32:
+		s.sum.Unsupported++
+		return nil
+	case form == formNULText, form == formBinary && namedText(at.file):
+		s.sum.Unreadable++
+		return nil
+	case form == formBinary:
+		s.sum.Binary++
 		return nil
 	}
 	*read++
@@ -270,20 +277,37 @@ func (e *Engine) checkContent(ctx context.Context, at place, content []byte, rea
 	return nil
 }
 
-// textsOf returns the texts the rules run over, or true for content that is
-// binary: a NUL byte in its first binaryWindow bytes, as git decides. UTF-8
-// loses its byte-order mark. UTF-16 gives two texts: the text decoded to
-// UTF-8, and the content as it is, so plain text put among the UTF-16 is
-// checked too.
-func textsOf(content []byte) ([][]byte, bool) {
+// form is what textsOf makes of a file's content.
+type form int
+
+const (
+	formText    form = iota // text the rules run over
+	formBinary              // a NUL byte in the first binaryWindow bytes
+	formNULText             // UTF-16 whose text has U+0000 in its first binaryWindow bytes
+	formUTF32               // the byte-order mark of UTF-32, which no rule reads
+)
+
+// textsOf returns the texts the rules run over, and the form of content.
+// Content is binary with a NUL byte in its first binaryWindow bytes, as git
+// decides. UTF-8 loses its byte-order mark. UTF-16 gives two texts: the
+// text decoded to UTF-8, and the content as it is, so plain text put among
+// the UTF-16 is checked too.
+func textsOf(content []byte) ([][]byte, form) {
+	if bytes.HasPrefix(content, []byte{0xff, 0xfe, 0, 0}) || bytes.HasPrefix(content, []byte{0, 0, 0xfe, 0xff}) {
+		return nil, formUTF32
+	}
 	if order, units, ok := utf16Units(content); ok {
-		return [][]byte{decodeUTF16(units, order), content}, false
+		text := decodeUTF16(units, order)
+		if bytes.IndexByte(text[:min(len(text), binaryWindow)], 0) >= 0 {
+			return nil, formNULText
+		}
+		return [][]byte{text, content}, formText
 	}
 	text := bytes.TrimPrefix(content, []byte{0xef, 0xbb, 0xbf})
 	if bytes.IndexByte(text[:min(len(text), binaryWindow)], 0) >= 0 {
-		return nil, true
+		return nil, formBinary
 	}
-	return [][]byte{text}, false
+	return [][]byte{text}, formText
 }
 
 // utf16Units says whether content is UTF-16, in which byte order, and returns

@@ -96,6 +96,19 @@ func utf16Of(s string, big bool) string {
 	return string(b)
 }
 
+// utf32Of is s in UTF-32, big or little end first, with no byte-order mark.
+func utf32Of(s string, big bool) string {
+	var b []byte
+	for _, r := range s {
+		if big {
+			b = binary.BigEndian.AppendUint32(b, uint32(r))
+		} else {
+			b = binary.LittleEndian.AppendUint32(b, uint32(r))
+		}
+	}
+	return string(b)
+}
+
 // writeTree writes files (slash path -> content) under a new folder.
 func writeTree(t *testing.T, files map[string]string) string {
 	t.Helper()

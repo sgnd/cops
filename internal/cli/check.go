@@ -177,7 +177,10 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, pl
 			d.Notes = append(d.Notes, unresolvedNote(n))
 		}
 		if k.Kind == finding.KindSecret && k.Counts[engine.CountUnreadable] > 0 {
-			d.Notes = append(d.Notes, "secret: some files whose name says they hold text have a NUL byte, so they were not checked")
+			d.Notes = append(d.Notes, "secret: some text files have a NUL byte, so they were not checked")
+		}
+		if k.Kind == finding.KindSecret && k.Counts[engine.CountUnsupported] > 0 {
+			d.Notes = append(d.Notes, "secret: text files in UTF-32 are not read; save them as UTF-8 to check them")
 		}
 		if k.Kind == finding.KindSecret && k.Counts[engine.CountOutOfRoot] > 0 {
 			d.Notes = append(d.Notes, "secret: some links point out of the folder; cops does not follow them, so what they point to was not checked")
