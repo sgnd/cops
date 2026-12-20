@@ -566,6 +566,29 @@ func TestMavenStartsGiveTheSameFindingsAndCounts(t *testing.T) {
 	}
 }
 
+// A pom that builds a pom whose modules the engine cannot place may build any
+// pom through it, so its folder is a folder mvn may start in too, and its
+// .mvn counts for every pom.
+func TestAPomThatBuildsOneThatMayBuildAnyIsAStart(t *testing.T) {
+	root := t.TempDir()
+	for rel, content := range map[string]string{
+		"top/pom.xml":           aggregator("fake-top", false, "../wild"),
+		"top/.mvn/maven.config": "-Dfake.version=1.5\n",
+		"wild/pom.xml":          aggregator("fake-wild", false, "${fake.dir}"),
+		"app/pom.xml":           fakeXPom,
+	} {
+		write(t, root, rel, content)
+	}
+	var sum Summary
+	pkgs, _, err := readLockfiles(context.Background(), root, 1<<20, &sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pkgs) != 0 || sum.Unresolved != 1 {
+		t.Errorf("%d packages, summary %+v; want no package and one dependency not resolved", len(pkgs), sum)
+	}
+}
+
 // wildPoms writes n poms whose modules the engine cannot place, each in a
 // folder of its own, and returns the folder.
 func wildPoms(t *testing.T, n int) string {
@@ -601,19 +624,25 @@ func readWildPoms(t *testing.T, root string, n int) time.Duration {
 
 // A pom whose modules the engine cannot place may build any pom, so its
 // folder is a folder mvn may start in for every pom. The work that takes must
-// not grow faster than the poms do: sixteen hundred such poms are sixteen
-// hundred folders for each of sixteen hundred poms. The time is not held to a
-// number of seconds, which a loaded machine or the race detector moves. It is
-// held to at most 32 times the time for an eighth of the poms (the least of two
-// reads each), where the poms grow 8 times, and work that grows with their
-// square or cube takes more than 60 times.
+// not grow faster than the poms do. The time is not held to a number of
+// seconds, which a loaded machine or the race detector moves. It is held to
+// at most 20 times the time for an eighth of the poms, where the poms grow 8
+// times, and work that grows with their square or cube takes more than 40
+// times. The two sizes are read in turn and the least of each counts, so a
+// load that comes and goes meets both.
 func TestManyPomsWithModulesTheEngineCannotPlace(t *testing.T) {
-	const small, large, most = 200, 1600, 32
-	least := func(n int) time.Duration {
-		root := wildPoms(t, n)
-		return min(readWildPoms(t, root, n), readWildPoms(t, root, n))
+	const small, large, most, rounds = 100, 800, 20, 3
+	smallRoot, largeRoot := wildPoms(t, small), wildPoms(t, large)
+	var few, many time.Duration
+	for i := range rounds {
+		f, m := readWildPoms(t, smallRoot, small), readWildPoms(t, largeRoot, large)
+		if i == 0 || f < few {
+			few = f
+		}
+		if i == 0 || m < many {
+			many = m
+		}
 	}
-	few, many := least(small), least(large)
 	t.Logf("%d poms in %v, %d poms in %v", small, few, large, many)
 	if many > most*few {
 		t.Errorf("%d poms took %v and %d poms took %v: %.0f times for %.1f times the poms; want at most %d times",
