@@ -168,11 +168,11 @@ func TestMerge(t *testing.T) {
 	}
 }
 
-// Merge gives the same finding whichever report comes first.
+// Merge gives the same finding whichever report comes first, but for the
+// text two reports give apart (TestMergeKeepsTheFirstText).
 func TestMergeIsSymmetric(t *testing.T) {
 	a, b := sample(t, "x"), sample(t, "y")
-	a.Title, b.Title = "title one", "title two"
-	a.CWE, b.CWE = "CWE-89", "CWE-79"
+	a.Title, b.Title, b.CWE = "title one", "", "CWE-79" // each fills what the other leaves empty
 	a.Status, b.Status = StatusKnown, StatusFixed
 	a.Locations = []Location{{File: "b.lock"}}
 	ab, err := Merge(a, b)
@@ -252,20 +252,46 @@ func TestMergeZeroTimesDoNotWin(t *testing.T) {
 	}
 }
 
+// Reachable takes the answer that keeps the finding in view: yes beats
+// both, and no never beats unknown, whichever report comes first.
 func TestMergeReachable(t *testing.T) {
 	tests := []struct{ a, b, want Reachable }{
-		{ReachableUnknown, ReachableNo, ReachableNo},
+		{ReachableUnknown, ReachableNo, ReachableUnknown},
+		{"", ReachableNo, ReachableUnknown},
 		{ReachableNo, ReachableYes, ReachableYes},
 		{ReachableYes, ReachableUnknown, ReachableYes},
 		{ReachableUnknown, ReachableUnknown, ReachableUnknown},
+		{ReachableNo, ReachableNo, ReachableNo},
 	}
 	for _, tt := range tests {
-		a, b := sample(t, "x"), sample(t, "y")
-		a.Reachable, b.Reachable = tt.a, tt.b
-		got, _ := Merge(a, b)
-		if got.Reachable != tt.want {
-			t.Errorf("Merge(%s, %s).Reachable = %s, want %s", tt.a, tt.b, got.Reachable, tt.want)
+		for _, order := range [][2]Reachable{{tt.a, tt.b}, {tt.b, tt.a}} {
+			a, b := sample(t, "x"), sample(t, "y")
+			a.Reachable, b.Reachable = order[0], order[1]
+			got, _ := Merge(a, b)
+			if got.Reachable != tt.want {
+				t.Errorf("Merge(%q, %q).Reachable = %s, want %s", order[0], order[1], got.Reachable, tt.want)
+			}
 		}
+	}
+}
+
+// Text two reports give apart is the first report's: a later report never
+// replaces it, whatever its byte order. A text the first leaves empty is
+// taken from the later one.
+func TestMergeKeepsTheFirstText(t *testing.T) {
+	first, later := sample(t, "x"), sample(t, "y")
+	first.Title, first.Fix, first.CVE, first.CWE, first.OWASP = "zz title", "zz fix", "CVE-2099-9999", "CWE-99", "A99:2021"
+	later.Title, later.Fix, later.CVE, later.CWE, later.OWASP = "aa title", "aa fix", "CVE-2099-0001", "CWE-11", "A01:2021"
+	got, err := Merge(first, later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != first.Title || got.Fix != first.Fix || got.CVE != first.CVE || got.CWE != first.CWE || got.OWASP != first.OWASP {
+		t.Errorf("text = %q %q %q %q %q, want the first report's", got.Title, got.Fix, got.CVE, got.CWE, got.OWASP)
+	}
+	first.Fix, first.CVE = "", ""
+	if got, _ := Merge(first, later); got.Fix != later.Fix || got.CVE != later.CVE || got.Title != first.Title {
+		t.Errorf("fix, cve, title = %q %q %q, want the later fix and CVE beside the first title", got.Fix, got.CVE, got.Title)
 	}
 }
 

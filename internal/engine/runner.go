@@ -312,9 +312,11 @@ func ownCounts(in map[Count]int) (map[Count]int, bool) {
 
 // mergeAll merges the findings of the ok jobs into one set, engine by
 // engine in name order, each engine's findings by ID and rule. A finding
-// that does not merge with one already in the set fails its engine and is
-// left out; the engine's other findings stay, so one engine cannot hide
-// another's findings by a clash. A finding whose places were cut at
+// that does not merge with one already in the set is left out and fails
+// its engine and the engines of the finding it clashed with, so the engine
+// that comes second by name cannot put the blame on the first; the other
+// findings of each stay, so one engine cannot hide another's findings by a
+// clash. A finding whose places were cut at
 // finding.MaxLocations counts as capped for each engine that reported it.
 func mergeAll(runs []*job) *finding.Set {
 	set := &finding.Set{}
@@ -327,8 +329,16 @@ func mergeAll(runs []*job) *finding.Set {
 		})
 		for _, f := range ru.findings {
 			// Add leaves the set as it was when it refuses a finding.
-			if set.Add(f) != nil {
-				ru.status, ru.reason = StatusFailed, ReasonMerge
+			if set.Add(f) == nil {
+				continue
+			}
+			ru.status, ru.reason = StatusFailed, ReasonMerge
+			if had, ok := set.Get(f.ID); ok {
+				for _, other := range runs {
+					if slices.Contains(had.Engines, other.reg.spec.Name) {
+						other.status, other.reason = StatusFailed, ReasonMerge
+					}
+				}
 			}
 		}
 		ru.findings = nil

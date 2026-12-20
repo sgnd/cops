@@ -422,9 +422,26 @@ func TestFindingsAreMergedAcrossEngines(t *testing.T) {
 	}
 }
 
-// A merge error fails that engine. Its findings that do not conflict stay
-// in the report, so an engine cannot hide another's findings by a clash.
-func TestMergeErrorFailsTheEngine(t *testing.T) {
+// A merge error fails both engines: the one that comes second by name
+// cannot pass the blame to the first. Their findings that do not conflict
+// stay in the report, so an engine cannot hide another's findings by a
+// clash.
+// The text and the reachable answer of one finding from two engines are
+// not the later engine's where the two differ.
+func TestALaterEngineDoesNotReplaceText(t *testing.T) {
+	a := newFake("a", finding.KindDependency)
+	b := newFake("b", finding.KindDependency)
+	fa, fb := manyPlaces(t, "a", 1, 1), manyPlaces(t, "b", 1, 1)
+	fa.Title, fa.Reachable = "zz the first engine's title", finding.ReachableUnknown
+	fb.Title, fb.Reachable = "aa another title", finding.ReachableNo
+	a.findings, b.findings = []finding.Finding{fa}, []finding.Finding{fb}
+	rep := run(t, mustNew(t, 2, a, b), only(finding.KindDependency))
+	if len(rep.Findings) != 1 || rep.Findings[0].Title != fa.Title || rep.Findings[0].Reachable != finding.ReachableUnknown {
+		t.Errorf("findings = %v", rep.Findings)
+	}
+}
+
+func TestMergeErrorFailsBothEngines(t *testing.T) {
 	a := newFake("a", finding.KindSecret)
 	b := newFake("b", finding.KindSecret)
 	fa := secretOf(t, "a", "a.env")
@@ -438,6 +455,11 @@ func TestMergeErrorFailsTheEngine(t *testing.T) {
 	kr := kindOf(t, rep, finding.KindSecret)
 	if kr.Status != StatusFailed || kr.Reason != ReasonMerge {
 		t.Errorf("secret = %s %q, want failed merge", kr.Status, kr.Reason)
+	}
+	for _, e := range kr.Engines {
+		if e.Status != StatusFailed || e.Reason != ReasonMerge {
+			t.Errorf("engine %s = %s %q, want failed merge", e.Name, e.Status, e.Reason)
+		}
 	}
 	if len(rep.Findings) != 2 {
 		t.Fatalf("findings = %d, want a's and b's that does not conflict", len(rep.Findings))

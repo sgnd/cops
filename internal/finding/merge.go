@@ -12,8 +12,9 @@ import (
 var ErrDifferentID = errors.New("findings have different IDs")
 
 // Merge joins two reports of the same finding, as two engines or two runs
-// give them. Only findings with the same, non-empty ID, kind and rule
-// merge. The result does not depend on the order of a and b:
+// give them; a is the first. Only findings with the same, non-empty ID,
+// kind and rule merge. The result does not depend on the order of a and b,
+// but for the text:
 //
 //   - engines: the union, sorted, each once;
 //   - locations: the union, sorted, each once, cut at MaxLocations; the
@@ -22,14 +23,14 @@ var ErrDifferentID = errors.New("findings have different IDs")
 //     may count twice;
 //   - severity, confidence, EPSS: the higher;
 //   - KEV: true if either says so;
-//   - reachable: yes if either says yes, else no if either says no, else
-//     unknown;
+//   - reachable: yes if either says yes, else no only if both say no, else
+//     unknown: no never beats unknown;
 //   - status: waived, then known, then new, then fixed: a report that saw
 //     the finding beats one that calls it fixed, and a waiver beats both;
 //   - first seen: the earlier, last seen: the later, compared as instants
 //     and written in UTC (a zero time is not a time and never wins);
-//   - CVE, CWE, fix, OWASP, title: the one that is filled; when both are,
-//     the first in byte order.
+//   - CVE, CWE, fix, OWASP, title: a's when it is filled, else b's. A later
+//     report never replaces the text of the first.
 //
 // Neither input is changed.
 func Merge(a, b Finding) (Finding, error) {
@@ -117,7 +118,7 @@ func mergeReachable(a, b Reachable) Reachable {
 	switch {
 	case a == ReachableYes || b == ReachableYes:
 		return ReachableYes
-	case a == ReachableNo || b == ReachableNo:
+	case a == ReachableNo && b == ReachableNo:
 		return ReachableNo
 	}
 	return ReachableUnknown
@@ -146,12 +147,10 @@ func later(a, b time.Time) time.Time {
 	return a.UTC()
 }
 
+// pick is a, the first report's text, or b when a is empty.
 func pick(a, b string) string {
-	switch {
-	case a == "":
+	if a == "" {
 		return b
-	case b == "":
-		return a
 	}
-	return min(a, b)
+	return a
 }
