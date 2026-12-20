@@ -16,7 +16,8 @@ const (
 	cratesIOGit    = "https://github.com/rust-lang/crates.io-index"
 	cratesIOSparse = "https://index.crates.io"
 
-	maxCargoName = 255 // crates.io's own limit is lower; this bounds what is looked up
+	maxCargoName  = 255 // crates.io's own limit is lower; this bounds what is looked up
+	maxHeaderKeys = 2   // [[package]], [metadata] and [[patch.unused]] are the headers Cargo writes
 )
 
 var (
@@ -62,7 +63,7 @@ func cratesIOSource(src string) bool {
 //   - values are basic or literal strings on one line without escapes,
 //     decimal integers, true and false, and arrays of such strings, over one
 //     or more lines; a key is a bare key or a quoted one, never a dotted one;
-//     a table header is bare keys between brackets;
+//     a table header is one or two bare keys between brackets;
 //   - the packages are exactly the headers [[package]]. A key "package" or
 //     "root" at the top, a table [root] (the lock of Cargo before 2018), and
 //     any header that starts with "package" in another form, are refused, so
@@ -281,7 +282,8 @@ func (p *tomlReader) key() (string, bool) {
 	return p.bare()
 }
 
-// header reads a table header, "[a.b]" or "[[a.b]]", of bare keys.
+// header reads a table header, "[a]", "[a.b]", "[[a]]" or "[[a.b]]", of bare
+// keys. A header of more keys is refused: Cargo writes none.
 func (p *tomlReader) header() (path []string, array, ok bool) {
 	p.i++ // [
 	if array = p.at('['); array {
@@ -290,7 +292,7 @@ func (p *tomlReader) header() (path []string, array, ok bool) {
 	for {
 		p.skipBlank()
 		k, ok := p.bare()
-		if !ok {
+		if !ok || len(path) == maxHeaderKeys {
 			return nil, false, false
 		}
 		path = append(path, k)

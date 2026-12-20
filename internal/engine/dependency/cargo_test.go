@@ -219,6 +219,8 @@ func TestCargoLockRefused(t *testing.T) {
 		"a header not closed":              "[[package]\nname = \"fake-a\"\n",
 		"a header with text after":         "[[package]] x\nname = \"fake-a\"\n",
 		"an empty header":                  "[]\n" + ok,
+		"a header of three keys":           ok + "[a.b.c]\n",
+		"a header of many keys":            ok + "[" + strings.Repeat("a.", 1000) + "a]\n",
 		"a dotted key":                     ok + "a.b = 1\n",
 		"a dotted key into a package":      "package.name = \"fake-a\"\n" + ok,
 		"a key with no value":              ok + "extra =\n",
