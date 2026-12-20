@@ -777,6 +777,8 @@ func TestCargoManifestIsCoveredByALock(t *testing.T) {
 		"below a plain package":                 {map[string]string{"Cargo.toml": crate, "Cargo.lock": cratesLock, "a/Cargo.toml": crate}, 1},
 		"below a plain package, two down":       {map[string]string{"Cargo.toml": crate, "Cargo.lock": cratesLock, "a/b/Cargo.toml": crate}, 1},
 		"an inline workspace above":             {map[string]string{"Cargo.toml": inline, "Cargo.lock": cratesLock, "a/Cargo.toml": crate}, 1},
+		"a member that names its workspace":     {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate + "workspace = \"..\"\n"}, 1},
+		"names its workspace, a lock beside":    {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate + "workspace = \"..\"\n", "a/Cargo.lock": cratesLock}, 0},
 		"a dotted workspace above":              {map[string]string{"Cargo.toml": dotted, "Cargo.lock": cratesLock, "a/Cargo.toml": crate}, 1},
 		"an inline workspace in the member":     {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": inline + crate}, 1},
 		"a manifest above that is not valid":    {map[string]string{"Cargo.toml": members + "x = \"\n", "Cargo.lock": cratesLock, "a/Cargo.toml": crate}, 1},

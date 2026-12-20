@@ -45,8 +45,9 @@ func cargoVersion(v string) bool { return len(v) <= maxVersionLen && cargoVersio
 // crates.io registry. Only the two sources Cargo writes for it are. Any other
 // registry source ("registry+" or "sparse+") on a host of the crates.io index
 // is an error, and so is one whose host cannot be told: the reader does not
-// work out which addresses Cargo takes as the same index. Every other source
-// is not the registry.
+// work out which addresses Cargo takes as the same index. A source of
+// another registry, of git ("git+") or of a path ("path+") is not the
+// registry. A source of any other kind is an error: Cargo writes none.
 func cratesIOSource(src string) (bool, error) {
 	if src == cratesIOGit || src == cratesIOSparse {
 		return true, nil
@@ -54,7 +55,10 @@ func cratesIOSource(src string) (bool, error) {
 	u, ok := strings.CutPrefix(src, "registry+")
 	if !ok {
 		if u, ok = strings.CutPrefix(src, "sparse+"); !ok {
-			return false, nil
+			if strings.HasPrefix(src, "git+") || strings.HasPrefix(src, "path+") {
+				return false, nil
+			}
+			return false, errCargo
 		}
 	}
 	if host, path, known := registryHost(u); !known || cratesIOHost(host, path) {
@@ -475,7 +479,9 @@ func (p *tomlReader) array() bool {
 //
 // ok is false when the fact cannot be told for sure: a "workspace" at the top
 // given as an inline table or by dotted keys, [[workspace]], a second
-// [workspace], a key with an escape, and a file that is not TOML as this
+// [workspace], a "workspace" key of the package (it names a workspace root
+// elsewhere, which this reader does not follow), a "package" given at the top
+// as an inline table, a key with an escape, and a file that is not TOML as this
 // reader reads it (bytes that are not UTF-8, control characters, a string or
 // an array that does not end, a header of more than maxManifestKeys keys,
 // values nested deeper than maxManifestDepth).
@@ -502,6 +508,9 @@ func cargoWorkspace(src []byte) (declared, exclude, ok bool) {
 				return false, false, false
 			}
 			table = path
+			if path[0] == "package" && len(path) > 1 && path[1] == "workspace" {
+				return false, false, false
+			}
 			if path[0] != "workspace" {
 				continue
 			}
@@ -523,6 +532,10 @@ func cargoWorkspace(src []byte) (declared, exclude, ok bool) {
 			}
 			switch {
 			case len(table) == 0 && key[0] == "workspace":
+				return false, false, false
+			case len(table) == 0 && key[0] == "package" && (len(key) == 1 || key[1] == "workspace"):
+				return false, false, false
+			case len(table) == 1 && table[0] == "package" && key[0] == "workspace":
 				return false, false, false
 			case len(table) == 1 && table[0] == "workspace" && key[0] == "exclude":
 				exclude = true

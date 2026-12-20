@@ -220,6 +220,14 @@ func TestCargoLockCratesIOSources(t *testing.T) {
 		{"registry+file:///tmp/fake-registry", other},
 		{"git+https://github.com/rust-lang/crates.io-index#0123456789abcdef0123456789abcdef01234567", other},
 		{"path+file:///tmp/fake", other},
+
+		// A source of a kind Cargo does not write is no source the reader
+		// can place.
+		{"Registry+https://github.com/rust-lang/crates.io-index", refused},
+		{"REGISTRY+https://registry.example.invalid/index", refused},
+		{"https://github.com/rust-lang/crates.io-index", refused},
+		{"directory+/tmp/fake", refused},
+		{"", refused},
 	} {
 		src := "[[package]]\nname = \"fake-a\"\nversion = \"1.2.3\"\nsource = '" + c.src + "'\n"
 		var s Summary
@@ -387,7 +395,12 @@ func TestCargoWorkspace(t *testing.T) {
 	}{
 		"empty":                              {"", none},
 		"a package":                          {pkgPart, none},
-		"a package with its workspace path":  {pkgPart + "workspace = \"../..\"\n", none},
+		"a package with its workspace path":  {pkgPart + "workspace = \"../..\"\n", unknown},
+		"a workspace path in quotes":         {pkgPart + "\"workspace\" = '../..'\n", unknown},
+		"a workspace path by dotted keys":    {"package.name = \"fake-app\"\npackage.workspace = \"../..\"\n", unknown},
+		"an inline package":                  {"package = { name = \"fake-app\", workspace = \"../..\" }\n", unknown},
+		"a workspace path as a table":        {pkgPart + "[package.workspace]\n", unknown},
+		"a workspace key of another table":   {pkgPart + "[dependencies]\nworkspace = \"1\"\n", none},
 		"a workspace":                        {"[workspace]\nmembers = [\"a\", \"b/*\"]\n", workspace},
 		"a workspace and a package":          {pkgPart + "\n[workspace]\nresolver = \"2\"\n\n[dependencies]\nfake-a = \"1\"\n", workspace},
 		"spaces and quotes in the header":    {"[ \"workspace\" ] # the root\nmembers = []\n", workspace},
