@@ -117,7 +117,7 @@ func TestScanFindsCoveredPackages(t *testing.T) {
 		t.Errorf("npm id = %s, want %s", n.ID, wantID)
 	}
 	g := byRule["GO-2099-0001"]
-	if g.CVE != "CVE-2099-0002" || g.Severity != finding.SeverityMedium || g.Fix != "upgrade to v1.5.0 or later" ||
+	if g.CVE != "CVE-2099-0002" || g.Severity != finding.SeverityUnrated || g.Fix != "upgrade to v1.5.0 or later" ||
 		!slices.Equal(g.Locations, []finding.Location{{File: "go.mod", Package: "example.invalid/fake/mod", Version: "v1.4.0"}}) {
 		t.Errorf("go finding = %v", g)
 	}

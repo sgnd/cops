@@ -36,7 +36,7 @@ func (f Finding) Validate() error {
 	if _, err := ParseKind(string(f.Kind)); err != nil {
 		return errors.New("finding: kind is not in the list")
 	}
-	if f.Severity < SeverityInfo || f.Severity > SeverityCritical {
+	if f.Severity < SeverityUnrated || f.Severity > SeverityCritical {
 		return errors.New("finding: severity is not set")
 	}
 	if f.Confidence < ConfidenceLow || f.Confidence > ConfidenceHigh {

@@ -223,6 +223,21 @@ func TestMergeKeepsTheLowerSeverityOut(t *testing.T) {
 	}
 }
 
+// A severity someone gave beats unrated, whichever report comes first.
+func TestMergeRatedBeatsUnrated(t *testing.T) {
+	for _, order := range [][2]Severity{{SeverityUnrated, SeverityLow}, {SeverityLow, SeverityUnrated}} {
+		a, b := sample(t, "x"), sample(t, "y")
+		a.Severity, b.Severity = order[0], order[1]
+		got, err := Merge(a, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Severity != SeverityLow {
+			t.Errorf("Merge(%v, %v).Severity = %v, want low", order[0], order[1], got.Severity)
+		}
+	}
+}
+
 func TestMergeZeroTimesDoNotWin(t *testing.T) {
 	a, b := sample(t, "x"), sample(t, "y")
 	b.FirstSeen, b.LastSeen = time.Time{}, time.Time{}

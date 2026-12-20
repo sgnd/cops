@@ -92,6 +92,19 @@ func TestBlueCheckPassesACleanFolder(t *testing.T) {
 	}
 }
 
+// An advisory with no severity gives an unrated finding, which fails the
+// gate under its own rule and is never called medium.
+func TestUnratedAdvisoryFailsTheGate(t *testing.T) {
+	root := tree(t, map[string]string{"go.mod": "module m\n\ngo 1.21\n\nrequire example.com/x v0.9.0\n"})
+	code, a, stdout := check(t, "blue", "check", root, "--only", "dependency", "--advisories", advisories(t))
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"severity-unrated"}) || len(a.Findings) != 1 || !strings.Contains(stdout, `"severity":"unrated"`) {
+		t.Errorf("exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+	if text := run(t, false, "blue", "check", root, "--only", "dependency", "--advisories", advisories(t)).stdout; !strings.Contains(text, "unrated") || strings.Contains(text, "medium") {
+		t.Errorf("the text answer does not say unrated:\n%s", text)
+	}
+}
+
 func TestBlueCheckFailsOnASecretAndNeverPrintsIt(t *testing.T) {
 	root := tree(t, map[string]string{"conf/app.env": "T=" + fakeSecret() + "\n"})
 	code, a, stdout := check(t, "blue", "check", root)

@@ -49,6 +49,8 @@ func TestDefault(t *testing.T) {
 		{"a picture in the tree", count(finding.KindSecret, engine.CountBinary), nil},
 		{"medium", with(finding.Finding{Kind: finding.KindIaC, Severity: finding.SeverityMedium}), nil},
 		{"high", with(finding.Finding{Kind: finding.KindIaC, Severity: finding.SeverityHigh}), []string{RuleSeverity}},
+		{"unrated", with(finding.Finding{Kind: finding.KindDependency, Severity: finding.SeverityUnrated}), []string{RuleUnrated}},
+		{"unrated and known", engine.Report{Kinds: []engine.KindReport{ok}, Findings: []finding.Finding{{Kind: finding.KindDependency, Severity: finding.SeverityUnrated, Status: finding.StatusKnown}}}, nil},
 		{"low secret", with(finding.Finding{Kind: finding.KindSecret, Severity: finding.SeverityLow}), []string{RuleSecret}},
 		{"low but exploited", with(finding.Finding{Kind: finding.KindDependency, Severity: finding.SeverityLow, KEV: true}), []string{RuleExploited}},
 	}

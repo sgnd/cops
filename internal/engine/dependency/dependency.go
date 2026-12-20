@@ -141,7 +141,7 @@
 //
 // A finding's severity is the highest CVSS 3 base score of the advisory,
 // computed here, or else the severity word of its database_specific, or
-// else unknown (medium). An advisory of the malicious packages database
+// else unrated. An advisory of the malicious packages database
 // (MAL-) is critical. Its CVE is an exploited one, or else the lowest, among
 // the ID and the aliases; its title is the advisory's summary, cleaned of control,
 // bidi and zero-width characters and cut short; its fix names the lowest
