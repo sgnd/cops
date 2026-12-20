@@ -89,7 +89,8 @@ func TestBlueCheckUsesTheDataOfTheHome(t *testing.T) {
 	zipped("npm.zip", `{"id": "MAL-2099-1", "aliases": ["CVE-2000-1111"], "affected": [{"package": {"ecosystem": "npm", "name": "fake-a"}, "versions": ["1.2.3"]}]}`)
 	// With a part of the data the packages fail, and the rest is checked.
 	code, a, stdout := check(t, "blue", "check", root)
-	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-failed"}) || !strings.Contains(stdout, "a part of the advisory data is missing") || !strings.Contains(stdout, "packages were not checked") {
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-failed"}) || !strings.Contains(stdout, "a part of the advisory data is missing") || !strings.Contains(stdout, "packages were not checked") ||
+		!strings.Contains(stdout, "composer.lock and Cargo.lock)") {
 		t.Errorf("with a part of the data: exit %d, %s", code, stdout)
 	}
 	for _, k := range a.Kinds {
@@ -198,10 +199,10 @@ func zipOf(t *testing.T, p, advisory string) {
 	}
 }
 
-// A project of Maven, PyPI or Packagist is checked with the data of its own
-// ecosystem, and fails, never clean, when that file was not fetched: data
-// fetched before these ecosystems were read has only Go and npm.
-func TestBlueCheckReadsPomRequirementsAndComposerWithTheirData(t *testing.T) {
+// A project of Maven, PyPI, Packagist or crates.io is checked with the data of
+// its own ecosystem, and fails, never clean, when that file was not fetched:
+// data fetched before these ecosystems were read has only Go and npm.
+func TestBlueCheckReadsPomRequirementsComposerAndCargoWithTheirData(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("COPS_HOME", home)
 	osvDir := filepath.Join(home, "data", "osv")
@@ -222,6 +223,7 @@ func TestBlueCheckReadsPomRequirementsAndComposerWithTheirData(t *testing.T) {
 		"pom.xml":          `<project><dependencies><dependency><groupId>org.example.invalid</groupId><artifactId>fake-core</artifactId><version>2.14.1</version></dependency></dependencies></project>`,
 		"requirements.txt": "fake-py==1.0\nfake-open\n",
 		"composer.lock":    `{"packages": [{"name": "fake-vendor/fake-pkg", "version": "1.4.1"}]}`,
+		"Cargo.lock":       "version = 4\n\n[[package]]\nname = \"fake-crate\"\nversion = \"1.4.1\"\nsource = \"sparse+https://index.crates.io/\"\n",
 	})
 	code, a, stdout := check(t, "blue", "check", root)
 	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-failed"}) || !strings.Contains(stdout, "a part of the advisory data is missing") {
@@ -231,13 +233,18 @@ func TestBlueCheckReadsPomRequirementsAndComposerWithTheirData(t *testing.T) {
 	zipOf(t, filepath.Join(osvDir, "PyPI.zip"), `{"id": "GHSA-p", "database_specific": {"severity": "HIGH"}, "affected": [{"package": {"ecosystem": "PyPI", "name": "Fake_Py"}, "versions": ["1.0"]}]}`)
 	zipOf(t, filepath.Join(osvDir, "Packagist.zip"), `{"id": "GHSA-c", "database_specific": {"severity": "HIGH"}, "affected": [{"package": {"ecosystem": "Packagist", "name": "fake-vendor/fake-pkg"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.4.2"}]}]}]}`)
 	code, a, stdout = check(t, "blue", "check", root)
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-failed"}) || !strings.Contains(stdout, "a part of the advisory data is missing") {
+		t.Errorf("without the data of crates.io: exit %d, %s", code, stdout)
+	}
+	zipOf(t, filepath.Join(osvDir, "crates.io.zip"), `{"id": "RUSTSEC-2099-0001", "database_specific": {"severity": "HIGH"}, "affected": [{"package": {"ecosystem": "crates.io", "name": "fake-crate"}, "ranges": [{"type": "SEMVER", "events": [{"introduced": "0.0.0-0"}, {"fixed": "1.4.2"}]}]}]}`)
+	code, a, stdout = check(t, "blue", "check", root)
 	var rules []string
 	for _, f := range a.Findings {
 		rules = append(rules, f.Rule)
 	}
 	slices.Sort(rules)
 	// One requirement has no version, so the kind is incomplete as well.
-	if code != out.ExitGateFailed || !slices.Equal(rules, []string{"GHSA-c", "GHSA-m", "GHSA-p"}) ||
+	if code != out.ExitGateFailed || !slices.Equal(rules, []string{"GHSA-c", "GHSA-m", "GHSA-p", "RUSTSEC-2099-0001"}) ||
 		!slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete", "severity-high"}) || !strings.Contains(stdout, `"unresolved":1`) ||
 		!strings.Contains(stdout, "dependency: 1 dependency has no version cops can tell") {
 		t.Errorf("with their data: exit %d, rules %v, %s", code, rules, stdout)

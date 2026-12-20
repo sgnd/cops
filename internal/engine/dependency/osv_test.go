@@ -121,7 +121,7 @@ func TestAdvisoryFields(t *testing.T) {
 	  "affected": [
 	    {"package": {"ecosystem": "npm", "name": "fake-pkg"}, "versions": ["1.0.0"],
 	     "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}]},
-	    {"package": {"ecosystem": "crates.io", "name": "../not read"}, "versions": ["not a version"]}
+	    {"package": {"ecosystem": "RubyGems", "name": "../not read"}, "versions": ["not a version"]}
 	  ]}`
 	a := mustAdvisory(t, src)
 	if !slices.Equal(a.cves, []string{"CVE-2099-10001", "CVE-2099-20001"}) {

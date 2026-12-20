@@ -315,7 +315,7 @@ func TestUnsupportedFilesAreCounted(t *testing.T) {
 	write(t, root, "web/packages/fake-ws/package.json", `{}`) // its lockfile is above it
 	write(t, root, "other/yarn.lock", "")                     // +1
 	write(t, root, "other/package.json", `{}`)                // yarn.lock is its lockfile
-	write(t, root, "rust/Cargo.lock", "")                     // +1
+	write(t, root, "ruby/Gemfile.lock", "")                   // +1
 	write(t, root, "py/setup.py", "")                         // +1
 	write(t, root, "lone/package.json", `{}`)                 // +1: no lockfile
 	write(t, root, "web/node_modules/fake-a/package.json", `{}`)
@@ -334,10 +334,11 @@ func TestUnsupportedFilesAreCounted(t *testing.T) {
 func TestOnlyUnsupportedFails(t *testing.T) {
 	_, pack := fixture(t)
 	for name, files := range map[string][]string{
-		"bun only":          {"bun.lock", "package.json"},
-		"package.json only": {"package.json"},
-		"pnpm deep":         {"a/b/PNPM-lock.yaml"},
-		"other ecosystems":  {"Cargo.lock", "poetry.lock", "Gemfile.lock", "build.gradle", "composer.json"},
+		"bun only":               {"bun.lock", "package.json"},
+		"package.json only":      {"package.json"},
+		"pnpm deep":              {"a/b/PNPM-lock.yaml"},
+		"other ecosystems":       {"Cargo.toml", "poetry.lock", "Gemfile.lock", "build.gradle", "composer.json"},
+		"cargo, in another case": {"cargo.lock"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -417,7 +418,7 @@ func TestGoSumDecoyDoesNotHideTheBuiltVersion(t *testing.T) {
 func TestUnsupportedFileNames(t *testing.T) {
 	names := []string{
 		"bun.lock", "bun.lockb", "deno.lock",
-		"Cargo.toml", "Cargo.lock",
+		"Cargo.toml",
 		"Pipfile", "Pipfile.lock", "poetry.lock", "pyproject.toml", "uv.lock", "pdm.lock", "setup.py", "setup.cfg",
 		"Gemfile", "Gemfile.lock", "gems.rb", "gems.locked",
 		"build.gradle", "build.gradle.kts", "gradle.lockfile",
@@ -436,12 +437,12 @@ func TestUnsupportedFileNames(t *testing.T) {
 		}
 	}
 	// Supported lockfiles in another case are not read, so they count.
-	for _, n := range []string{"GO.MOD", "Package-Lock.json", "NPM-SHRINKWRAP.JSON", "Yarn.lock", "PNPM-LOCK.YAML", "POM.XML", "Composer.lock"} {
+	for _, n := range []string{"GO.MOD", "Package-Lock.json", "NPM-SHRINKWRAP.JSON", "Yarn.lock", "PNPM-LOCK.YAML", "POM.XML", "Composer.lock", "cargo.lock", "CARGO.LOCK", "Cargo.Lock"} {
 		if !unsupportedFile(filepath.FromSlash("sub/" + n)) {
 			t.Errorf("%s is not counted as unsupported", n)
 		}
 	}
-	for _, n := range []string{"go.mod", "package-lock.json", "package.json", "notes.txt", "requirements.md", "docs/readme.txt", "my-requirements.txt.bak"} {
+	for _, n := range []string{"go.mod", "package-lock.json", "package.json", "Cargo.lock", "notes.txt", "requirements.md", "docs/readme.txt", "my-requirements.txt.bak"} {
 		if unsupportedFile(filepath.FromSlash(n)) {
 			t.Errorf("%s is counted as unsupported", n)
 		}

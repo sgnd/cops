@@ -41,6 +41,15 @@
 //     packages a package replaces at its own version (composer.go). A
 //     composer.json beside a composer.lock is covered by it; one without is
 //     counted as unsupported.
+//   - Cargo: Cargo.lock of lock version 1 to 4, from its [[package]] tables
+//     (cargo.go). A package of the crates.io registry, by its git index or
+//     its sparse index, is looked up; one from a git repository, another
+//     registry or no source (the project itself and the crates it has by
+//     path) is counted as not from a registry. The lock is read as the part
+//     of TOML Cargo writes it in; any other form is an error. A Cargo.toml
+//     is covered by a Cargo.lock in its folder or a folder above it (a
+//     workspace); one without is counted as unsupported. The manifest is
+//     not read.
 //
 // The yarn, pnpm and npm readers are read line by line, in the form their
 // package manager writes. Another form is meant not to parse, so that it
@@ -84,10 +93,11 @@
 // are not regular files. When no lockfile was read and some were skipped
 // so, the engine fails.
 //
-// Manifests and lockfiles the engine does not read yet (bun.lock, Cargo.lock, poetry.lock,
+// Manifests and lockfiles the engine does not read yet (bun.lock, poetry.lock,
 // Gemfile.lock, build.gradle, *.csproj and the like, matched
 // without case, and a lockfile it reads named in another case), each
-// package.json with no npm lockfile in its folder or a folder above it, and
+// package.json with no npm lockfile in its folder or a folder above it, each
+// Cargo.toml with no Cargo.lock in its folder or a folder above it, and
 // each composer.json with no composer.lock beside it,
 // are counted as unsupported. When no lockfile was read and some are
 // unsupported, the engine fails: zero findings there would look clean. A
@@ -118,7 +128,7 @@
 // A package matches an advisory entry of its ecosystem with the same
 // name when a SEMVER or ECOSYSTEM range covers its version, or the
 // entry's version list holds it. Versions compare by semantic versioning
-// for Go and npm (Go pseudo-versions included; build metadata, and so
+// for Go, npm and crates.io (Go pseudo-versions included; build metadata, and so
 // +incompatible, is not part of the order), and in the order of their own
 // for the others: Maven's ComparableVersion, PEP 440 for PyPI, and Composer's
 // for Packagist (extversion.go). A PyPI name is compared as PEP 503 writes it,
@@ -141,7 +151,7 @@
 // # Not here
 //
 // Licences, an SBOM in or out, other
-// ecosystems (Gradle, Cargo and the rest, and the lockfiles of Python
+// ecosystems (Gradle and the rest, and the lockfiles of Python
 // other than requirements files), the Go standard library
 // and toolchain, reachability and the store are later changes. The engine makes no network call and starts no other
 // program; a test reads its imports to keep it so.
@@ -235,8 +245,8 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 
 // Package is one package a lockfile names.
 type Package struct {
-	Ecosystem string // "Go", "npm", "Maven", "PyPI" or "Packagist", as OSV names them
-	Name      string // the module path, the npm name, group:artifact, the PEP 503 name or vendor/name
+	Ecosystem string // "Go", "npm", "Maven", "PyPI", "Packagist" or "crates.io", as OSV names them
+	Name      string // the module path, the npm name, group:artifact, the PEP 503 name, vendor/name or the crate name
 	Version   string // as the lockfile gives it
 	PURL      string // the package URL
 	File      string // the lockfile, relative to the scan root, with forward slashes

@@ -239,12 +239,12 @@ func TestFind(t *testing.T) {
 	if err := errors.Join(os.Rename(f.EPSS, f.EPSS+".x"), os.Symlink(f.EPSS+".x", f.EPSS)); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := Find(dir); !errors.Is(err, ErrPart) || got.Pack != f.Pack || strings.Join(got.Ecosystems, " ") != "Go npm Maven PyPI Packagist" {
+	if got, err := Find(dir); !errors.Is(err, ErrPart) || got.Pack != f.Pack || strings.Join(got.Ecosystems, " ") != "Go npm Maven PyPI Packagist crates.io" {
 		t.Errorf("with a link: %+v, %v", got, err)
 	}
 	// Only the files that are there count for their ecosystem, and with none
 	// of them the list is empty, not nil: nil means it is not known.
-	ecosystems := []string{"Go", "npm", "Maven", "PyPI", "Packagist"}
+	ecosystems := []string{"Go", "npm", "Maven", "PyPI", "Packagist", "crates.io"}
 	for i, eco := range ecosystems {
 		gone := eco + ".zip"
 		if err := os.Remove(filepath.Join(f.Pack, gone)); err != nil {
@@ -274,6 +274,21 @@ func TestSources(t *testing.T) {
 			t.Errorf("source %s", s.name)
 		}
 	}
+}
+
+// Each ecosystem the engine reads has one file of its own, from OSV's folder
+// of that name, and cops update fetches it. crates.io is the ecosystem of
+// Cargo.lock.
+func TestCratesIOHasItsFile(t *testing.T) {
+	for _, s := range sources {
+		if s.eco == "crates.io" {
+			if s.url != "https://osv-vulnerabilities.storage.googleapis.com/crates.io/all.zip" || s.file != "osv/crates.io.zip" || s.max > 256<<20 {
+				t.Errorf("source %+v", s)
+			}
+			return
+		}
+	}
+	t.Error("no source for crates.io")
 }
 
 // A file of advisories may grow, but not without bound: each limit leaves

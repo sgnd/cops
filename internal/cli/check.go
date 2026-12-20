@@ -171,7 +171,7 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, pl
 			d.Notes = append(d.Notes, noAdvisoryNote(len(kinds) > 1))
 		}
 		if k.Kind == finding.KindDependency && k.Status == engine.StatusFailed {
-			d.Notes = append(d.Notes, "dependency: packages were not checked; cops cannot read the lockfiles here (it reads go.mod, package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock, pom.xml, requirements files of pip and composer.lock), or the advisory data is missing or damaged (cops update --data fetches it again), or the time was up")
+			d.Notes = append(d.Notes, "dependency: packages were not checked; cops cannot read the lockfiles here (it reads go.mod, package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock, pom.xml, requirements files of pip, composer.lock and Cargo.lock), or the advisory data is missing or damaged (cops update --data fetches it again), or the time was up")
 		}
 		if n := k.Counts[engine.CountUnresolved]; k.Kind == finding.KindDependency && n > 0 {
 			d.Notes = append(d.Notes, unresolvedNote(n))

@@ -17,6 +17,7 @@ const (
 	ecosystemMaven     = "Maven"
 	ecosystemPyPI      = "PyPI"
 	ecosystemPackagist = "Packagist"
+	ecosystemCratesIO  = "crates.io"
 )
 
 var errAdvisory = errors.New("dependency engine: an advisory does not parse")
@@ -24,7 +25,7 @@ var errAdvisory = errors.New("dependency engine: an advisory does not parse")
 // knownEcosystem says whether the engine reads the lockfiles of eco and so
 // the advisories about it.
 func knownEcosystem(eco string) bool {
-	return eco == ecosystemGo || eco == ecosystemNPM || extEcosystem(eco)
+	return eco == ecosystemGo || eco == ecosystemNPM || eco == ecosystemCratesIO || extEcosystem(eco)
 }
 
 // The OSV schema, the fields the engine reads.

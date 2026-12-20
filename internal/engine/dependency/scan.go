@@ -42,7 +42,18 @@ var lockfileNames = map[string]string{
 	"pnpm-lock.yaml": ecosystemNPM, "yarn.lock": ecosystemNPM,
 	"pom.xml":       ecosystemMaven,
 	"composer.lock": ecosystemPackagist,
+	"Cargo.lock":    ecosystemCratesIO,
 }
+
+// lockfileFold maps the lower case of each name above to the name itself, so
+// that a lockfile the engine reads, written in another case, is told from it.
+var lockfileFold = func() map[string]string {
+	m := make(map[string]string, len(lockfileNames))
+	for n := range lockfileNames {
+		m[strings.ToLower(n)] = n
+	}
+	return m
+}()
 
 // lockfileEcosystem says whether the engine reads the file at rel, and the
 // ecosystem of what it holds.
@@ -78,10 +89,11 @@ func requirementsFile(rel string) bool {
 
 // unsupportedNames are manifests and lockfiles the engine does not read
 // yet, in lower case. Each one the walk meets is counted, so a scan that
-// left them out says so. unsupportedFile adds the patterns.
+// left them out says so. unsupportedFile adds the patterns. A Cargo.toml of
+// that exact name is left to the walk, which counts it unless a Cargo.lock
+// covers it; it is here for the same name in another case.
 var unsupportedNames = map[string]bool{
-	"bun.lock": true, "bun.lockb": true, "deno.lock": true,
-	"cargo.toml": true, "cargo.lock": true,
+	"bun.lock": true, "bun.lockb": true, "deno.lock": true, "cargo.toml": true,
 	"pipfile": true, "pipfile.lock": true, "poetry.lock": true, "pyproject.toml": true,
 	"uv.lock": true, "pdm.lock": true, "setup.py": true, "setup.cfg": true,
 	"gemfile": true, "gemfile.lock": true, "gems.rb": true, "gems.locked": true,
@@ -104,8 +116,8 @@ func unsupportedFile(rel string) bool {
 	rel = filepath.ToSlash(rel)
 	base := path.Base(rel)
 	name := strings.ToLower(base)
-	if _, known := lockfileNames[name]; known {
-		return base != name
+	if exact, known := lockfileFold[name]; known {
+		return base != exact
 	}
 	if unsupportedNames[name] {
 		return true
@@ -288,6 +300,8 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 	var manifests []string            // folders, relative to root, with a package.json
 	composerDirs := map[string]bool{} // folders, relative to root, with a composer.lock
 	var composerManifests []string    // folders, relative to root, with a composer.json
+	cargoDirs := map[string]bool{}    // folders, relative to root, with a Cargo.lock
+	var cargoManifests []string       // folders, relative to root, with a Cargo.toml
 	// A pom is read after the walk: which .mvn folders count for it depends on
 	// every pom that may build it as a module (mavenUserOf).
 	var poms []walked
@@ -362,7 +376,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		}
 		name := d.Name()
 		eco, known := lockfileEcosystem(rel)
-		if !known && name != "package.json" && name != "composer.json" && !unsupportedFile(rel) {
+		if !known && name != "package.json" && name != "composer.json" && name != "Cargo.toml" && !unsupportedFile(rel) {
 			return nil
 		}
 		if npmLockNames[name] {
@@ -371,12 +385,18 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		if name == "composer.lock" {
 			composerDirs[path.Dir(rel)] = true
 		}
+		if name == "Cargo.lock" {
+			cargoDirs[path.Dir(rel)] = true
+		}
 		switch {
 		case name == "package.json":
 			manifests = append(manifests, path.Dir(rel))
 			return nil
 		case name == "composer.json":
 			composerManifests = append(composerManifests, path.Dir(rel))
+			return nil
+		case name == "Cargo.toml":
+			cargoManifests = append(cargoManifests, path.Dir(rel))
 			return nil
 		case !known:
 			sum.Unsupported++
@@ -419,6 +439,11 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 	}
 	for _, dir := range composerManifests {
 		if !composerDirs[dir] { // composer.lock is in the folder of its composer.json
+			sum.Unsupported++
+		}
+	}
+	for _, dir := range cargoManifests {
+		if !locked(dir, cargoDirs) { // Cargo.lock is in the folder of the manifest, or in one above it (a workspace)
 			sum.Unsupported++
 		}
 	}
@@ -517,6 +542,8 @@ func readLockfile(p, rel, eco string, d fs.DirEntry, max int64, sib *siblings, s
 	switch d.Name() {
 	case "composer.lock":
 		read = composerPackages
+	case "Cargo.lock":
+		read = cargoPackages
 	case "package-lock.json", "npm-shrinkwrap.json":
 		read = npmPackages
 	case "pnpm-lock.yaml":
