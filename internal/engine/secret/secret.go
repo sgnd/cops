@@ -34,8 +34,10 @@
 // whose target is out of the scan root is counted apart (out_of_root), as
 // what it points to is checked nowhere. A global path allowlist is asked
 // first: a file or a link it skips is counted allowed. A file whose name
-// says it holds text (source, configuration, environment files, keys) is
-// never binary: a NUL byte in it is counted unreadable. Text in UTF-16,
+// says it holds text (source, configuration, environment files, keys and
+// credentials, in any case), or whose first 8000 bytes hold a PEM header,
+// is never binary: a NUL byte in it is counted unreadable. A certificate
+// name is binary only for DER, whose first byte is 0x30. Text in UTF-16,
 // with or without a byte-order mark, is checked twice, decoded and as it
 // is, unless the decoded text has U+0000 in its first 8000 bytes: then it
 // is counted unreadable. A file that starts with the byte-order mark of

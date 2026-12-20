@@ -216,7 +216,7 @@ func (sum *Summary) notRead(head []byte, file string) {
 	switch _, form := textsOf(head); {
 	case form == formUTF32:
 		sum.Unsupported++
-	case form == formBinary && !namedText(file):
+	case form == formBinary && !namedText(file, head):
 		sum.Binary++
 	default:
 		sum.TooLarge++
@@ -259,7 +259,7 @@ func (e *Engine) checkContent(ctx context.Context, at place, content []byte, rea
 	case form == formUTF32:
 		s.sum.Unsupported++
 		return nil
-	case form == formNULText, form == formBinary && namedText(at.file):
+	case form == formNULText, form == formBinary && namedText(at.file, content):
 		s.sum.Unreadable++
 		return nil
 	case form == formBinary:
@@ -386,13 +386,35 @@ var textExts = map[string]bool{
 	".npmrc": true, ".netrc": true, ".pgpass": true, ".htpasswd": true,
 	".pem": true, ".key": true, ".pub": true, ".asc": true, ".p8": true,
 	".txt": true, ".md": true, ".csv": true,
+	".tfstate": true, ".ppk": true, ".ovpn": true, ".ipynb": true, ".log": true,
 }
 
-// namedText says whether the name of a file says it holds text: one of
-// textExts, in any case, or an environment file such as .env.local.
-func namedText(file string) bool {
-	base := path.Base(file)
-	return base == ".env" || strings.HasPrefix(base, ".env.") || textExts[strings.ToLower(path.Ext(base))]
+// textNames are the names, in lower case, of files that hold keys,
+// credentials or configuration and often have no extension.
+var textNames = map[string]bool{
+	"id_rsa": true, "id_dsa": true, "id_ecdsa": true, "id_ed25519": true,
+	"credentials": true, ".envrc": true, ".pypirc": true, ".git-credentials": true,
+	".netrc": true, ".npmrc": true, ".dockercfg": true, "kubeconfig": true,
+	"dockerfile": true,
+}
+
+// certExts are the extensions of certificates, which are PEM text or DER.
+var certExts = map[string]bool{".crt": true, ".cer": true, ".der": true}
+
+// namedText says whether a file holds text by its name or its first bytes,
+// head: one of textNames or textExts, in any case; an environment file
+// such as .env.local; a PEM header in the first binaryWindow bytes; or a
+// certificate name, unless its first byte is that of DER (0x30).
+func namedText(file string, head []byte) bool {
+	base := strings.ToLower(path.Base(file))
+	ext := path.Ext(base)
+	switch {
+	case textNames[base], textExts[ext], strings.HasPrefix(base, ".env."):
+		return true
+	case bytes.Contains(head[:min(len(head), binaryWindow)], []byte("-----BEGIN ")):
+		return true
+	}
+	return certExts[ext] && (len(head) == 0 || head[0] != 0x30)
 }
 
 // readRegular reads the file at p, which the walk saw as info. It refuses

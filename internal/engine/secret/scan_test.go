@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -110,6 +111,52 @@ func TestPlainTextInAUTF16FileIsScanned(t *testing.T) {
 	}
 	if sum.Files != 2 || sum.Binary != 0 {
 		t.Errorf("summary %+v, want two files read", sum)
+	}
+}
+
+// Names of key and credential files, in any case, and a PEM header in the
+// first 8000 bytes say a file holds text, so a NUL byte in it is
+// unreadable, not binary. A certificate name is binary only for DER, whose
+// first byte is 0x30. Over the size limit, a file that says text is too
+// large, not binary.
+func TestNamesAndContentThatSayText(t *testing.T) {
+	nul := "abc\x00" + tok("0001")
+	pem := "-----BEGIN " + "CERTIFICATE-----\n"
+	der := "\x30\x82\x01\x00" + tok("0002")
+	cases := []struct {
+		name, content string
+		text          bool
+	}{
+		{"id_rsa", nul, true}, {"id_dsa", nul, true}, {"id_ecdsa", nul, true},
+		{"id_ed25519", nul, true}, {"ID_RSA", nul, true}, {"credentials", nul, true},
+		{".envrc", nul, true}, {".pypirc", nul, true}, {".git-credentials", nul, true},
+		{".netrc", nul, true}, {".npmrc", nul, true}, {".dockercfg", nul, true},
+		{"kubeconfig", nul, true}, {"Dockerfile", nul, true}, {"DOCKERFILE", nul, true},
+		{"prod.tfstate", nul, true}, {"prod.tfvars", nul, true}, {"key.ppk", nul, true},
+		{"vpn.ovpn", nul, true}, {"nb.ipynb", nul, true}, {"app.LOG", nul, true},
+		{".ENV", nul, true}, {".Env.Local", nul, true},
+		{"blob.bin", "x\x00" + pem, true},
+		{"late.bin", "x\x00" + strings.Repeat("a", binaryWindow) + pem, false},
+		{"cert.crt", nul, true}, {"cert.CER", nul, true}, {"cert.der", nul, true},
+		{"cert.crt", der, false}, {"cert.cer", der, false}, {"cert.DER", der, false},
+		{"photo.png", nul, false}, {"data", nul, false}, {"id_rsa.old", nul, false},
+		{".envy", nul, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name+"/"+strconv.Quote(c.content[:2]), func(t *testing.T) {
+			root := writeTree(t, map[string]string{c.name: c.content})
+			fs, sum := scan(t, testCfg, root)
+			want, over := Summary{Binary: 1}, Summary{Binary: 1}
+			if c.text {
+				want, over = Summary{Unreadable: 1}, Summary{TooLarge: 1}
+			}
+			if len(fs) != 0 || sum != want {
+				t.Errorf("found %v, summary %+v, want none and %+v", where(fs), sum, want)
+			}
+			if _, sum = scan(t, Config{Rules: []byte(testRules), MaxFileSize: 10}, root); sum != over {
+				t.Errorf("over the limit: summary %+v, want %+v", sum, over)
+			}
+		})
 	}
 }
 
