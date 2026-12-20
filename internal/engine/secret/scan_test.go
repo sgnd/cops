@@ -97,6 +97,71 @@ func TestUTF16AndByteOrderMarkTextIsScanned(t *testing.T) {
 	}
 }
 
+// Without a mark, content is read as UTF-16 only when at least half its
+// code units have a zero byte on one side and at least eight times as
+// many as on the other side. Content that misses either bound has a NUL
+// byte and is binary.
+func TestUTF16GuessWithoutAMark(t *testing.T) {
+	rep := strings.Repeat
+	swap := func(s string) string { // the other byte order
+		b := []byte(s)
+		for i := 0; i+1 < len(b); i += 2 {
+			b[i], b[i+1] = b[i+1], b[i]
+		}
+		return string(b)
+	}
+	cases := []struct {
+		name, content string
+		read          bool
+	}{
+		{"half", rep("a\x00", 10) + rep("ab", 10), true},
+		{"less than half", rep("a\x00", 10) + rep("ab", 12), false},
+		{"eight times", rep("a\x00", 16) + rep("\x00a", 2), true},
+		{"less than eight times", rep("a\x00", 16) + rep("\x00a", 3), false},
+	}
+	for _, c := range cases {
+		for order, content := range map[string]string{"little": c.content, "big": swap(c.content)} {
+			t.Run(c.name+"/"+order, func(t *testing.T) {
+				_, sum := scan(t, testCfg, writeTree(t, map[string]string{"a.dat": content}))
+				want := Summary{Binary: 1}
+				if c.read {
+					want = Summary{Files: 1}
+				}
+				if sum != want {
+					t.Errorf("summary %+v, want %+v", sum, want)
+				}
+			})
+		}
+	}
+}
+
+// A surrogate pair decodes to one character, and a lone high surrogate at
+// the end, before an odd last byte, decodes to U+FFFD.
+func TestUTF16SurrogatePairs(t *testing.T) {
+	rules := "[[rules]]\nid = \"pair\"\nregex = '''\\x{1F600}(tok_[a-z0-9]{12,})'''\n"
+	root := writeTree(t, map[string]string{
+		"pair.txt": "\xff\xfe" + utf16Of("x \U0001F600"+tok("0001")+"\n", false),
+		"end.txt":  "\xff\xfe" + utf16Of("\U0001F600"+tok("0002")+"\n", false) + "\x3d\xd8" + "z",
+	})
+	fs, sum := scan(t, Config{Rules: []byte(rules)}, root)
+	if got, want := where(fs), []string{"pair@end.txt:1", "pair@pair.txt:1"}; !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+	if sum.Files != 2 {
+		t.Errorf("summary %+v, want two files read", sum)
+	}
+}
+
+// The byte-order mark of UTF-8 is not part of the text, so a rule that
+// anchors at the start of the text matches after it.
+func TestUTF8MarkIsNotText(t *testing.T) {
+	rules := "[[rules]]\nid = \"start\"\nregex = '''\\A(tok_[a-z0-9]{12,})'''\n"
+	fs, _ := scan(t, Config{Rules: []byte(rules)}, writeTree(t, map[string]string{"a.txt": "\xef\xbb\xbf" + tok("0001") + "\n"}))
+	if got, want := where(fs), []string{"start@a.txt:1"}; !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+}
+
 // A file read as UTF-16 is checked as it is on disk too, so plain text
 // among the UTF-16 is not lost to the decoding.
 func TestPlainTextInAUTF16FileIsScanned(t *testing.T) {
@@ -224,6 +289,7 @@ func TestLinkOutOfTheRootIsCounted(t *testing.T) {
 		filepath.Join(outside, "secret.txt"): "file-out",
 		outside:                              "dir-out",
 		filepath.Join("..", "..", "nowhere"): "sub/dangling-out",
+		filepath.Dir(root):                   "parent-out",
 		filepath.Join(root, "in.txt"):        "file-in",
 		"x.txt":                              "sub/rel-in",
 		filepath.Join(root, "sub"):           "dir-in",
@@ -237,7 +303,7 @@ func TestLinkOutOfTheRootIsCounted(t *testing.T) {
 	if len(fs) != 0 {
 		t.Errorf("found %v, want none", where(fs))
 	}
-	if want := (Summary{Files: 2, OutOfRoot: 3, NotRegular: 4}); sum != want {
+	if want := (Summary{Files: 2, OutOfRoot: 4, NotRegular: 4}); sum != want {
 		t.Errorf("summary %+v, want %+v", sum, want)
 	}
 }
