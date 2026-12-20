@@ -29,8 +29,14 @@
 //
 // The engine walks the folder without following symbolic links (a scan
 // root that is a link is refused) and skips the .git folder at the root,
-// files that are not regular, UTF-16 text (counted as unsupported), binary files (a NUL byte in the first 8000
-// bytes, whatever their size) and other files over the size limit. For every rule a file goes
+// files that are not regular, binary files (a NUL byte in the first 8000
+// bytes, whatever their size) and other files over the size limit. A link
+// whose target is out of the scan root is counted apart (out_of_root), as
+// what it points to is checked nowhere. A file whose name says it holds
+// text (source, configuration, environment files, keys) is never binary: a
+// NUL byte in it is counted unreadable. Text in UTF-16, with or without a
+// byte-order mark, is checked twice, decoded and as it is; UTF-8 loses its
+// byte-order mark. For every rule a file goes
 // through the keywords (case-insensitive, any one), then the path and the
 // regex, then the entropy, then the allowlists. Line numbers start at 1; a
 // rule with only a path reports line 1. The findings of one rule in one
@@ -174,7 +180,8 @@ type Summary struct {
 	TooLarge    int `json:"too_large"`    // files over the size limit, not read
 	Binary      int `json:"binary"`       // binary files, not checked
 	NotRegular  int `json:"not_regular"`  // symbolic links, devices and the like
-	Unsupported int `json:"unsupported"`  // UTF-16 text, not checked yet
+	Unreadable  int `json:"unreadable"`   // files whose name says text, with a NUL byte, not checked
+	OutOfRoot   int `json:"out_of_root"`  // links whose target is out of the scan root, not followed
 	Capped      int `json:"capped"`       // findings over the cap of a rule in a file
 	Allowed     int `json:"allowed"`      // matches, and files by path, an allowlist let through
 	Ignored     int `json:"ignored"`      // findings .gitleaksignore dropped
@@ -192,7 +199,7 @@ func (s Summary) counts() map[engine.Count]int {
 		engine.CountBinary: s.Binary, engine.CountNotRegular: s.NotRegular,
 		engine.CountCapped: s.Capped, engine.CountAllowed: s.Allowed,
 		engine.CountIgnored: s.Ignored, engine.CountIgnoreOther: s.IgnoreOther,
-		engine.CountUnknownKeys: s.UnknownKeys, engine.CountUnsupported: s.Unsupported,
+		engine.CountUnknownKeys: s.UnknownKeys, engine.CountUnreadable: s.Unreadable, engine.CountOutOfRoot: s.OutOfRoot,
 		engine.CountCommits: s.Commits, engine.CountVersions: s.Versions, engine.CountMissing: s.Missing,
 	}
 	out := map[engine.Count]int{}

@@ -404,11 +404,28 @@ func TestTheNoteOffersSkipOnlyWhereItWorks(t *testing.T) {
 	}
 }
 
-// Text in UTF-16 is not read yet, and that is not a pass.
-func TestUTF16TextIsNotAPass(t *testing.T) {
-	code, a, stdout := check(t, "blue", "check", "--only", "secret", tree(t, map[string]string{"a.txt": "\xff\xfeT\x00=\x00"}))
-	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || !strings.Contains(stdout, "UTF-16") {
-		t.Errorf("exit %d, gate %+v: %s", code, a.Gate, stdout)
+// A secret in UTF-16 text is found. A file whose name says it is text but
+// that holds a NUL byte, and a link out of the folder, are not a pass.
+func TestUTF16TextIsReadAndWhatIsNotReadIsNotAPass(t *testing.T) {
+	var u16 []byte
+	for _, r := range "T=" + fakeSecret() + "\n" {
+		u16 = append(u16, byte(r), 0)
+	}
+	code, a, stdout := check(t, "blue", "check", "--only", "secret", tree(t, map[string]string{"a.txt": "\xff\xfe" + string(u16)}))
+	if code != out.ExitGateFailed || !slices.Contains(a.Gate.FailedRules, "secret-found") || len(a.Findings) != 1 {
+		t.Errorf("UTF-16: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+	code, a, stdout = check(t, "blue", "check", "--only", "secret", tree(t, map[string]string{"app.js": "x = 1;\x00 y = 2;\n"}))
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || !strings.Contains(stdout, "NUL byte") {
+		t.Errorf("NUL byte: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+	root := tree(t, map[string]string{"ok.txt": "clean\n"})
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, "out")); err != nil {
+		t.Fatal(err)
+	}
+	code, a, stdout = check(t, "blue", "check", "--only", "secret", root)
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || !strings.Contains(stdout, "out of the folder") {
+		t.Errorf("link out: exit %d, gate %+v: %s", code, a.Gate, stdout)
 	}
 }
 

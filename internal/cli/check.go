@@ -176,8 +176,11 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, pl
 		if n := k.Counts[engine.CountUnresolved]; k.Kind == finding.KindDependency && n > 0 {
 			d.Notes = append(d.Notes, unresolvedNote(n))
 		}
-		if k.Kind == finding.KindSecret && k.Counts[engine.CountUnsupported] > 0 {
-			d.Notes = append(d.Notes, "secret: text files in UTF-16 are not read yet; save them as UTF-8 to check them")
+		if k.Kind == finding.KindSecret && k.Counts[engine.CountUnreadable] > 0 {
+			d.Notes = append(d.Notes, "secret: some files whose name says they hold text have a NUL byte, so they were not checked")
+		}
+		if k.Kind == finding.KindSecret && k.Counts[engine.CountOutOfRoot] > 0 {
+			d.Notes = append(d.Notes, "secret: some links point out of the folder; cops does not follow them, so what they point to was not checked")
 		}
 		if k.Kind == finding.KindSecret && history && k.Status == engine.StatusOK && k.Counts[engine.CountCommits] == 0 {
 			d.Notes = append(d.Notes, "secret: no commit was read; the git history has none, or this folder does not have it")

@@ -77,8 +77,8 @@ func TestHistory(t *testing.T) {
 	// The value stays, on another line: one place in the history is enough.
 	names[commitAll(t, dir, map[string]string{"kept.txt": "\n\n" + tok("0002") + "\n", "big.bin": "\x00" + strings.Repeat("x", 300)})] = "two"
 	names[commitAll(t, dir, map[string]string{"gone.txt": "", "big.bin": "", "big.txt": strings.Repeat("x", 300)})] = "three"
-	names[commitAll(t, dir, map[string]string{"big.txt": "", "utf16.txt": "\xff\xfea\x00"})] = "four"
-	names[commitAll(t, dir, map[string]string{"utf16.txt": "", "gone.txt": tok("0003") + "\n"})] = "five"
+	names[commitAll(t, dir, map[string]string{"big.txt": "", "utf16.txt": "\xff\xfea\x00", "bad.js": "x = 1;\x00 y = 2;\n"})] = "four"
+	names[commitAll(t, dir, map[string]string{"utf16.txt": "", "bad.js": "", "gone.txt": tok("0003") + "\n"})] = "five"
 	names[commitAll(t, dir, map[string]string{"gone.txt": "clean\n"})] = "six"
 
 	cfg := Config{Rules: []byte(testRules), MaxFileSize: 200}
@@ -92,7 +92,7 @@ func TestHistory(t *testing.T) {
 	if got := places(fs, names); !slices.Equal(got, want) || len(fs) != 3 {
 		t.Errorf("found %v in %d findings, want %v in 3", got, len(fs), want)
 	}
-	if want := (Summary{Files: 2, Commits: 6, Versions: 5, Binary: 1, TooLarge: 1, Unsupported: 1}); sum != want {
+	if want := (Summary{Files: 2, Commits: 6, Versions: 6, Binary: 1, TooLarge: 1, Unreadable: 1}); sum != want {
 		t.Errorf("summary %+v, want %+v", sum, want)
 	}
 }

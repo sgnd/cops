@@ -75,6 +75,97 @@ func TestWalkSkips(t *testing.T) {
 	}
 }
 
+// Text in UTF-16, with or without a byte-order mark, and UTF-8 with a
+// byte-order mark is read as text, with its own line numbers.
+func TestUTF16AndByteOrderMarkTextIsScanned(t *testing.T) {
+	text := "one\n" + tok("0001") + "\n"
+	root := writeTree(t, map[string]string{
+		"le-mark.txt":   "\xff\xfe" + utf16Of(text, false),
+		"be-mark.txt":   "\xfe\xff" + utf16Of(text, true),
+		"le.txt":        utf16Of(text, false),
+		"be.txt":        utf16Of(text, true),
+		"utf8-mark.txt": "\xef\xbb\xbf" + text,
+	})
+	fs, sum := scan(t, testCfg, root)
+	want := []string{"test-token@be-mark.txt:2", "test-token@be.txt:2", "test-token@le-mark.txt:2", "test-token@le.txt:2", "test-token@utf8-mark.txt:2"}
+	if got := where(fs); !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+	if want := (Summary{Files: 5}); sum != want {
+		t.Errorf("summary %+v, want %+v", sum, want)
+	}
+}
+
+// A file read as UTF-16 is checked as it is on disk too, so plain text
+// among the UTF-16 is not lost to the decoding.
+func TestPlainTextInAUTF16FileIsScanned(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"mark.txt":    "\xff\xfe" + "x " + tok("0002") + "\n",
+		"no-mark.txt": utf16Of(strings.Repeat("padding\n", 20), false) + tok("0003") + "\n",
+	})
+	fs, sum := scan(t, testCfg, root)
+	want := []string{"test-token@mark.txt:1", "test-token@no-mark.txt:21"}
+	if got := where(fs); !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+	if sum.Files != 2 || sum.Binary != 0 {
+		t.Errorf("summary %+v, want two files read", sum)
+	}
+}
+
+// A NUL byte in a file whose name says it holds text does not make it
+// binary: it is not read, and counted unreadable, which a gate sees. A file
+// with no such name stays binary.
+func TestNULInATextNamedFileIsUnreadable(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"app.js":            "abc\x00" + tok("0001"),
+		".env":              "\x00" + tok("0002"),
+		"config/.env.local": "\x00" + tok("0003"),
+		"keys/deploy.PEM":   "-----\x00" + tok("0004"),
+		"photo.png":         "abc\x00" + tok("0005"),
+		"data":              "abc\x00" + tok("0006"),
+	})
+	fs, sum := scan(t, testCfg, root)
+	if len(fs) != 0 {
+		t.Errorf("found %v, want none", where(fs))
+	}
+	if want := (Summary{Unreadable: 4, Binary: 2}); sum != want {
+		t.Errorf("summary %+v, want %+v", sum, want)
+	}
+	// Over the size limit such a file is too large, not binary.
+	_, sum = scan(t, Config{Rules: []byte(testRules), MaxFileSize: 10}, root)
+	if want := (Summary{TooLarge: 4, Binary: 2}); sum != want {
+		t.Errorf("over the limit: summary %+v, want %+v", sum, want)
+	}
+}
+
+// A link whose target is out of the scan root is not followed and is
+// counted apart from the other links, as a part that was not checked.
+func TestLinkOutOfTheRootIsCounted(t *testing.T) {
+	outside := writeTree(t, map[string]string{"secret.txt": tok("0001")})
+	root := writeTree(t, map[string]string{"in.txt": "clean\n", "sub/x.txt": "clean\n"})
+	for target, link := range map[string]string{
+		filepath.Join(outside, "secret.txt"): "file-out",
+		outside:                              "dir-out",
+		filepath.Join("..", "..", "nowhere"): "sub/dangling-out",
+		filepath.Join(root, "in.txt"):        "file-in",
+		"x.txt":                              "sub/rel-in",
+		filepath.Join(root, "sub"):           "dir-in",
+		"missing.txt":                        "dangling-in",
+	} {
+		if err := os.Symlink(target, filepath.Join(root, filepath.FromSlash(link))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fs, sum := scan(t, testCfg, root)
+	if len(fs) != 0 {
+		t.Errorf("found %v, want none", where(fs))
+	}
+	if want := (Summary{Files: 2, OutOfRoot: 3, NotRegular: 4}); sum != want {
+		t.Errorf("summary %+v, want %+v", sum, want)
+	}
+}
+
 func TestFindingsPerRulePerFileAreCapped(t *testing.T) {
 	var b strings.Builder
 	for _, n := range []string{"0001", "0002", "0003", "0004", "0005"} {

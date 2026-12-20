@@ -2,12 +2,14 @@ package secret
 
 import (
 	"context"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/sgnd/cops/internal/finding"
 )
@@ -80,6 +82,19 @@ keywords = ["tok_"]
 
 // tok is a fake value test-token finds; n tells values apart.
 func tok(n string) string { return "tok_" + "fakevalue" + n }
+
+// utf16Of is s in UTF-16, big or little end first, with no byte-order mark.
+func utf16Of(s string, big bool) string {
+	var b []byte
+	for _, u := range utf16.Encode([]rune(s)) {
+		if big {
+			b = binary.BigEndian.AppendUint16(b, u)
+		} else {
+			b = binary.LittleEndian.AppendUint16(b, u)
+		}
+	}
+	return string(b)
+}
 
 // writeTree writes files (slash path -> content) under a new folder.
 func writeTree(t *testing.T, files map[string]string) string {

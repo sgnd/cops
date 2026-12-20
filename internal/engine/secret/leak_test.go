@@ -132,10 +132,14 @@ func TestFailedLoadIsAFailedEngine(t *testing.T) {
 func TestRunReportsTheCounts(t *testing.T) {
 	root := writeTree(t, map[string]string{
 		"a.txt":           tok("0001") + "\n" + tok("0002") + "\n",
-		"bin.dat":         "x\x00y",
+		"bin.png":         "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR",
 		"big.txt":         strings.Repeat("a", 300),
+		"bad.js":          "x = 1;\x00 y = 2;\n",
 		".gitleaksignore": "a.txt:test-token:2\nzz:a.txt:test-token:1\n",
 	})
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, "out")); err != nil {
+		t.Fatal(err)
+	}
 	r, err := engine.New(1, New(Config{Rules: []byte(testRules + "colour = 'x'\n"), MaxFileSize: 100, UseIgnoreFile: true}))
 	if err != nil {
 		t.Fatal(err)
@@ -147,6 +151,7 @@ func TestRunReportsTheCounts(t *testing.T) {
 	want := map[engine.Count]int{
 		engine.CountFiles: 2, engine.CountBinary: 1, engine.CountTooLarge: 1,
 		engine.CountIgnored: 1, engine.CountIgnoreOther: 1, engine.CountUnknownKeys: 1,
+		engine.CountUnreadable: 1, engine.CountOutOfRoot: 1,
 	}
 	if got := rep.Kinds[0].Counts; !maps.Equal(got, want) {
 		t.Errorf("counts = %v, want %v", got, want)

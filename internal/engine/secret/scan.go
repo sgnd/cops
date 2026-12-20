@@ -3,16 +3,20 @@ package secret
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"io/fs"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/sgnd/cops/internal/finding"
 	"github.com/sgnd/cops/internal/githistory"
@@ -51,6 +55,10 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 	if err != nil || !info.IsDir() {
 		return nil, Summary{}, errRoot
 	}
+	tree, err := rootsOf(root)
+	if err != nil {
+		return nil, Summary{}, errRoot
+	}
 	s := &tally{sum: &sum, set: &finding.Set{}}
 	if e.useIgnore {
 		if s.ign, err = readIgnore(root, e.history, &sum); err != nil {
@@ -73,7 +81,11 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 			return nil
 		}
 		if !d.Type().IsRegular() {
-			sum.NotRegular++
+			if d.Type()&fs.ModeSymlink != 0 && tree.outOf(p) {
+				sum.OutOfRoot++
+			} else {
+				sum.NotRegular++
+			}
 			return nil
 		}
 		rel, err := filepath.Rel(root, p)
@@ -94,6 +106,52 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 		}
 	}
 	return s.set.List(), sum, nil
+}
+
+// roots is the scan root as given and with its links resolved, each
+// absolute and clean.
+type roots struct {
+	given, real string
+}
+
+func rootsOf(root string) (roots, error) {
+	given, err := filepath.Abs(root)
+	if err != nil {
+		return roots{}, err
+	}
+	real, err := filepath.EvalSymlinks(given)
+	if err != nil {
+		return roots{}, err
+	}
+	return roots{given, real}, nil
+}
+
+// outOf says whether the link at p points out of the scan root. Its target,
+// resolved, is compared with the resolved root. A link that does not
+// resolve (its target is missing, or links loop) is judged by the path it
+// holds, from the root as given.
+func (r roots) outOf(p string) bool {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return true
+	}
+	if target, err := filepath.EvalSymlinks(abs); err == nil {
+		return !within(r.real, target)
+	}
+	to, err := os.Readlink(abs)
+	if err != nil {
+		return true
+	}
+	if !filepath.IsAbs(to) {
+		to = filepath.Join(filepath.Dir(abs), to)
+	}
+	return !within(r.given, to)
+}
+
+// within says whether p is root or below it; both are absolute.
+func within(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // tally is what one Scan gathers.
@@ -130,7 +188,7 @@ func (e *Engine) scanHistory(ctx context.Context, root string, s *tally) error {
 			return err
 		}
 		if !ok {
-			s.sum.notRead(content)
+			s.sum.notRead(content, v.Path)
 			return nil
 		}
 		return e.checkContent(ctx, place{v.Path, v.Commit}, content, &s.sum.Versions, s)
@@ -144,18 +202,15 @@ func (e *Engine) scanHistory(ctx context.Context, root string, s *tally) error {
 	return nil
 }
 
-// notRead counts a file over the size limit by its first bytes. A large
-// picture or archive is binary, as a small one is; only a large text file is
-// a file that should have been checked.
-func (sum *Summary) notRead(head []byte) {
-	switch {
-	case isUTF16(head):
-		sum.Unsupported++
-	case bytes.IndexByte(head, 0) >= 0:
+// notRead counts a file over the size limit by its first bytes and its
+// name. A large picture or archive is binary, as a small one is; only a
+// large text file is a file that should have been checked.
+func (sum *Summary) notRead(head []byte, file string) {
+	if _, isBinary := textsOf(head); isBinary && !namedText(file) {
 		sum.Binary++
-	default:
-		sum.TooLarge++
+		return
 	}
+	sum.TooLarge++
 }
 
 // scanFile reads one file and adds its findings to set.
@@ -173,7 +228,7 @@ func (e *Engine) scanFile(ctx context.Context, p, rel string, d fs.DirEntry, s *
 		if err != nil {
 			return err
 		}
-		s.sum.notRead(head)
+		s.sum.notRead(head, rel)
 		return nil
 	}
 	content, ok, err := readRegular(p, info, e.maxSize)
@@ -187,33 +242,129 @@ func (e *Engine) scanFile(ctx context.Context, p, rel string, d fs.DirEntry, s *
 	return e.checkContent(ctx, place{file: rel}, content, &s.sum.Files, s)
 }
 
-// checkContent runs the rules over one text and counts it in read.
+// checkContent runs the rules over one file and counts it in read. A file
+// that is binary is not checked: it is counted binary, or unreadable when
+// its name says it holds text.
 func (e *Engine) checkContent(ctx context.Context, at place, content []byte, read *int, s *tally) error {
-	if isUTF16(content) {
-		s.sum.Unsupported++
-		return nil
-	}
-	if bytes.IndexByte(content[:min(len(content), binaryWindow)], 0) >= 0 {
-		s.sum.Binary++
+	texts, isBinary := textsOf(content)
+	if isBinary {
+		if namedText(at.file) {
+			s.sum.Unreadable++
+		} else {
+			s.sum.Binary++
+		}
 		return nil
 	}
 	*read++
-	lower := bytes.ToLower(content)
-	for _, r := range e.rules.rules {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := e.checkRule(r, at, content, lower, s); err != nil {
-			return err
+	for _, text := range texts {
+		lower := bytes.ToLower(text)
+		for _, r := range e.rules.rules {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := e.checkRule(r, at, text, lower, s); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-// isUTF16 says whether b starts with the byte-order mark of UTF-16. Such a
-// file is text the rules cannot read yet, not a binary file.
-func isUTF16(b []byte) bool {
-	return bytes.HasPrefix(b, []byte{0xff, 0xfe}) || bytes.HasPrefix(b, []byte{0xfe, 0xff})
+// textsOf returns the texts the rules run over, or true for content that is
+// binary: a NUL byte in its first binaryWindow bytes, as git decides. UTF-8
+// loses its byte-order mark. UTF-16 gives two texts: the text decoded to
+// UTF-8, and the content as it is, so plain text put among the UTF-16 is
+// checked too.
+func textsOf(content []byte) ([][]byte, bool) {
+	if order, units, ok := utf16Units(content); ok {
+		return [][]byte{decodeUTF16(units, order), content}, false
+	}
+	text := bytes.TrimPrefix(content, []byte{0xef, 0xbb, 0xbf})
+	if bytes.IndexByte(text[:min(len(text), binaryWindow)], 0) >= 0 {
+		return nil, true
+	}
+	return [][]byte{text}, false
+}
+
+// utf16Units says whether content is UTF-16, in which byte order, and returns
+// its code units without the byte-order mark. With no mark, content is
+// UTF-16 when, in its first binaryWindow bytes, at least half the code
+// units have a zero byte on one side, at least eight times as many as on
+// the other side, and no unit is zero on both: text mostly in a Latin
+// script, as source and configuration files are.
+func utf16Units(content []byte) (binary.ByteOrder, []byte, bool) {
+	switch {
+	case bytes.HasPrefix(content, []byte{0xff, 0xfe}):
+		return binary.LittleEndian, content[2:], true
+	case bytes.HasPrefix(content, []byte{0xfe, 0xff}):
+		return binary.BigEndian, content[2:], true
+	}
+	w := content[:min(len(content), binaryWindow)&^1]
+	n := len(w) / 2
+	if n == 0 {
+		return nil, nil, false
+	}
+	first, second := 0, 0 // units whose first or second byte is zero
+	for i := 0; i < len(w); i += 2 {
+		switch {
+		case w[i] == 0 && w[i+1] == 0:
+			return nil, nil, false
+		case w[i] == 0:
+			first++
+		case w[i+1] == 0:
+			second++
+		}
+	}
+	switch {
+	case second*2 >= n && first*8 <= second:
+		return binary.LittleEndian, content, true
+	case first*2 >= n && second*8 <= first:
+		return binary.BigEndian, content, true
+	}
+	return nil, nil, false
+}
+
+// decodeUTF16 decodes the code units in b to UTF-8. A surrogate without its
+// pair becomes U+FFFD, and an odd last byte is dropped.
+func decodeUTF16(b []byte, order binary.ByteOrder) []byte {
+	out := make([]byte, 0, len(b))
+	for i := 0; i+1 < len(b); i += 2 {
+		r := rune(order.Uint16(b[i:]))
+		if utf16.IsSurrogate(r) && i+3 < len(b) {
+			if pair := utf16.DecodeRune(r, rune(order.Uint16(b[i+2:]))); pair != utf8.RuneError {
+				r = pair
+				i += 2
+			}
+		}
+		out = utf8.AppendRune(out, r)
+	}
+	return out
+}
+
+// textExts are the extensions of files that hold text: source code,
+// configuration, environment files, and keys and certificates in PEM. A NUL
+// byte does not make such a file binary.
+var textExts = map[string]bool{
+	".c": true, ".cc": true, ".cpp": true, ".cs": true, ".css": true, ".dart": true,
+	".go": true, ".h": true, ".hpp": true, ".htm": true, ".html": true, ".java": true,
+	".js": true, ".jsx": true, ".kt": true, ".kts": true, ".lua": true, ".m": true,
+	".mjs": true, ".cjs": true, ".php": true, ".pl": true, ".ps1": true, ".py": true,
+	".r": true, ".rb": true, ".rs": true, ".scala": true, ".sh": true, ".bash": true,
+	".zsh": true, ".sql": true, ".swift": true, ".ts": true, ".tsx": true, ".vue": true,
+	".svelte": true,
+	".cfg":    true, ".conf": true, ".config": true, ".env": true, ".gradle": true,
+	".hcl": true, ".ini": true, ".json": true, ".properties": true, ".tf": true,
+	".tfvars": true, ".toml": true, ".xml": true, ".yaml": true, ".yml": true,
+	".npmrc": true, ".netrc": true, ".pgpass": true, ".htpasswd": true,
+	".pem": true, ".key": true, ".pub": true, ".asc": true, ".p8": true,
+	".txt": true, ".md": true, ".csv": true,
+}
+
+// namedText says whether the name of a file says it holds text: one of
+// textExts, in any case, or an environment file such as .env.local.
+func namedText(file string) bool {
+	base := path.Base(file)
+	return base == ".env" || strings.HasPrefix(base, ".env.") || textExts[strings.ToLower(path.Ext(base))]
 }
 
 // readRegular reads the file at p, which the walk saw as info. It refuses

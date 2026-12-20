@@ -86,13 +86,14 @@ func (r Report) Failed() bool {
 
 // leftOut are the counts that mean a file, a port or a part of the history
 // that should have been checked was not, or a finding was not reported.
-var leftOut = []Count{CountTooLarge, CountCapped, CountUnreadable, CountUnsupported, CountUnresolved, CountNotRegular, CountNotSeen, CountMissing}
+var leftOut = []Count{CountTooLarge, CountCapped, CountUnreadable, CountUnsupported, CountUnresolved, CountNotRegular, CountNotSeen, CountMissing, CountOutOfRoot}
 
 // Incomplete returns the kinds that ended ok and still left something out,
 // in the fixed order. Their findings are real, but no findings is not
 // clean, so a gate does not pass on them. Binary files do not count, nor
 // do links and devices for the secret kind: the scan of a folder sees them
-// in nearly every project, and a link's file is checked where it is.
+// in nearly every project, and a link's file is checked where it is. A
+// link out of the scan root does count, as its file is checked nowhere.
 func (r Report) Incomplete() []finding.Kind {
 	ks := []finding.Kind{}
 	for _, k := range r.Kinds {

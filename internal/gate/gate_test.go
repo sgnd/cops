@@ -43,6 +43,8 @@ func TestDefault(t *testing.T) {
 		{"a large text file", count(finding.KindSecret, engine.CountTooLarge), []string{RuleIncomplete}},
 		{"capped findings", count(finding.KindWorkflow, engine.CountCapped), []string{RuleIncomplete}},
 		{"a host that is silent", count(finding.KindService, engine.CountNotSeen), []string{RuleIncomplete}},
+		{"a text file with a NUL byte", count(finding.KindSecret, engine.CountUnreadable), []string{RuleIncomplete}},
+		{"a link out of the scan root", count(finding.KindSecret, engine.CountOutOfRoot), []string{RuleIncomplete}},
 		{"a link in the tree", count(finding.KindSecret, engine.CountNotRegular), nil},
 		{"a picture in the tree", count(finding.KindSecret, engine.CountBinary), nil},
 		{"medium", with(finding.Finding{Kind: finding.KindIaC, Severity: finding.SeverityMedium}), nil},
