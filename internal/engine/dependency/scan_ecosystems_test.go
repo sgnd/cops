@@ -720,9 +720,9 @@ func cratesPack(t *testing.T) string {
 
 func TestScanReadsCargoLock(t *testing.T) {
 	root := t.TempDir()
-	write(t, root, "app/Cargo.toml", "[package]\nname = \"fake-app\"\n")
+	write(t, root, "app/Cargo.toml", "[package]\nname = \"fake-app\"\n\n[workspace]\nmembers = [\"crates/member\"]\n")
 	write(t, root, "app/Cargo.lock", cratesLock)
-	write(t, root, "app/crates/member/Cargo.toml", "[package]\nname = \"fake-member\"\n") // its lock is above it
+	write(t, root, "app/crates/member/Cargo.toml", "[package]\nname = \"fake-member\"\n") // a member: the lock of its workspace is above it
 	write(t, root, "lone/Cargo.toml", "[package]\nname = \"fake-lone\"\n")                // no lock
 	fs, sum := scan(t, New(Config{Pack: cratesPack(t)}), root)
 	if len(fs) != 1 {
@@ -750,21 +750,48 @@ func TestScanReadsCargoLock(t *testing.T) {
 	}
 }
 
-// A Cargo.toml is covered by a Cargo.lock in its folder or above it, as a
-// package.json is by an npm lockfile; a lock below it, or beside another
-// folder, does not cover it.
+// A Cargo.toml is covered by the Cargo.lock beside it, whatever it says; or,
+// when it declares no [workspace] itself, by the lock beside the nearest
+// manifest above it that declares [workspace] without "exclude". Every other
+// manifest counts as unsupported.
 func TestCargoManifestIsCoveredByALock(t *testing.T) {
+	const (
+		crate    = "[package]\nname = \"fake-crate\"\nversion = \"0.1.0\"\n"
+		members  = "[workspace]\nmembers = [\"a\", \"a/b\", \"m/*\"]\n"
+		excludes = "[workspace]\nmembers = [\"a\"]\nexclude = [\"x\"]\n"
+		inline   = "workspace = { members = [\"a\"] }\n"
+		dotted   = "workspace.members = [\"a\"]\n"
+	)
 	for name, c := range map[string]struct {
 		files map[string]string
 		want  int // manifests counted as unsupported
 	}{
-		"beside":                 {map[string]string{"Cargo.toml": "", "Cargo.lock": cratesLock}, 0},
-		"a workspace":            {map[string]string{"Cargo.toml": "", "Cargo.lock": cratesLock, "a/Cargo.toml": "", "a/b/Cargo.toml": ""}, 0},
-		"a lock below":           {map[string]string{"a/Cargo.toml": "", "a/b/Cargo.lock": cratesLock}, 1},
-		"a lock in a sibling":    {map[string]string{"a/Cargo.toml": "", "b/Cargo.lock": cratesLock}, 1},
-		"one covered, one not":   {map[string]string{"a/Cargo.toml": "", "a/Cargo.lock": cratesLock, "b/Cargo.toml": ""}, 1},
-		"in another case":        {map[string]string{"Cargo.lock": cratesLock, "x/cargo.toml": ""}, 1},
-		"a lock in another case": {map[string]string{"Cargo.lock": cratesLock, "x/Cargo.toml": "", "x/cargo.lock": ""}, 1},
+		"beside":                                {map[string]string{"Cargo.toml": crate, "Cargo.lock": cratesLock}, 0},
+		"beside, whatever the manifest says":    {map[string]string{"Cargo.toml": inline + "\x01", "Cargo.lock": cratesLock}, 0},
+		"a member one level down":               {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate}, 0},
+		"members one and two levels down":       {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate, "a/b/Cargo.toml": crate, "m/c/Cargo.toml": crate}, 0},
+		"a root that is a package too":          {map[string]string{"Cargo.toml": crate + members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate}, 0},
+		"a member with its own workspace":       {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate + "[workspace]\n"}, 1},
+		"a member with its own workspace, lock": {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate + "[workspace]\n", "a/Cargo.lock": cratesLock}, 0},
+		"a workspace with exclude":              {map[string]string{"Cargo.toml": excludes, "Cargo.lock": cratesLock, "a/Cargo.toml": crate, "x/Cargo.toml": crate}, 2},
+		"below a plain package":                 {map[string]string{"Cargo.toml": crate, "Cargo.lock": cratesLock, "a/Cargo.toml": crate}, 1},
+		"below a plain package, two down":       {map[string]string{"Cargo.toml": crate, "Cargo.lock": cratesLock, "a/b/Cargo.toml": crate}, 1},
+		"an inline workspace above":             {map[string]string{"Cargo.toml": inline, "Cargo.lock": cratesLock, "a/Cargo.toml": crate}, 1},
+		"a dotted workspace above":              {map[string]string{"Cargo.toml": dotted, "Cargo.lock": cratesLock, "a/Cargo.toml": crate}, 1},
+		"an inline workspace in the member":     {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": inline + crate}, 1},
+		"a manifest above that is not valid":    {map[string]string{"Cargo.toml": members + "x = \"\n", "Cargo.lock": cratesLock, "a/Cargo.toml": crate}, 1},
+		"a member that is not valid":            {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate + "x = \"\n"}, 1},
+		"a manifest between that is not valid":  {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": "x = [\n", "a/b/Cargo.toml": crate}, 2},
+		"a plain package between":               {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate, "a/b/Cargo.toml": crate}, 0},
+		"a nested workspace between":            {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": "[workspace]\n", "a/b/Cargo.toml": crate}, 2},
+		"a stale lock between":                  {map[string]string{"a/Cargo.lock": cratesLock, "a/b/Cargo.toml": crate}, 1},
+		"a stale lock between, workspace above": {map[string]string{"Cargo.toml": members, "a/Cargo.lock": cratesLock, "a/b/Cargo.toml": crate}, 2},
+		"a workspace above without a lock":      {map[string]string{"Cargo.toml": members, "a/Cargo.toml": crate, "z/Cargo.lock": cratesLock}, 2},
+		"a lock below":                          {map[string]string{"a/Cargo.toml": crate, "a/b/Cargo.lock": cratesLock}, 1},
+		"a lock in a sibling":                   {map[string]string{"a/Cargo.toml": crate, "b/Cargo.lock": cratesLock}, 1},
+		"one covered, one not":                  {map[string]string{"a/Cargo.toml": crate, "a/Cargo.lock": cratesLock, "b/Cargo.toml": crate}, 1},
+		"in another case":                       {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "x/cargo.toml": crate}, 1},
+		"a lock in another case":                {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "x/Cargo.toml": crate, "x/cargo.lock": ""}, 1},
 	} {
 		root := t.TempDir()
 		for rel, content := range c.files {
@@ -773,6 +800,27 @@ func TestCargoManifestIsCoveredByALock(t *testing.T) {
 		_, sum := scan(t, New(Config{Pack: cratesPack(t)}), root)
 		if sum.Unsupported != c.want {
 			t.Errorf("%s: %d unsupported, want %d", name, sum.Unsupported, c.want)
+		}
+	}
+	// A workspace manifest above that is a link or too large is not read: the
+	// member below it is not covered. The manifest itself is, by its lock.
+	for name, put := range map[string]func(t *testing.T, root string){
+		"a link": func(t *testing.T, root string) {
+			elsewhere := t.TempDir()
+			write(t, elsewhere, "Cargo.toml", members)
+			if err := os.Symlink(filepath.Join(elsewhere, "Cargo.toml"), filepath.Join(root, "Cargo.toml")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"too large": func(t *testing.T, root string) { sparse(t, root, "Cargo.toml", 100<<20) },
+	} {
+		root := t.TempDir()
+		put(t, root)
+		write(t, root, "Cargo.lock", cratesLock)
+		write(t, root, "a/Cargo.toml", crate)
+		_, sum := scan(t, New(Config{Pack: cratesPack(t)}), root)
+		if sum.Unsupported != 1 || sum.NotRegular != 0 || sum.TooLarge != 0 {
+			t.Errorf("%s above: summary = %+v, want one unsupported and nothing skipped", name, sum)
 		}
 	}
 	// A manifest alone fails the engine: nothing was read, and zero findings

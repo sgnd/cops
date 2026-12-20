@@ -18,6 +18,9 @@ const (
 
 	maxCargoName  = 255 // crates.io's own limit is lower; this bounds what is looked up
 	maxHeaderKeys = 2   // [[package]], [metadata] and [[patch.unused]] are the headers Cargo writes
+
+	maxManifestKeys  = 16 // the parts of a key or a header of a Cargo.toml
+	maxManifestDepth = 32 // arrays and inline tables inside each other in a Cargo.toml
 )
 
 var (
@@ -136,14 +139,9 @@ func registryHost(u string) (host, rest string, ok bool) {
 // name and version of a crates.io package are checked for their shape: the
 // version is a semantic version without a "v" or leading zeros.
 func cargoPackages(src []byte, file string, s *Summary) ([]Package, error) {
-	if !utf8.Valid(src) {
+	text, ok := cargoText(src)
+	if !ok {
 		return nil, errCargo
-	}
-	text := strings.ReplaceAll(string(src), "\r\n", "\n")
-	for i := 0; i < len(text); i++ {
-		if c := text[i]; c < 0x20 && c != '\t' && c != '\n' || c == 0x7f {
-			return nil, errCargo
-		}
 	}
 	entries, err := cargoEntries(text)
 	if err != nil {
@@ -172,6 +170,22 @@ func cargoPackages(src []byte, file string, s *Summary) ([]Package, error) {
 		out = append(out, Package{Ecosystem: ecosystemCratesIO, Name: name, Version: ver, PURL: purlOf(ecosystemCratesIO, name, ver), File: file})
 	}
 	return out, nil
+}
+
+// cargoText is the text of a Cargo file with its line breaks as "\n". It is
+// false for bytes that are not UTF-8 and for control characters other than tab
+// and a line break.
+func cargoText(src []byte) (string, bool) {
+	if !utf8.Valid(src) {
+		return "", false
+	}
+	text := strings.ReplaceAll(string(src), "\r\n", "\n")
+	for i := 0; i < len(text); i++ {
+		if c := text[i]; c < 0x20 && c != '\t' && c != '\n' || c == 0x7f {
+			return "", false
+		}
+	}
+	return text, true
 }
 
 // cargoEntry is one [[package]] of a lock: the keys the engine reads, nil
@@ -452,4 +466,239 @@ func (p *tomlReader) array() bool {
 			return false
 		}
 	}
+}
+
+// cargoWorkspace reads one fact from a Cargo.toml: whether it declares a
+// [workspace] table, and whether that table has an "exclude" key. Nothing else
+// of the manifest is kept. A table [workspace.<key>] declares the workspace
+// too, and [workspace.exclude] counts as an "exclude".
+//
+// ok is false when the fact cannot be told for sure: a "workspace" at the top
+// given as an inline table or by dotted keys, [[workspace]], a second
+// [workspace], a key with an escape, and a file that is not TOML as this
+// reader reads it (bytes that are not UTF-8, control characters, a string or
+// an array that does not end, a header of more than maxManifestKeys keys,
+// values nested deeper than maxManifestDepth).
+func cargoWorkspace(src []byte) (declared, exclude, ok bool) {
+	text, ok := cargoText(src)
+	if !ok {
+		return false, false, false
+	}
+	p := tomlReader{s: text}
+	var table []string // the header the keys are in; none at the top
+	header := false    // [workspace] was read
+	for {
+		p.skipBlank()
+		switch {
+		case p.done():
+			return declared, exclude, true
+		case p.at('\n'):
+			p.i++
+		case p.at('#'):
+			p.skipLine()
+		case p.at('['):
+			path, array, ok := p.manifestHeader()
+			if !ok || !p.endLine() {
+				return false, false, false
+			}
+			table = path
+			if path[0] != "workspace" {
+				continue
+			}
+			if len(path) == 1 && (array || header) {
+				return false, false, false
+			}
+			header = header || len(path) == 1
+			declared = true
+			exclude = exclude || len(path) > 1 && path[1] == "exclude"
+		default:
+			key, ok := p.dottedKey()
+			if !ok || !p.at('=') {
+				return false, false, false
+			}
+			p.i++
+			p.skipBlank()
+			if !p.skipValue(0) || !p.endLine() {
+				return false, false, false
+			}
+			switch {
+			case len(table) == 0 && key[0] == "workspace":
+				return false, false, false
+			case len(table) == 1 && table[0] == "workspace" && key[0] == "exclude":
+				exclude = true
+			}
+		}
+	}
+}
+
+// dottedKey reads a key of one or more parts, bare or quoted, with blanks
+// around the dots, and the blanks after it. A quoted part with an escape is
+// refused.
+func (p *tomlReader) dottedKey() ([]string, bool) {
+	var keys []string
+	for {
+		p.skipBlank()
+		k, ok := p.key()
+		if !ok || len(keys) == maxManifestKeys {
+			return nil, false
+		}
+		keys = append(keys, k)
+		p.skipBlank()
+		if !p.at('.') {
+			return keys, true
+		}
+		p.i++
+	}
+}
+
+// manifestHeader reads a table header of a manifest, "[a.b]" or "[[a.b]]", of
+// bare or quoted keys.
+func (p *tomlReader) manifestHeader() (path []string, array, ok bool) {
+	p.i++ // [
+	if array = p.at('['); array {
+		p.i++
+	}
+	if path, ok = p.dottedKey(); !ok || !p.at(']') {
+		return nil, false, false
+	}
+	p.i++
+	if array {
+		if !p.at(']') {
+			return nil, false, false
+		}
+		p.i++
+	}
+	return path, array, true
+}
+
+// scalarBytes are the bytes of a number, a date and time, true or false.
+const scalarBytes = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_+-.: "
+
+// skipValue passes a value of any kind: a string of the four kinds, an array
+// or an inline table over one or more lines, or a scalar of scalarBytes. A
+// scalar is not checked further: what matters is where the value ends.
+func (p *tomlReader) skipValue(depth int) bool {
+	if depth == maxManifestDepth {
+		return false
+	}
+	switch {
+	case p.at('"'):
+		return p.skipBasic()
+	case p.at('\''):
+		return p.skipLiteral()
+	case p.at('['):
+		p.i++
+		for {
+			p.skipSpace()
+			if p.at(']') {
+				p.i++
+				return true
+			}
+			if !p.skipValue(depth + 1) {
+				return false
+			}
+			if !p.listNext(']') {
+				return false
+			}
+			if p.s[p.i-1] == ']' {
+				return true
+			}
+		}
+	case p.at('{'):
+		p.i++
+		for {
+			p.skipSpace()
+			if p.at('}') {
+				p.i++
+				return true
+			}
+			if _, ok := p.dottedKey(); !ok || !p.at('=') {
+				return false
+			}
+			p.i++
+			p.skipBlank()
+			if !p.skipValue(depth + 1) {
+				return false
+			}
+			if !p.listNext('}') {
+				return false
+			}
+			if p.s[p.i-1] == '}' {
+				return true
+			}
+		}
+	}
+	start := p.i
+	for p.i < len(p.s) && strings.IndexByte(scalarBytes, p.s[p.i]) >= 0 {
+		p.i++
+	}
+	v := strings.TrimRight(p.s[start:p.i], " ")
+	p.i = start + len(v)
+	return v != ""
+}
+
+// listNext passes what follows an item of an array or an inline table: a
+// comma, or the closing byte, after blanks, line breaks and comments.
+func (p *tomlReader) listNext(closing byte) bool {
+	p.skipSpace()
+	if p.at(',') || p.at(closing) {
+		p.i++
+		return true
+	}
+	return false
+}
+
+// skipBasic passes a basic string, "..." on one line or """...""" over lines,
+// with its escapes.
+func (p *tomlReader) skipBasic() bool {
+	if strings.HasPrefix(p.s[p.i:], `"""`) {
+		for j := p.i + 3; j < len(p.s); j++ {
+			switch {
+			case p.s[j] == '\\':
+				j++
+			case strings.HasPrefix(p.s[j:], `"""`):
+				j += 3
+				for k := 0; k < 2 && j < len(p.s) && p.s[j] == '"'; k++ {
+					j++ // up to two quotes end the text before the closing three
+				}
+				p.i = j
+				return true
+			}
+		}
+		return false
+	}
+	for j := p.i + 1; j < len(p.s); j++ {
+		switch p.s[j] {
+		case '\\':
+			if j+1 == len(p.s) || p.s[j+1] == '\n' {
+				return false
+			}
+			j++
+		case '"':
+			p.i = j + 1
+			return true
+		case '\n':
+			return false
+		}
+	}
+	return false
+}
+
+// skipLiteral passes a literal string: in single quotes on one line, or in
+// three single quotes over lines.
+func (p *tomlReader) skipLiteral() bool {
+	if !strings.HasPrefix(p.s[p.i:], "'''") {
+		_, ok := p.str()
+		return ok
+	}
+	end := strings.Index(p.s[p.i+3:], "'''")
+	if end < 0 {
+		return false
+	}
+	j := p.i + 3 + end + 3
+	for k := 0; k < 2 && j < len(p.s) && p.s[j] == '\''; k++ {
+		j++
+	}
+	p.i = j
+	return true
 }

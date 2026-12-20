@@ -442,8 +442,24 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 			sum.Unsupported++
 		}
 	}
+	manifestDirs := make(map[string]bool, len(cargoManifests))
 	for _, dir := range cargoManifests {
-		if !locked(dir, cargoDirs) { // Cargo.lock is in the folder of the manifest, or in one above it (a workspace)
+		manifestDirs[dir] = true
+	}
+	workspaces := map[string]cargoManifest{}
+	workspaceOf := func(dir string) cargoManifest {
+		m, seen := workspaces[dir]
+		if !seen {
+			var counted Summary // the manifest itself is counted as unsupported, not as skipped
+			if src, ok := sib.read(path.Join(dir, "Cargo.toml"), &counted); ok {
+				m.declared, m.exclude, m.known = cargoWorkspace(src)
+			}
+			workspaces[dir] = m
+		}
+		return m
+	}
+	for _, dir := range cargoManifests {
+		if !cargoCovered(dir, cargoDirs, manifestDirs, workspaceOf) {
 			sum.Unsupported++
 		}
 	}
@@ -489,6 +505,38 @@ func locked(dir string, lockDirs map[string]bool) bool {
 	for {
 		if lockDirs[dir] {
 			return true
+		}
+		if dir == "." {
+			return false
+		}
+		dir = path.Dir(dir)
+	}
+}
+
+// cargoManifest is the one fact read from a Cargo.toml (cargoWorkspace).
+type cargoManifest struct {
+	declared, exclude, known bool
+}
+
+// cargoCovered says whether the Cargo.toml in dir is covered by a Cargo.lock:
+// the one beside it, whatever the manifest says; or, when the manifest
+// declares no [workspace], the one beside the nearest manifest above it that
+// declares [workspace] and has no "exclude". A manifest on the way whose
+// workspace is not known covers nothing. dir is relative to the root, "." for
+// the root; locks and manifests are the folders with a Cargo.lock and with a
+// Cargo.toml.
+func cargoCovered(dir string, locks, manifests map[string]bool, workspaceOf func(string) cargoManifest) bool {
+	if locks[dir] {
+		return true
+	}
+	for {
+		if manifests[dir] {
+			switch m := workspaceOf(dir); {
+			case !m.known:
+				return false
+			case m.declared:
+				return !m.exclude && locks[dir]
+			}
 		}
 		if dir == "." {
 			return false

@@ -370,6 +370,94 @@ func TestCargoVersion(t *testing.T) {
 	}
 }
 
+// From a Cargo.toml the reader takes one fact: whether it declares a
+// [workspace] table, and whether that table has an "exclude" key. A manifest
+// where that cannot be told for sure is not known.
+func TestCargoWorkspace(t *testing.T) {
+	const (
+		none      = iota // known: no workspace
+		workspace        // known: a workspace without exclude
+		excluded         // known: a workspace with exclude
+		unknown          // cannot be told
+	)
+	const pkgPart = "[package]\nname = \"fake-app\"\nversion = \"0.1.0\"\n"
+	for name, c := range map[string]struct {
+		src  string
+		want int
+	}{
+		"empty":                              {"", none},
+		"a package":                          {pkgPart, none},
+		"a package with its workspace path":  {pkgPart + "workspace = \"../..\"\n", none},
+		"a workspace":                        {"[workspace]\nmembers = [\"a\", \"b/*\"]\n", workspace},
+		"a workspace and a package":          {pkgPart + "\n[workspace]\nresolver = \"2\"\n\n[dependencies]\nfake-a = \"1\"\n", workspace},
+		"spaces and quotes in the header":    {"[ \"workspace\" ] # the root\nmembers = []\n", workspace},
+		"only a workspace sub-table":         {"[workspace.package]\nversion = \"1.0.0\"\n", workspace},
+		"workspace dependencies":             {"[workspace]\nmembers = [\"a\"]\n[workspace.dependencies]\nfake-a = { version = \"1\", features = [\"x\"] }\n", workspace},
+		"an exclude in the workspace":        {"[workspace]\nmembers = [\"a\"]\nexclude = [\"b\"]\n", excluded},
+		"an exclude in quotes":               {"[workspace]\n'exclude' = [\"b\"]\n", excluded},
+		"an exclude as a sub-table":          {"[workspace]\n[workspace.exclude]\n", excluded},
+		"an exclude of a sub-table":          {"[workspace]\n[workspace.metadata]\nexclude = [\"b\"]\n", workspace},
+		"an exclude elsewhere":               {pkgPart + "exclude = [\"tests/*\"]\n[workspace]\n", workspace},
+		"text that looks like a header":      {pkgPart + "description = \"\"\"\n[workspace]\n\"\"\"\n", none},
+		"a literal that looks like a header": {pkgPart + "description = '''\n[workspace]\nexclude = []\n'''\n", none},
+		"quotes at the end of a string":      {pkgPart + "description = \"\"\"a \"\"\"\"\"\n[workspace]\n", workspace},
+		"an escaped quote":                   {pkgPart + "description = \"a \\\" [workspace]\"\n", none},
+		"a line continuation":                {pkgPart + "description = \"\"\"a \\\n  [workspace] \\\"\"\"\"\n", none},
+		"values of every kind":               {pkgPart + "a = 1\nb = -1.5e3\nc = true\nd = 1979-05-27 07:32:00Z\ne = [\n  1, # one\n  [2, 3],\n  { x = 'y' },\n]\nf = { g.h = \"i\", j = [] }\n[target.'cfg(unix)'.dependencies]\nfake-a = \"1\"\n", none},
+		"CRLF":                               {strings.ReplaceAll("[workspace]\nmembers = []\n", "\n", "\r\n"), workspace},
+		"an inline workspace":                {"workspace = { members = [\"a\"] }\n", unknown},
+		"a dotted workspace":                 {"workspace.members = [\"a\"]\n", unknown},
+		"a dotted workspace in quotes":       {"\"workspace\" . members = [\"a\"]\n", unknown},
+		"an array of workspaces":             {"[[workspace]]\nmembers = []\n", unknown},
+		"the workspace twice":                {"[workspace]\n[workspace]\n", unknown},
+		"an escape in a key":                 {"[\"work\\u0073pace\"]\n", unknown},
+		"an escape in a key of a table":      {pkgPart + "\"na\\u006de\" = \"x\"\n", unknown},
+		"a string not closed":                {pkgPart + "description = \"abc\n[workspace]\n", unknown},
+		"a multi-line string not closed":     {pkgPart + "description = \"\"\"abc\n[workspace]\n", unknown},
+		"an array not closed":                {"a = [1,\n[workspace]\n", unknown},
+		"a header not closed":                {"[workspace\n", unknown},
+		"text after a header":                {"[workspace] x\n", unknown},
+		"text after a value":                 {"a = \"b\" c\n[workspace]\n", unknown},
+		"a key with no value":                {"a =\n[workspace]\n", unknown},
+		"a line that is no key":              {"workspace\n", unknown},
+		"not UTF-8":                          {"a = \"\xff\"\n", unknown},
+		"a byte order mark":                  {"\ufeff[workspace]\n", unknown},
+		"a control character":                {"a = \"\x01\"\n", unknown},
+		"a lone carriage return":             {"[workspace]\rmembers = []\n", unknown},
+		"a header of too many keys":          {"[" + strings.Repeat("a.", 100) + "a]\n", unknown},
+		"arrays nested too deep":             {"a = " + strings.Repeat("[", 100) + strings.Repeat("]", 100) + "\n", unknown},
+	} {
+		declared, exclude, ok := cargoWorkspace([]byte(c.src))
+		got := unknown
+		switch {
+		case !ok:
+		case exclude && declared:
+			got = excluded
+		case declared:
+			got = workspace
+		case !exclude:
+			got = none
+		}
+		if got != c.want {
+			t.Errorf("%s: declared %v, exclude %v, ok %v; want %d", name, declared, exclude, ok, c.want)
+		}
+	}
+}
+
+// Whatever the bytes are, the manifest reader ends, and a manifest it cannot
+// read declares nothing.
+func FuzzCargoWorkspace(f *testing.F) {
+	f.Add([]byte("[package]\nname = \"a\"\n[workspace]\nmembers = [\"b\"]\nexclude = []\n"))
+	f.Add([]byte("a = { b = [1, { c = '''x'''}], d = \"\"\"e\\\n\"\"\" }\n"))
+	f.Add([]byte("workspace.members = []\n"))
+	f.Fuzz(func(t *testing.T, src []byte) {
+		declared, exclude, ok := cargoWorkspace(src)
+		if !ok && (declared || exclude) || exclude && !declared {
+			t.Fatalf("declared %v, exclude %v, ok %v", declared, exclude, ok)
+		}
+	})
+}
+
 // Whatever the bytes are, a lock either does not parse or gives packages that
 // look up as they should.
 func FuzzCargoPackages(f *testing.F) {

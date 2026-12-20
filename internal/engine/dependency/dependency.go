@@ -42,14 +42,18 @@
 //     composer.json beside a composer.lock is covered by it; one without is
 //     counted as unsupported.
 //   - Cargo: Cargo.lock of lock version 1 to 4, from its [[package]] tables
-//     (cargo.go). A package of the crates.io registry, by its git index or
-//     its sparse index, is looked up; one from a git repository, another
-//     registry or no source (the project itself and the crates it has by
-//     path) is counted as not from a registry. The lock is read as the part
-//     of TOML Cargo writes it in; any other form is an error. A Cargo.toml
-//     is covered by a Cargo.lock in its folder or a folder above it (a
-//     workspace); one without is counted as unsupported. The manifest is
-//     not read.
+//     (cargo.go). A package whose source is one of the two Cargo writes for
+//     crates.io, its git index and its sparse index, is looked up; any other
+//     registry source on a host of the crates.io index is an error. One from
+//     a git repository, a registry on another host or no source (the project
+//     itself and the crates it has by path) is counted as not from a
+//     registry. The lock is read as the part of TOML Cargo writes it in; any
+//     other form is an error. A Cargo.toml is covered by the Cargo.lock
+//     beside it; or, when it declares no [workspace] itself, by the lock
+//     beside the nearest Cargo.toml above it that declares [workspace] with
+//     no "exclude". That is the one fact read from a manifest
+//     (cargoWorkspace); one where it cannot be told for sure covers nothing.
+//     Every other Cargo.toml is counted as unsupported.
 //
 // The yarn, pnpm and npm readers are read line by line, in the form their
 // package manager writes. Another form is meant not to parse, so that it
@@ -97,7 +101,7 @@
 // Gemfile.lock, build.gradle, *.csproj and the like, matched
 // without case, and a lockfile it reads named in another case), each
 // package.json with no npm lockfile in its folder or a folder above it, each
-// Cargo.toml with no Cargo.lock in its folder or a folder above it, and
+// Cargo.toml that no Cargo.lock covers (as above), and
 // each composer.json with no composer.lock beside it,
 // are counted as unsupported. When no lockfile was read and some are
 // unsupported, the engine fails: zero findings there would look clean. A
