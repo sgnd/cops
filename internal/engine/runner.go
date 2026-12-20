@@ -314,7 +314,8 @@ func ownCounts(in map[Count]int) (map[Count]int, bool) {
 // engine in name order, each engine's findings by ID and rule. A finding
 // that does not merge with one already in the set fails its engine and is
 // left out; the engine's other findings stay, so one engine cannot hide
-// another's findings by a clash.
+// another's findings by a clash. A finding whose places were cut at
+// finding.MaxLocations counts as capped for each engine that reported it.
 func mergeAll(runs []*job) *finding.Set {
 	set := &finding.Set{}
 	for _, ru := range runs {
@@ -331,6 +332,18 @@ func mergeAll(runs []*job) *finding.Set {
 			}
 		}
 		ru.findings = nil
+	}
+	// A finding whose places were cut at the cap is capped for each engine
+	// that reported it: the places it does not list were not shown.
+	for _, f := range set.List() {
+		if f.MoreLocations == 0 {
+			continue
+		}
+		for _, ru := range runs {
+			if ru.counts != nil && slices.Contains(f.Engines, ru.reg.spec.Name) {
+				ru.counts[CountCapped]++
+			}
+		}
 	}
 	return set
 }

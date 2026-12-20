@@ -15,7 +15,11 @@ var ErrDifferentID = errors.New("findings have different IDs")
 // give them. Only findings with the same, non-empty ID, kind and rule
 // merge. The result does not depend on the order of a and b:
 //
-//   - engines and locations: the union, sorted, each once;
+//   - engines: the union, sorted, each once;
+//   - locations: the union, sorted, each once, cut at MaxLocations; the
+//     places cut, and those either report did not list (MoreLocations),
+//     are counted in MoreLocations, so a place given twice past the cap
+//     may count twice;
 //   - severity, confidence, EPSS: the higher;
 //   - KEV: true if either says so;
 //   - reachable: yes if either says yes, else no if either says no, else
@@ -40,7 +44,7 @@ func Merge(a, b Finding) (Finding, error) {
 	}
 	m := a
 	m.Engines = union(a.Engines, b.Engines, cmp.Compare[string])
-	m.Locations = union(a.Locations, b.Locations, compareLocation)
+	m.Locations, m.MoreLocations = capPlaces(union(a.Locations, b.Locations, compareLocation), a.MoreLocations+b.MoreLocations)
 	m.Severity = max(a.Severity, b.Severity)
 	m.Confidence = max(a.Confidence, b.Confidence)
 	m.EPSS = max(a.EPSS, b.EPSS)
@@ -62,6 +66,40 @@ func union[T comparable](a, b []T, compare func(T, T) int) []T {
 	u = append(append(u, a...), b...)
 	slices.SortFunc(u, compare)
 	return slices.Compact(u)
+}
+
+// capPlaces keeps the first MaxLocations of places, which are sorted, and
+// counts the rest on more.
+func capPlaces(places []Location, more int) ([]Location, int) {
+	if len(places) > MaxLocations {
+		more += len(places) - MaxLocations
+		places = slices.Clone(places[:MaxLocations])
+	}
+	return places, more
+}
+
+// addPlaces adds places to have and keeps the first MaxLocations, as Merge
+// does, and counts the rest on more. have is sorted, holds each place once
+// and belongs to the caller: it is changed in place, so adding to a
+// finding at the cap costs the same however many places came before.
+func addPlaces(have []Location, more int, places []Location) ([]Location, int) {
+	places = slices.Clone(places)
+	slices.SortFunc(places, compareLocation)
+	for _, l := range slices.Compact(places) {
+		i, found := slices.BinarySearchFunc(have, l, compareLocation)
+		switch {
+		case found:
+		case i == MaxLocations:
+			more++
+		default:
+			have = slices.Insert(have, i, l)
+			if len(have) > MaxLocations {
+				have = have[:MaxLocations]
+				more++
+			}
+		}
+	}
+	return have, more
 }
 
 func compareLocation(a, b Location) int {

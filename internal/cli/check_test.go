@@ -172,6 +172,18 @@ func TestCheckUsageErrors(t *testing.T) {
 	}
 }
 
+// A finding whose places were cut at the cap says how many it does not list.
+func TestTextSaysHowManyPlacesAreNotListed(t *testing.T) {
+	d := checkData{Findings: []finding.Finding{{Title: "t", Locations: []finding.Location{{File: "a"}}, MoreLocations: 7}}}
+	if !strings.Contains(d.text(), "and 7 more places, not listed") {
+		t.Errorf("the text does not say what it left out:\n%s", d.text())
+	}
+	d.Findings[0].MoreLocations = 0
+	if strings.Contains(d.text(), "more places") {
+		t.Errorf("the text names places it did leave out:\n%s", d.text())
+	}
+}
+
 // Text from what is scanned cannot steer the terminal.
 func TestCleanTakesOutWhatDoesNotPrint(t *testing.T) {
 	d := checkData{Findings: []finding.Finding{{Title: "t\x1b[1m", Fix: "f\x1b[1m",

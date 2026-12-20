@@ -217,6 +217,9 @@ func (d checkData) text() string {
 		for _, l := range f.Locations {
 			fmt.Fprintf(&b, "         at %s\n", clean(place(l)))
 		}
+		if f.MoreLocations > 0 {
+			fmt.Fprintf(&b, "         and %d more places, not listed\n", f.MoreLocations)
+		}
 		if f.Fix != "" {
 			fmt.Fprintf(&b, "         fix: %s\n", clean(f.Fix))
 		}

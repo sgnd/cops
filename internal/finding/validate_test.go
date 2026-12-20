@@ -60,3 +60,24 @@ func TestErrorsDoNotRepeatTheInput(t *testing.T) {
 		}
 	}
 }
+
+// A finding lists at most MaxLocations places, and counts more only when
+// it lists that many.
+func TestValidateChecksTheCapOfPlaces(t *testing.T) {
+	f := placed(t, "x", 1, MaxLocations+1)
+	if f.Validate() == nil {
+		t.Error("Validate took more places than the cap")
+	}
+	f = placed(t, "x", 1, MaxLocations)
+	f.MoreLocations = 2
+	if err := f.Validate(); err != nil {
+		t.Errorf("a capped finding was refused: %v", err)
+	}
+	for _, more := range []int{-1, 1} {
+		f := sample(t, "x")
+		f.MoreLocations = more
+		if f.Validate() == nil {
+			t.Errorf("Validate took %d more places beside %d listed", more, len(f.Locations))
+		}
+	}
+}

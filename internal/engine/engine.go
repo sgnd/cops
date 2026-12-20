@@ -79,7 +79,7 @@ const (
 	CountTooLarge    Count = "too_large"    // files over the size limit, not read
 	CountBinary      Count = "binary"       // binary files, not checked
 	CountNotRegular  Count = "not_regular"  // links, devices and the like, not read
-	CountCapped      Count = "capped"       // findings over a cap, not reported
+	CountCapped      Count = "capped"       // findings over a cap, not reported, and findings whose places past a cap are not listed
 	CountAllowed     Count = "allowed"      // matches, or files, an allowlist let through
 	CountIgnored     Count = "ignored"      // findings an ignore file dropped
 	CountIgnoreOther Count = "ignore_other" // lines of an ignore file that did not apply

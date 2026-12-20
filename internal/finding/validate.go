@@ -17,7 +17,8 @@ var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 //
 // Every finding: an ID of 64 hex characters, a kind from the list, a set
 // severity and confidence, a known status and reachable answer, an EPSS
-// between 0 and 1, every file a clean path relative to the scan root, every
+// between 0 and 1, at most MaxLocations places and more_locations only
+// beside that many, every file a clean path relative to the scan root, every
 // commit 40 hex characters, and
 // engine names of lowercase letters, digits, dots,
 // dashes and underscores.
@@ -50,6 +51,9 @@ func (f Finding) Validate() error {
 	}
 	if math.IsNaN(f.EPSS) || f.EPSS < 0 || f.EPSS > 1 {
 		return errors.New("finding: epss is not between 0 and 1")
+	}
+	if len(f.Locations) > MaxLocations || f.MoreLocations < 0 || f.MoreLocations > 0 && len(f.Locations) < MaxLocations {
+		return errors.New("finding: the places are more than the cap, or more_locations does not fit them")
 	}
 	for _, l := range f.Locations {
 		if l.Commit != "" && !commitRe.MatchString(l.Commit) {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -43,7 +44,7 @@ func TestFindingJSONFields(t *testing.T) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"id", "kind", "rule", "severity", "confidence", "engines", "cve", "cwe", "location", "title", "fix", "reachable", "epss", "kev", "status", "first_seen", "last_seen", "owasp"}
+	want := []string{"id", "kind", "rule", "severity", "confidence", "engines", "cve", "cwe", "location", "title", "fix", "reachable", "epss", "kev", "status", "first_seen", "last_seen", "owasp", "more_locations"}
 	var got []string
 	for k := range m {
 		got = append(got, k)
@@ -314,6 +315,98 @@ func TestSet(t *testing.T) {
 	}
 	if err := s.Add(Finding{}); err == nil {
 		t.Error("Add took a finding without an ID")
+	}
+}
+
+// placed is sample with n places, by line from first on.
+func placed(t *testing.T, engine string, first, n int) Finding {
+	t.Helper()
+	f := sample(t, engine)
+	f.Locations = nil
+	for i := range n {
+		f.Locations = append(f.Locations, Location{File: "go.sum", Line: first + i})
+	}
+	return f
+}
+
+// Merge lists at most MaxLocations places, the first in order, and counts
+// the rest, whichever report comes first.
+func TestMergeCapsThePlaces(t *testing.T) {
+	a, b := placed(t, "x", 1, 600), placed(t, "y", 601, 600)
+	got, err := Merge(a, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Locations) != MaxLocations || got.Locations[MaxLocations-1].Line != MaxLocations || got.MoreLocations != 1200-MaxLocations {
+		t.Errorf("%d places to line %d, %d more; want %d, %d more", len(got.Locations), got.Locations[len(got.Locations)-1].Line, got.MoreLocations, MaxLocations, 1200-MaxLocations)
+	}
+	if back, _ := Merge(b, a); !reflect.DeepEqual(back, got) {
+		t.Error("Merge(b, a) differs from Merge(a, b)")
+	}
+	if err := got.Validate(); err != nil {
+		t.Errorf("a capped finding is not valid: %v", err)
+	}
+	// The places each report did not list are counted on.
+	c := placed(t, "z", 5000, 1)
+	c.Locations = append(c.Locations, got.Locations[:MaxLocations-1]...)
+	c.MoreLocations = 7
+	more, err := Merge(got, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(more.Locations) != MaxLocations || more.MoreLocations != got.MoreLocations+7+1 {
+		t.Errorf("%d places, %d more; want %d, %d more", len(more.Locations), more.MoreLocations, MaxLocations, got.MoreLocations+8)
+	}
+}
+
+// A set keeps at most MaxLocations places of a finding, the first in order,
+// however the places come, and counts the rest.
+func TestSetCapsThePlaces(t *testing.T) {
+	var s Set
+	for line := MaxLocations + 5; line >= 1; line-- {
+		if err := s.Add(placed(t, "x", line, 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Add(placed(t, "x", 3, 1)); err != nil { // a place it has
+		t.Fatal(err)
+	}
+	got, _ := s.Get(sample(t, "x").ID)
+	if len(got.Locations) != MaxLocations || got.Locations[0].Line != 1 || got.Locations[MaxLocations-1].Line != MaxLocations || got.MoreLocations != 5 {
+		t.Errorf("%d places, %d more; want lines 1 to %d, 5 more", len(got.Locations), got.MoreLocations, MaxLocations)
+	}
+	// One report with more places than the cap is cut on its own.
+	var one Set
+	if err := one.Add(placed(t, "x", 1, MaxLocations+3)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := one.Get(sample(t, "x").ID); len(got.Locations) != MaxLocations || got.MoreLocations != 3 {
+		t.Errorf("one report: %d places, %d more", len(got.Locations), got.MoreLocations)
+	}
+}
+
+// Adding a place to a finding at the cap costs the same however many
+// places came before: the bytes it allocates do not grow with them.
+func TestSetAddPastTheCapDoesNotGrow(t *testing.T) {
+	var s Set
+	if err := s.Add(placed(t, "x", 1_000_000, MaxLocations)); err != nil {
+		t.Fatal(err)
+	}
+	const adds = 2000
+	adding := make([]Finding, adds)
+	for i := range adding {
+		adding[i] = placed(t, "x", 1_000_000-1-i, 1) // each sorts first
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for _, f := range adding {
+		if err := s.Add(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runtime.ReadMemStats(&after)
+	if per := (after.TotalAlloc - before.TotalAlloc) / adds; per > 16<<10 {
+		t.Errorf("one Add past the cap allocates %d bytes, want at most 16 KiB", per)
 	}
 }
 
