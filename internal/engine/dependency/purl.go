@@ -6,11 +6,12 @@ import "strings"
 // specification: pkg:golang/<module path>@<version> and
 // pkg:npm/<name>@<version>, or pkg:npm/%40<scope>/<name>@<version> for a
 // scoped name; pkg:maven/<group>/<artifact>@<version>,
-// pkg:pypi/<name>@<version> and pkg:composer/<vendor>/<name>@<version>. Each
-// segment is percent-encoded. The name and version have passed the checks of
-// the lockfile readers. A Go module path and a Maven group and artifact keep
-// their case, as they are case-sensitive; an npm, PyPI and Packagist name is
-// lowercased, as the specification asks.
+// pkg:pypi/<name>@<version>, pkg:composer/<vendor>/<name>@<version> and
+// pkg:cargo/<name>@<version>. Each segment is percent-encoded. The name and
+// version have passed the checks of the lockfile readers. A Go module path, a
+// Maven group and artifact and a crate name keep their case, as they are
+// case-sensitive; an npm, PyPI and Packagist name is lowercased, as the
+// specification asks.
 func purlOf(ecosystem, name, ver string) string {
 	var segs []string
 	sep := "/"
@@ -27,6 +28,8 @@ func purlOf(ecosystem, name, ver string) string {
 	case ecosystemPackagist:
 		typ = "composer"
 		name = strings.ToLower(name)
+	case ecosystemCratesIO:
+		typ = "cargo"
 	}
 	for _, s := range strings.Split(name, sep) {
 		segs = append(segs, escapePURL(s))

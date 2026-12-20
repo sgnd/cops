@@ -697,3 +697,209 @@ func TestScanWrapperLinkedOutOfTheRoot(t *testing.T) {
 		}
 	}
 }
+
+const advCrates = `{"id": "RUSTSEC-2099-0001", "aliases": ["CVE-2099-0301"], "summary": "Fake flaw in fake-crate",
+	  "database_specific": {"severity": "HIGH"},
+	  "affected": [{"package": {"ecosystem": "crates.io", "name": "fake-crate"},
+	    "ranges": [{"type": "SEMVER", "events": [{"introduced": "0.0.0-0"}, {"fixed": "1.4.2"}]}]}]}`
+
+// cratesLock is a Cargo.lock with one crate that advCrates covers (1.4.1), one
+// it does not, the project itself and a crate from git.
+const cratesLock = "version = 4\n\n" +
+	"[[package]]\nname = \"fake-app\"\nversion = \"0.1.0\"\ndependencies = [\"fake-crate\", \"fake-fixed\"]\n\n" +
+	"[[package]]\nname = \"fake-crate\"\nversion = \"1.4.1\"\nsource = \"" + cratesSparse + "\"\n\n" +
+	"[[package]]\nname = \"fake-fixed\"\nversion = \"1.0.0\"\nsource = \"" + cratesGit + "\"\n\n" +
+	"[[package]]\nname = \"fake-git\"\nversion = \"1.0.0\"\nsource = \"git+https://git.example.invalid/fake.git#abc\"\n"
+
+func cratesPack(t *testing.T) string {
+	t.Helper()
+	pack := t.TempDir()
+	write(t, pack, "crates.json", advCrates)
+	return pack
+}
+
+func TestScanReadsCargoLock(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "app/Cargo.toml", "[package]\nname = \"fake-app\"\n\n[workspace]\nmembers = [\"crates/member\"]\n")
+	write(t, root, "app/Cargo.lock", cratesLock)
+	write(t, root, "app/crates/member/Cargo.toml", "[package]\nname = \"fake-member\"\n") // a member: the lock of its workspace is above it
+	write(t, root, "lone/Cargo.toml", "[package]\nname = \"fake-lone\"\n")                // no lock
+	fs, sum := scan(t, New(Config{Pack: cratesPack(t)}), root)
+	if len(fs) != 1 {
+		t.Fatalf("%d findings, want 1: %v", len(fs), fs)
+	}
+	f := fs[0]
+	if err := f.Validate(); err != nil {
+		t.Errorf("finding not valid: %v", err)
+	}
+	wantID, _ := finding.ID(finding.KindDependency, "RUSTSEC-2099-0001", "app/Cargo.lock", "crates.io\x00fake-crate\x001.4.1\x00RUSTSEC-2099-0001")
+	if want := []finding.Location{{File: "app/Cargo.lock", Package: "fake-crate", Version: "1.4.1"}}; !slices.Equal(f.Locations, want) ||
+		f.ID != wantID || f.Rule != "RUSTSEC-2099-0001" || f.CVE != "CVE-2099-0301" || f.Severity != finding.SeverityHigh ||
+		f.Fix != "upgrade to 1.4.2 or later" || f.Title != "Fake flaw in fake-crate" {
+		t.Errorf("finding = %v", f)
+	}
+	// One lock read. The project and the crate from git are not from the
+	// registry. The manifest beside the lock and the one below it are covered
+	// by it; the one with no lock counts.
+	if sum.Files != 1 || sum.Packages != 2 || sum.NotRegistry != 2 || sum.Unsupported != 1 || sum.Unresolved != 0 {
+		t.Errorf("summary = %+v", sum)
+	}
+	res, err := New(Config{Pack: cratesPack(t)}).Run(context.Background(), engine.Target{Root: root})
+	if err != nil || res.Counts[engine.CountUnsupported] != 1 || res.Counts[engine.CountNotRegistry] != 2 || res.Counts[engine.CountPackages] != 2 {
+		t.Errorf("run counts = %v, %v", res.Counts, err)
+	}
+}
+
+// A Cargo.toml is covered by the Cargo.lock beside it, whatever it says; or,
+// when it declares no [workspace] itself, by the lock beside the nearest
+// manifest above it that declares [workspace] without "exclude". Every other
+// manifest counts as unsupported.
+func TestCargoManifestIsCoveredByALock(t *testing.T) {
+	const (
+		crate    = "[package]\nname = \"fake-crate\"\nversion = \"0.1.0\"\n"
+		members  = "[workspace]\nmembers = [\"a\", \"a/b\", \"m/*\"]\n"
+		excludes = "[workspace]\nmembers = [\"a\"]\nexclude = [\"x\"]\n"
+		inline   = "workspace = { members = [\"a\"] }\n"
+		dotted   = "workspace.members = [\"a\"]\n"
+	)
+	for name, c := range map[string]struct {
+		files map[string]string
+		want  int // manifests counted as unsupported
+	}{
+		"beside":                                {map[string]string{"Cargo.toml": crate, "Cargo.lock": cratesLock}, 0},
+		"beside, whatever the manifest says":    {map[string]string{"Cargo.toml": inline + "\x01", "Cargo.lock": cratesLock}, 0},
+		"a member one level down":               {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate}, 0},
+		"members one and two levels down":       {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate, "a/b/Cargo.toml": crate, "m/c/Cargo.toml": crate}, 0},
+		"a root that is a package too":          {map[string]string{"Cargo.toml": crate + members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate}, 0},
+		"a member with its own workspace":       {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate + "[workspace]\n"}, 1},
+		"a member with its own workspace, lock": {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate + "[workspace]\n", "a/Cargo.lock": cratesLock}, 0},
+		"a workspace with exclude":              {map[string]string{"Cargo.toml": excludes, "Cargo.lock": cratesLock, "a/Cargo.toml": crate, "x/Cargo.toml": crate}, 2},
+		"below a plain package":                 {map[string]string{"Cargo.toml": crate, "Cargo.lock": cratesLock, "a/Cargo.toml": crate}, 1},
+		"below a plain package, two down":       {map[string]string{"Cargo.toml": crate, "Cargo.lock": cratesLock, "a/b/Cargo.toml": crate}, 1},
+		"an inline workspace above":             {map[string]string{"Cargo.toml": inline, "Cargo.lock": cratesLock, "a/Cargo.toml": crate}, 1},
+		"a member that names its workspace":     {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate + "workspace = \"..\"\n"}, 1},
+		"names its workspace, a lock beside":    {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate + "workspace = \"..\"\n", "a/Cargo.lock": cratesLock}, 0},
+		"a dotted workspace above":              {map[string]string{"Cargo.toml": dotted, "Cargo.lock": cratesLock, "a/Cargo.toml": crate}, 1},
+		"an inline workspace in the member":     {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": inline + crate}, 1},
+		"a manifest above that is not valid":    {map[string]string{"Cargo.toml": members + "x = \"\n", "Cargo.lock": cratesLock, "a/Cargo.toml": crate}, 1},
+		"a member that is not valid":            {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate + "x = \"\n"}, 1},
+		"a manifest between that is not valid":  {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": "x = [\n", "a/b/Cargo.toml": crate}, 2},
+		"a plain package between":               {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate, "a/b/Cargo.toml": crate}, 0},
+		"a nested workspace between":            {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": "[workspace]\n", "a/b/Cargo.toml": crate}, 2},
+		"a stale lock between":                  {map[string]string{"a/Cargo.lock": cratesLock, "a/b/Cargo.toml": crate}, 1},
+		"a stale lock between, workspace above": {map[string]string{"Cargo.toml": members, "a/Cargo.lock": cratesLock, "a/b/Cargo.toml": crate}, 2},
+		"a workspace above without a lock":      {map[string]string{"Cargo.toml": members, "a/Cargo.toml": crate, "z/Cargo.lock": cratesLock}, 2},
+		"a lock below":                          {map[string]string{"a/Cargo.toml": crate, "a/b/Cargo.lock": cratesLock}, 1},
+		"a lock in a sibling":                   {map[string]string{"a/Cargo.toml": crate, "b/Cargo.lock": cratesLock}, 1},
+		"one covered, one not":                  {map[string]string{"a/Cargo.toml": crate, "a/Cargo.lock": cratesLock, "b/Cargo.toml": crate}, 1},
+		"in another case":                       {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "x/cargo.toml": crate}, 1},
+		"a lock in another case":                {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "x/Cargo.toml": crate, "x/cargo.lock": ""}, 1},
+	} {
+		root := t.TempDir()
+		for rel, content := range c.files {
+			write(t, root, rel, content)
+		}
+		_, sum := scan(t, New(Config{Pack: cratesPack(t)}), root)
+		if sum.Unsupported != c.want {
+			t.Errorf("%s: %d unsupported, want %d", name, sum.Unsupported, c.want)
+		}
+	}
+	// A workspace manifest above that is a link or too large is not read: the
+	// member below it is not covered. The manifest itself is, by its lock.
+	for name, put := range map[string]func(t *testing.T, root string){
+		"a link": func(t *testing.T, root string) {
+			elsewhere := t.TempDir()
+			write(t, elsewhere, "Cargo.toml", members)
+			if err := os.Symlink(filepath.Join(elsewhere, "Cargo.toml"), filepath.Join(root, "Cargo.toml")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"too large": func(t *testing.T, root string) { sparse(t, root, "Cargo.toml", 100<<20) },
+	} {
+		root := t.TempDir()
+		put(t, root)
+		write(t, root, "Cargo.lock", cratesLock)
+		write(t, root, "a/Cargo.toml", crate)
+		_, sum := scan(t, New(Config{Pack: cratesPack(t)}), root)
+		if sum.Unsupported != 1 || sum.NotRegular != 0 || sum.TooLarge != 0 {
+			t.Errorf("%s above: summary = %+v, want one unsupported and nothing skipped", name, sum)
+		}
+	}
+	// A manifest alone fails the engine: nothing was read, and zero findings
+	// would look clean.
+	root := t.TempDir()
+	write(t, root, "Cargo.toml", "[package]\nname = \"fake-app\"\n")
+	if _, _, err := New(Config{Pack: cratesPack(t)}).Scan(context.Background(), root); err != errUnsupported {
+		t.Errorf("a manifest and no lock = %v, want %v", err, errUnsupported)
+	}
+}
+
+// A Cargo.lock that cannot be read fails the scan, even where other
+// lockfiles were read: it is never taken for a lock with no packages.
+func TestCargoLockThatCannotBeReadFailsTheScan(t *testing.T) {
+	pack := t.TempDir()
+	write(t, pack, "crates.json", advCrates)
+	write(t, pack, "go.json", advGo)
+	for name, src := range map[string]string{
+		"not TOML":       "{\"packages\": []}\n",
+		"empty":          "",
+		"a new version":  "version = 5\n[[package]]\nname = \"fake-crate\"\nversion = \"1.4.1\"\nsource = \"" + cratesSparse + "\"\n",
+		"a bad version":  "[[package]]\nname = \"fake-crate\"\nversion = \"^1.4\"\nsource = \"" + cratesSparse + "\"\n",
+		"a package gone": "[[package]]\nname = \"fake-crate\"\nsource = \"" + cratesSparse + "\"\n",
+	} {
+		root := t.TempDir()
+		write(t, root, "go.mod", modApp)
+		write(t, root, "rust/Cargo.lock", src)
+		if fs, _, err := New(Config{Pack: pack}).Scan(context.Background(), root); err != errCargo || fs != nil {
+			t.Errorf("%s: Scan = %v, %v; want %v", name, fs, err, errCargo)
+		}
+	}
+}
+
+// A Cargo.lock over the size limit or a link is counted and not read; with
+// no other lockfile read, the scan fails.
+func TestCargoLockSkippedFails(t *testing.T) {
+	pack := cratesPack(t)
+	root := t.TempDir()
+	sparse(t, root, "Cargo.lock", 100<<20)
+	if _, _, err := New(Config{Pack: pack}).Scan(context.Background(), root); err != errSkipped {
+		t.Errorf("too large: %v, want %v", err, errSkipped)
+	}
+	root = t.TempDir()
+	target := filepath.Join(t.TempDir(), "Cargo.lock")
+	write(t, filepath.Dir(target), "Cargo.lock", cratesLock)
+	if err := os.Symlink(target, filepath.Join(root, "Cargo.lock")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := New(Config{Pack: pack}).Scan(context.Background(), root); err != errSkipped {
+		t.Errorf("a link: %v, want %v", err, errSkipped)
+	}
+	// Beside a lockfile that was read, the skipped one is counted.
+	root = t.TempDir()
+	write(t, root, "go.mod", modApp)
+	sparse(t, root, "rust/Cargo.lock", 100<<20)
+	goPack := t.TempDir()
+	write(t, goPack, "go.json", advGo)
+	_, sum := scan(t, New(Config{Pack: goPack}), root)
+	if sum.TooLarge != 1 || sum.Files != 1 {
+		t.Errorf("summary = %+v, want one too large and one read", sum)
+	}
+}
+
+// A pack with no advisory for crates.io, or one whose ecosystems leave it out,
+// fails the engine when a Cargo.lock was read: it could find nothing there.
+func TestCargoLockNeedsTheCratesIOData(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "Cargo.lock", cratesLock)
+	npmOnly := t.TempDir()
+	write(t, npmOnly, "a.json", advNPM)
+	if _, _, err := New(Config{Pack: npmOnly}).Scan(context.Background(), root); err != errPackEcosystem {
+		t.Errorf("a pack of npm only = %v, want %v", err, errPackEcosystem)
+	}
+	if _, _, err := New(Config{Pack: cratesPack(t), Ecosystems: []string{"Go", "npm", "Maven", "PyPI", "Packagist"}}).Scan(context.Background(), root); err != errPackEcosystem {
+		t.Errorf("ecosystems without crates.io = %v, want %v", err, errPackEcosystem)
+	}
+	if fs, _ := scan(t, New(Config{Pack: cratesPack(t), Ecosystems: []string{"crates.io"}}), root); len(fs) != 1 {
+		t.Errorf("with crates.io: %d findings, want 1", len(fs))
+	}
+}

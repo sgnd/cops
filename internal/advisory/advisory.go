@@ -63,6 +63,7 @@ var sources = []source{
 	{"Maven advisories (OSV)", "https://osv-vulnerabilities.storage.googleapis.com/Maven/all.zip", "osv/Maven.zip", 256 << 20, "Maven", osv("Maven")},
 	{"PyPI advisories (OSV)", "https://osv-vulnerabilities.storage.googleapis.com/PyPI/all.zip", "osv/PyPI.zip", 256 << 20, "PyPI", osv("PyPI")},
 	{"Packagist advisories (OSV)", "https://osv-vulnerabilities.storage.googleapis.com/Packagist/all.zip", "osv/Packagist.zip", 256 << 20, "Packagist", osv("Packagist")},
+	{"crates.io advisories (OSV)", "https://osv-vulnerabilities.storage.googleapis.com/crates.io/all.zip", "osv/crates.io.zip", 256 << 20, "crates.io", osv("crates.io")},
 	{"known exploited vulnerabilities (CISA)", "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json", "kev.json", 64 << 20, "",
 		func(_ context.Context, p string) (dependency.Tally, error) { return dependency.CheckKEV(p) }},
 	{"exploit scores (EPSS, FIRST)", "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz", "epss.csv.gz", 64 << 20, "", dependency.CheckEPSS},

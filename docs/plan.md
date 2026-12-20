@@ -34,11 +34,13 @@ There is no release yet. You build cops from source with Go and `make build`; th
 
 | Command | What it does today |
 |---|---|
-| `cops blue check` | Checks a folder, the current one unless you name another, for leaked secrets; packages with known vulnerabilities or reported malware, from the lockfiles and manifests of Go, npm, pnpm, Yarn, Maven, pip and Composer; Dockerfiles; GitHub Actions workflows; and GitLab CI files. With `--history` it also checks every version of every file in the git history and names the commit that held a secret. |
+| `cops blue check` | Checks a folder, the current one unless you name another, for leaked secrets; packages with known vulnerabilities or reported malware, from the lockfiles and manifests of Go, npm, pnpm, Yarn, Maven, pip, Composer and Cargo; Dockerfiles; GitHub Actions workflows; and GitLab CI files. With `--history` it also checks every version of every file in the git history and names the commit that held a secret. |
 | `cops update --data` | Fetches the public advisory data that packages are looked up in: OSV, the list of vulnerabilities known to be exploited (CISA), and exploit scores (EPSS). It downloads whole files, so nobody learns which packages you have. |
 | `cops red check HOST` | Asks the services on a short list of ports of one host what they are, one harmless question each, and a second one over TLS where the first gets no clear answer. It reports the services that should not be reachable, above all those that answer without a login. It tries no login, reads no data and changes nothing. |
 | `cops schema` | Lists every command with its safety tier. |
 
+- For Rust, a `Cargo.toml` is covered by the `Cargo.lock` beside it, or, when it declares no `[workspace]` itself and names no workspace elsewhere, by the lock beside the nearest `Cargo.toml` above it that declares `[workspace]` without `exclude`; any other `Cargo.toml` is not checked and fails the gate.
+- In a `Cargo.lock`, a crate counts as one of crates.io only by the two sources Cargo writes for it; any other source that names the crates.io index, and a source of a kind Cargo does not write, fails the gate.
 - A blue check makes no network call. Without advisory data on the machine it fetches none: the package check is skipped, and the gate fails and says how to get the data.
 - A red check of your own machine runs at once. For any other host, a person types the host name at the terminal to say the test is allowed. A program that runs cops gets `NEEDS_PERSON`, and nothing is sent.
 - The answer is one pass or fail: exit code 0 means passed, 9 failed. The gate fails on any secret, on a finding of severity high or critical, on a vulnerability known to be exploited, and on a kind that was asked for and could not be checked in full. A check that did not finish is never reported as clean.

@@ -15,6 +15,8 @@ func TestPURL(t *testing.T) {
 		{ecosystemPyPI, "fake-pkg", "1!2.0+local.1", "pkg:pypi/fake-pkg@1%212.0%2Blocal.1"},
 		{ecosystemPackagist, "fake-vendor/fake-pkg", "v1.2.3", "pkg:composer/fake-vendor/fake-pkg@v1.2.3"},
 		{ecosystemPackagist, "Fake-Vendor/Fake-Pkg", "1.2.3", "pkg:composer/fake-vendor/fake-pkg@1.2.3"},
+		{ecosystemCratesIO, "fake-crate", "1.2.3", "pkg:cargo/fake-crate@1.2.3"},
+		{ecosystemCratesIO, "Fake_Crate", "2.0.0-rc.1+build.5", "pkg:cargo/Fake_Crate@2.0.0-rc.1%2Bbuild.5"},
 	} {
 		if got := purlOf(c.eco, c.name, c.ver); got != c.want {
 			t.Errorf("purlOf(%s, %s, %s) = %s, want %s", c.eco, c.name, c.ver, got, c.want)

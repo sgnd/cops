@@ -82,6 +82,50 @@ func TestPackagistAdvisoryUsesComposerOrderAndLowerCaseNames(t *testing.T) {
 	}
 }
 
+// crates.io orders versions as Cargo does, by semantic versioning: the
+// ordering rules of semver.org (item 11) decide, with build metadata left
+// out. A range of type SEMVER or ECOSYSTEM is read the same way, and so is a
+// list of versions.
+func TestCratesIOAdvisoryRangesUseSemverOrder(t *testing.T) {
+	const name = "fake-crate"
+	for _, typ := range []string{"SEMVER", "ECOSYSTEM"} {
+		src := `{"id": "RUSTSEC-2099-0001", "affected": [{"package": {"ecosystem": "crates.io", "name": "` + name + `"},
+		  "ranges": [{"type": "` + typ + `", "events": [{"introduced": "1.0.0-alpha.1"}, {"fixed": "1.0.0-rc.1"}, {"introduced": "2.0.0"}, {"last_affected": "2.1.0"}]}]}]}`
+		for ver, want := range map[string]bool{
+			"0.9.9": false, "1.0.0-alpha": false, "1.0.0-alpha.1": true, "1.0.0-alpha.beta": true, "1.0.0-beta": true,
+			"1.0.0-beta.2": true, "1.0.0-beta.11": true, "1.0.0-rc.1": false, "1.0.0-rc.1+build.5": false, "1.0.0": false,
+			"1.0.0-beta.2+exp.sha.5114f85": true, "1.9.0": false, "2.0.0-rc.1": false, "2.0.0": true, "2.0.0+build.1": true,
+			"2.1.0": true, "2.1.0+build.1": true, "2.1.1": false, "10.0.0": false,
+		} {
+			if got, _ := affectedBy(t, src, ecosystemCratesIO, name, ver); got != want {
+				t.Errorf("%s range, %s: covered = %v, want %v", typ, ver, got, want)
+			}
+		}
+	}
+	// A range that starts at 0.0.0-0, the lowest version in the order, and a
+	// list of versions beside it.
+	const src = `{"id": "RUSTSEC-2099-0002", "affected": [{"package": {"ecosystem": "crates.io", "name": "fake-crate"},
+	  "ranges": [{"type": "SEMVER", "events": [{"introduced": "0.0.0-0"}, {"fixed": "0.3.1"}]}], "versions": ["1.5.0", "1.6.0-pre.1"]}]}`
+	for ver, want := range map[string]bool{
+		"0.0.0-0": true, "0.0.0": true, "0.3.0": true, "0.3.1": false, "0.3.1-rc.1": true, "1.5.0": true, "1.5.0+build.1": true,
+		"1.5.1": false, "1.6.0-pre.1": true, "1.6.0-pre.2": false,
+	} {
+		if got, _ := affectedBy(t, src, ecosystemCratesIO, name, ver); got != want {
+			t.Errorf("list, %s: covered = %v, want %v", ver, got, want)
+		}
+	}
+	if _, fix := affectedBy(t, src, ecosystemCratesIO, name, "0.2.0"); fix != "0.3.1" {
+		t.Errorf("fix = %q, want 0.3.1", fix)
+	}
+}
+
+// The names of crates.io are compared as the lock writes them.
+func TestCratesIONamesAreAsGiven(t *testing.T) {
+	if got := normalizeName(ecosystemCratesIO, "Fake_Crate-X"); got != "Fake_Crate-X" {
+		t.Errorf("normalizeName = %q", got)
+	}
+}
+
 // An entry whose version is out of shape for its ecosystem is broken, as one
 // of Go or npm is, and its text is not kept.
 func TestExtAdvisoryOutOfShapeIsBroken(t *testing.T) {
