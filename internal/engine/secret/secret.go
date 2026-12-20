@@ -32,16 +32,17 @@
 // files that are not regular, binary files (a NUL byte in the first 8000
 // bytes, whatever their size) and other files over the size limit. A link
 // whose target is out of the scan root is counted apart (out_of_root), as
-// what it points to is checked nowhere. A file whose name says it holds
-// text (source, configuration, environment files, keys) is never binary: a
-// NUL byte in it is counted unreadable. Text in UTF-16, with or without a
-// byte-order mark, is checked twice, decoded and as it is, unless the
-// decoded text has U+0000 in its first 8000 bytes: then it is counted
-// unreadable. A file that starts with the byte-order mark of UTF-32 is
-// counted unsupported. UTF-8 loses its byte-order mark. For every rule a
-// file goes
-// through the keywords (case-insensitive, any one), then the path and the
-// regex, then the entropy, then the allowlists. Line numbers start at 1; a
+// what it points to is checked nowhere. A global path allowlist is asked
+// first: a file or a link it skips is counted allowed. A file whose name
+// says it holds text (source, configuration, environment files, keys) is
+// never binary: a NUL byte in it is counted unreadable. Text in UTF-16,
+// with or without a byte-order mark, is checked twice, decoded and as it
+// is, unless the decoded text has U+0000 in its first 8000 bytes: then it
+// is counted unreadable. A file that starts with the byte-order mark of
+// UTF-32 is counted unsupported. UTF-8 loses its byte-order mark. For
+// every rule a file goes through the keywords (case-insensitive, any one),
+// then the path and the regex, then the entropy, then the allowlists.
+// Line numbers start at 1; a
 // rule with only a path reports line 1. The findings of one rule in one
 // file are capped after those filters, so dropped matches cannot use up
 // the cap; a file with more than 100,000 matches of one rule fails the
@@ -187,7 +188,7 @@ type Summary struct {
 	Unsupported int `json:"unsupported"`  // text in UTF-32, not checked
 	OutOfRoot   int `json:"out_of_root"`  // links whose target is out of the scan root, not followed
 	Capped      int `json:"capped"`       // findings over the cap of a rule in a file
-	Allowed     int `json:"allowed"`      // matches, and files by path, an allowlist let through
+	Allowed     int `json:"allowed"`      // matches, and files and links by path, an allowlist let through
 	Ignored     int `json:"ignored"`      // findings .gitleaksignore dropped
 	IgnoreOther int `json:"ignore_other"` // .gitleaksignore lines for history or not understood
 	UnknownKeys int `json:"unknown_keys"` // keys of the rule file that were ignored

@@ -80,6 +80,17 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 			}
 			return nil
 		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return errPath
+		}
+		rel = filepath.ToSlash(rel)
+		// The skip rules come first, so a link they skip is allowed as a
+		// file there is, wherever it points.
+		if e.rules.skipsFile(rel) {
+			sum.Allowed++
+			return nil
+		}
 		if !d.Type().IsRegular() {
 			if d.Type()&fs.ModeSymlink != 0 && tree.outOf(p) {
 				sum.OutOfRoot++
@@ -88,11 +99,7 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 			}
 			return nil
 		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return errPath
-		}
-		return e.scanFile(ctx, p, filepath.ToSlash(rel), d, s)
+		return e.scanFile(ctx, p, rel, d, s)
 	})
 	if walkErr != nil {
 		if cerr := ctx.Err(); cerr != nil {
@@ -216,12 +223,9 @@ func (sum *Summary) notRead(head []byte, file string) {
 	}
 }
 
-// scanFile reads one file and adds its findings to set.
+// scanFile reads one file that the skip rules do not skip and adds its
+// findings to set.
 func (e *Engine) scanFile(ctx context.Context, p, rel string, d fs.DirEntry, s *tally) error {
-	if e.rules.skipsFile(rel) {
-		s.sum.Allowed++
-		return nil
-	}
 	info, err := d.Info()
 	if err != nil {
 		return errRead

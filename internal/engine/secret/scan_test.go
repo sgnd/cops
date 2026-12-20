@@ -195,6 +195,32 @@ func TestLinkOutOfTheRootIsCounted(t *testing.T) {
 	}
 }
 
+// A link that a global path allowlist skips is counted allowed, as a file
+// there is, wherever it points. A link out of the root that no allowlist
+// skips is still counted out of the root.
+func TestSkippedLinkIsAllowed(t *testing.T) {
+	outside := writeTree(t, map[string]string{"python": "x\n"})
+	root := writeTree(t, map[string]string{".venv/lib/a.txt": "clean\n", "a.txt": "clean\n"})
+	for target, link := range map[string]string{
+		filepath.Join(outside, "python"): ".venv/bin/python",
+		outside:                          ".venv/lib/home",
+		"a.txt":                          ".venv/lib/in",
+		filepath.Join(outside, "x"):      "out",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, link)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(root, filepath.FromSlash(link))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rules := "[allowlist]\npaths = ['''^\\.venv/''']\n" + testRules
+	_, sum := scan(t, Config{Rules: []byte(rules)}, root)
+	if want := (Summary{Files: 1, Allowed: 4, OutOfRoot: 1}); sum != want {
+		t.Errorf("summary %+v, want %+v", sum, want)
+	}
+}
+
 func TestFindingsPerRulePerFileAreCapped(t *testing.T) {
 	var b strings.Builder
 	for _, n := range []string{"0001", "0002", "0003", "0004", "0005"} {
