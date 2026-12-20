@@ -334,6 +334,44 @@ func TestSkippedLinkIsAllowed(t *testing.T) {
 	}
 }
 
+// A folder with a regular pyvenv.cfg file at its top is a Python virtual
+// environment: it is not walked, and counted once as allowed. The name of
+// the folder does not decide, and a pyvenv.cfg that is a link is no marker.
+func TestPythonVirtualEnvironmentIsSkipped(t *testing.T) {
+	outside := writeTree(t, map[string]string{"python": "x\n"})
+	root := writeTree(t, map[string]string{
+		".venv/pyvenv.cfg":      "home = /usr/bin\n",
+		".venv/lib/site.py":     tok("0001"),
+		"venv/lib/site.py":      "x = 1\n",
+		"real.cfg":              "home = /usr/bin\n",
+		"env2/lib/site.py":      tok("0002"),
+		"src/pyvenv.cfg.d/a.py": "x = 1\n",
+	})
+	for target, link := range map[string]string{
+		filepath.Join(outside, "python"):  ".venv/bin/python",
+		filepath.Join(outside, "python2"): "venv/bin/python",
+		filepath.Join("..", "real.cfg"):   "env2/pyvenv.cfg",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, filepath.FromSlash(link))), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(root, filepath.FromSlash(link))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fs, sum := scan(t, testCfg, root)
+	if got, want := where(fs), []string{"test-token@env2/lib/site.py:1"}; !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+	if want := (Summary{Files: 4, Allowed: 1, OutOfRoot: 1, NotRegular: 1}); sum != want {
+		t.Errorf("summary %+v, want %+v", sum, want)
+	}
+	// The scan root itself is walked, even when it is a virtual environment.
+	if fs, _ := scan(t, testCfg, filepath.Join(root, ".venv")); len(fs) != 1 {
+		t.Errorf("a virtual environment as the root: found %v, want one finding", where(fs))
+	}
+}
+
 func TestFindingsPerRulePerFileAreCapped(t *testing.T) {
 	var b strings.Builder
 	for _, n := range []string{"0001", "0002", "0003", "0004", "0005"} {

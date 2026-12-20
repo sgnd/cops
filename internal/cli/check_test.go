@@ -458,6 +458,34 @@ func TestUTF16TextIsReadAndWhatIsNotReadIsNotAPass(t *testing.T) {
 	}
 }
 
+// A Python virtual environment, found by its pyvenv.cfg, is not scanned for
+// secrets, so its interpreter linked out of the folder does not fail the
+// gate. A folder named venv without pyvenv.cfg is no virtual environment.
+func TestVirtualEnvironmentPassesTheGate(t *testing.T) {
+	venv := func(marker bool) string {
+		files := map[string]string{"app.py": "print(1)\n", "venv/lib/site.py": "x = 1\n"}
+		if marker {
+			files["venv/pyvenv.cfg"] = "home = /usr/bin\n"
+		}
+		root := tree(t, files)
+		if err := os.MkdirAll(filepath.Join(root, "venv", "bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(t.TempDir(), "python"), filepath.Join(root, "venv", "bin", "python")); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	code, a, stdout := check(t, "blue", "check", "--only", "secret", venv(true))
+	if code != out.ExitOK || !a.Gate.Passed || !strings.Contains(stdout, "virtual environments") {
+		t.Errorf("with pyvenv.cfg: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+	code, a, stdout = check(t, "blue", "check", "--only", "secret", venv(false))
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) {
+		t.Errorf("without pyvenv.cfg: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+}
+
 func TestBlueCheckReadsTheGitHistory(t *testing.T) {
 	root := tree(t, map[string]string{"app.env": "T=" + fakeSecret() + "\n"})
 	gitIn(t, root, "init", "-q")

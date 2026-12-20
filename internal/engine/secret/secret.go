@@ -29,7 +29,9 @@
 //
 // The engine walks the folder without following symbolic links (a scan
 // root that is a link is refused) and skips the .git folder at the root,
-// files that are not regular, binary files (a NUL byte in the first 8000
+// each Python virtual environment below the root (a folder with a regular
+// file pyvenv.cfg at its top, counted once as allowed), files that are not
+// regular, binary files (a NUL byte in the first 8000
 // bytes, whatever their size) and other files over the size limit. A link
 // whose target is out of the scan root is counted apart (out_of_root), as
 // what it points to is checked nowhere. A global path allowlist is asked

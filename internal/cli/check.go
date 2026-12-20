@@ -182,6 +182,9 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, pl
 		if k.Kind == finding.KindSecret && k.Counts[engine.CountUnsupported] > 0 {
 			d.Notes = append(d.Notes, "secret: text files in UTF-32 are not read; save them as UTF-8 to check them")
 		}
+		if k.Kind == finding.KindSecret && k.Counts[engine.CountAllowed] > 0 {
+			d.Notes = append(d.Notes, "secret: Python virtual environments (a folder with pyvenv.cfg) are not scanned for secrets; they hold installed packages")
+		}
 		if k.Kind == finding.KindSecret && k.Counts[engine.CountOutOfRoot] > 0 {
 			d.Notes = append(d.Notes, "secret: some links point out of the folder; cops does not follow them, so what they point to was not checked")
 		}

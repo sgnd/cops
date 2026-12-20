@@ -78,6 +78,12 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 			if d.Name() == ".git" && filepath.Dir(p) == filepath.Clean(root) {
 				return fs.SkipDir
 			}
+			// A Python virtual environment holds installed packages, not
+			// the project's own files, and its interpreter links out of it.
+			if p != root && isVenv(p) {
+				sum.Allowed++
+				return fs.SkipDir
+			}
 			return nil
 		}
 		rel, err := filepath.Rel(root, p)
@@ -113,6 +119,13 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 		}
 	}
 	return s.set.List(), sum, nil
+}
+
+// isVenv says whether the folder dir is a Python virtual environment: it
+// holds a regular file pyvenv.cfg at its top. Its name does not decide.
+func isVenv(dir string) bool {
+	info, err := os.Lstat(filepath.Join(dir, "pyvenv.cfg"))
+	return err == nil && info.Mode().IsRegular()
 }
 
 // roots is the scan root as given and with its links resolved, each
