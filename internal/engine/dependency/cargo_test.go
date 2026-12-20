@@ -136,10 +136,6 @@ func TestCargoLockShapes(t *testing.T) {
 		"comments and blank lines":     {"# one\n\n  # two\n[[package]] # three\n" + crate + "source = \"" + cratesGit + "\" # four\n\n", []string{"fake-a@1.2.3"}, 0},
 		"spaces around":                {"version = 3\n\n[[ package ]]\n  name   =  \"fake-a\"\n\tversion\t=\t\"1.2.3\"\n source = \"" + cratesSparse + "\"\n", []string{"fake-a@1.2.3"}, 0},
 		"literal strings":              {"[[package]]\nname = 'fake-a'\nversion = '1.2.3'\nsource = '" + cratesSparse + "'\n", []string{"fake-a@1.2.3"}, 0},
-		"the index with .git":          {pkg("source = \"registry+https://github.com/rust-lang/crates.io-index.git\"\n"), []string{"fake-a@1.2.3"}, 0},
-		"the index in capitals":        {pkg("source = \"registry+https://GitHub.com/Rust-Lang/crates.io-index\"\n"), []string{"fake-a@1.2.3"}, 0},
-		"the sparse index, no slash":   {pkg("source = \"sparse+https://index.crates.io\"\n"), []string{"fake-a@1.2.3"}, 0},
-		"the sparse index, http":       {pkg("source = \"sparse+http://index.crates.io/\"\n"), nil, 1},
 		"another registry":             {pkg("source = \"registry+https://registry.example.invalid/index\"\n"), nil, 1},
 		"a path":                       {pkg("source = \"path+file:///tmp/fake\"\n"), nil, 1},
 		"no source":                    {pkg(""), nil, 1},
@@ -159,6 +155,84 @@ func TestCargoLockShapes(t *testing.T) {
 		got, s := lockPkgs(t, cargoPackages, c.src)
 		if !slices.Equal(got, c.want) || s.NotRegistry != c.other || s.Unresolved != 0 {
 			t.Errorf("%s: %v, %d not from the registry, %d unresolved; want %v, %d, 0", name, got, s.NotRegistry, s.Unresolved, c.want, c.other)
+		}
+	}
+}
+
+// The reader takes a package as one of crates.io only by the two sources Cargo
+// writes for it. Any other registry source on a host of the crates.io index,
+// or one whose host cannot be told, is an error for the file; a registry on
+// another host, git and a path are not from the registry.
+func TestCargoLockCratesIOSources(t *testing.T) {
+	const (
+		crates  = iota // a package of crates.io
+		other          // not from the registry
+		refused        // the file is an error
+	)
+	for _, c := range []struct {
+		src  string
+		want int
+	}{
+		{"registry+https://github.com/rust-lang/crates.io-index", crates},
+		{"sparse+https://index.crates.io/", crates},
+
+		{"registry+https://github.com/rust-lang/crates.io-index.git", refused},
+		{"registry+https://github.com/rust-lang/crates.io-index/", refused},
+		{"registry+https://github.com/rust-lang/crates.io-index/.", refused},
+		{"registry+https://GitHub.com/Rust-Lang/crates.io-index", refused},
+		{"registry+https://github.com/rust-lang/Crates.IO-Index", refused},
+		{"registry+https://github.com./rust-lang/crates.io-index", refused},
+		{"registry+https://github.com:443/rust-lang/crates.io-index", refused},
+		{"registry+https://user@github.com/rust-lang/crates.io-index", refused},
+		{"registry+http://github.com/rust-lang/crates.io-index", refused},
+		{"registry+git://github.com/rust-lang/crates.io-index", refused},
+		{"registry+ssh://git@github.com/rust-lang/crates.io-index", refused},
+		{"registry+https://github.com/rust-lang/fake/../crates.io-index", refused},
+		{"registry+https://github.com//rust-lang//crates.io-index", refused},
+		{"registry+https://github.com/rust-lang/crates%2Eio-index", refused},
+		{"registry+https://github.com/rust-lang/crates.io-index?fake=1", refused},
+		{"registry+https://github.com/rust-lang/crates.io-index#fake", refused},
+		{"registry+https:github.com/rust-lang/crates.io-index", refused},
+		{"registry+https:\\\\github.com\\rust-lang\\crates.io-index", refused},
+		{"registry+https://%67ithub.com/rust-lang/crates.io-index", refused},
+		{"registry+https://ｇithub.com/rust-lang/crates.io-index", refused},
+		{"registry+https://index.crates.io/", refused},
+		{"sparse+https://index.crates.io", refused},
+		{"sparse+https://index.crates.io//", refused},
+		{"sparse+http://index.crates.io/", refused},
+		{"sparse+https://INDEX.crates.io/", refused},
+		{"sparse+https://index.crates.io./", refused},
+		{"sparse+https://index.crates.io:443/", refused},
+		{"sparse+https://user@index.crates.io/", refused},
+		{"sparse+https://index.crates.io/../", refused},
+		{"sparse+https://github.com/rust-lang/crates.io-index", refused},
+		{"registry+https://www.github.com/rust-lang/crates.io-index", refused},
+		{"sparse+https://static.crates.io/", refused},
+		{"registry+https://registry.example.invalid:x/index", refused},
+		{"registry+https://registry.example.invalid /index", refused},
+		{"sparse+not a place", refused},
+		{"registry+", refused},
+
+		{"registry+https://registry.example.invalid/index", other},
+		{"sparse+https://registry.example.invalid/index/", other},
+		{"sparse+https://user@registry.example.invalid:8443/index/", other},
+		{"registry+https://github.com/fake-org/fake-index", other},
+		{"registry+file:///tmp/fake-registry", other},
+		{"git+https://github.com/rust-lang/crates.io-index#0123456789abcdef0123456789abcdef01234567", other},
+		{"path+file:///tmp/fake", other},
+	} {
+		src := "[[package]]\nname = \"fake-a\"\nversion = \"1.2.3\"\nsource = '" + c.src + "'\n"
+		var s Summary
+		pkgs, err := cargoPackages([]byte(src), "Cargo.lock", &s)
+		got := other
+		switch {
+		case err != nil:
+			got = refused
+		case len(pkgs) == 1:
+			got = crates
+		}
+		if got != c.want || err != nil && err != errCargo || got == other && s.NotRegistry != 1 {
+			t.Errorf("%s: %v, %v, %d not from the registry; want %d", c.src, pkgs, err, s.NotRegistry, c.want)
 		}
 	}
 }

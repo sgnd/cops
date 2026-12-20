@@ -11,10 +11,10 @@ import (
 var errCargo = errors.New("dependency engine: a Cargo.lock file does not parse")
 
 const (
-	// The two addresses of the crates.io index, as a lock names them after
-	// "registry+" (the git index) and "sparse+" (the HTTP index).
-	cratesIOGit    = "https://github.com/rust-lang/crates.io-index"
-	cratesIOSparse = "https://index.crates.io"
+	// The two sources Cargo writes in a lock for a package of crates.io: by
+	// the git index and by the HTTP (sparse) index.
+	cratesIOGit    = "registry+https://github.com/rust-lang/crates.io-index"
+	cratesIOSparse = "sparse+https://index.crates.io/"
 
 	maxCargoName  = 255 // crates.io's own limit is lower; this bounds what is looked up
 	maxHeaderKeys = 2   // [[package]], [metadata] and [[patch.unused]] are the headers Cargo writes
@@ -39,20 +39,72 @@ func cargoName(n string) bool { return len(n) <= maxCargoName && cargoNameRe.Mat
 func cargoVersion(v string) bool { return len(v) <= maxVersionLen && cargoVersionRe.MatchString(v) }
 
 // cratesIOSource says whether the source of a package of a lock is the
-// crates.io registry, by either index. Cargo takes the address of an index
-// as one place when it differs only in a trailing "/", a ".git" and, for
-// GitHub, in capitals; so does this.
-func cratesIOSource(src string) bool {
-	canonical := func(u string) string {
-		return strings.TrimSuffix(strings.TrimRight(strings.ToLower(u), "/"), ".git")
+// crates.io registry. Only the two sources Cargo writes for it are. Any other
+// registry source ("registry+" or "sparse+") on a host of the crates.io index
+// is an error, and so is one whose host cannot be told: the reader does not
+// work out which addresses Cargo takes as the same index. Every other source
+// is not the registry.
+func cratesIOSource(src string) (bool, error) {
+	if src == cratesIOGit || src == cratesIOSparse {
+		return true, nil
 	}
-	if u, ok := strings.CutPrefix(src, "registry+"); ok {
-		return canonical(u) == cratesIOGit
+	u, ok := strings.CutPrefix(src, "registry+")
+	if !ok {
+		if u, ok = strings.CutPrefix(src, "sparse+"); !ok {
+			return false, nil
+		}
 	}
-	if u, ok := strings.CutPrefix(src, "sparse+"); ok {
-		return canonical(u) == cratesIOSparse
+	if host, path, known := registryHost(u); !known || cratesIOHost(host, path) {
+		return false, errCargo
 	}
-	return false
+	return false, nil
+}
+
+// cratesIOHost says whether host serves the crates.io index: a host of
+// crates.io, or one of GitHub with "crates.io-index" or an escape in its path.
+func cratesIOHost(host, path string) bool {
+	if host == "crates.io" || strings.HasSuffix(host, ".crates.io") {
+		return true
+	}
+	path = strings.ToLower(path)
+	return (host == "github.com" || strings.HasSuffix(host, ".github.com")) &&
+		(strings.Contains(path, "crates.io-index") || strings.Contains(path, "%"))
+}
+
+// registryHost splits the address of a registry into its host, in lower case
+// and without a final dot, and what follows the host. It is false when the
+// host cannot be told for sure: no "scheme://", a backslash (which Cargo reads
+// as a slash), an escape or a byte that is not a letter, digit, dot or "-" in
+// the host, a port that is not a number, or no host where the scheme is not
+// "file".
+func registryHost(u string) (host, rest string, ok bool) {
+	scheme, after, found := strings.Cut(u, "://")
+	if !found || scheme == "" || strings.ContainsRune(u, '\\') {
+		return "", "", false
+	}
+	if strings.Trim(strings.ToLower(scheme), "abcdefghijklmnopqrstuvwxyz0123456789+-.") != "" {
+		return "", "", false
+	}
+	end := strings.IndexAny(after, "/?#")
+	if end < 0 {
+		end = len(after)
+	}
+	authority, rest := after[:end], after[end:]
+	if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+		authority = authority[at+1:]
+	}
+	host, port, hasPort := strings.Cut(authority, ":")
+	if hasPort && (port == "" || strings.Trim(port, "0123456789") != "") {
+		return "", "", false
+	}
+	host = strings.TrimRight(strings.ToLower(host), ".")
+	if strings.Trim(host, "abcdefghijklmnopqrstuvwxyz0123456789.-") != "" {
+		return "", "", false
+	}
+	if host == "" && !strings.EqualFold(scheme, "file") {
+		return "", "", false
+	}
+	return host, rest, true
 }
 
 // cargoPackages reads a Cargo.lock file of lock version 1 (no "version"
@@ -76,8 +128,10 @@ func cratesIOSource(src string) bool {
 //     with no package, bytes that are not UTF-8 and control characters other
 //     than tab and a line break are an error.
 //
-// A package of crates.io is a package of the engine. One from another source
-// (a git repository, another registry, or none: the project itself and the
+// A package of crates.io, by one of the two sources Cargo writes for it, is a
+// package of the engine; any other registry source on a host of the crates.io
+// index is an error (cratesIOSource). One from another source (a git
+// repository, a registry on another host, or none: the project itself and the
 // crates it has by path) is not from a registry, and is counted as such. The
 // name and version of a crates.io package are checked for their shape: the
 // version is a semantic version without a "v" or leading zeros.
@@ -100,7 +154,14 @@ func cargoPackages(src []byte, file string, s *Summary) ([]Package, error) {
 		if e.name == nil || e.version == nil || *e.name == "" || *e.version == "" || e.source != nil && *e.source == "" {
 			return nil, errCargo
 		}
-		if e.source == nil || !cratesIOSource(*e.source) {
+		registry := false
+		if e.source != nil {
+			var err error
+			if registry, err = cratesIOSource(*e.source); err != nil {
+				return nil, err
+			}
+		}
+		if !registry {
 			s.NotRegistry++
 			continue
 		}
