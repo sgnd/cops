@@ -350,6 +350,11 @@ func TestMavenWrapperNamesTheMaven(t *testing.T) {
 		"another form":          {".mvn", "distributionUrl https://repo.example.invalid/fake-maven.zip\n", false},
 		"no url":                {".mvn", "wrapperVersion=3.3.2\n", true},
 		"above the nearer .mvn": {"../.mvn", url("repo.example.invalid", "4.0.0"), false},
+		// Properties.load drops a backslash before any other character, so
+		// the URL mvnw uses is not the one that is written.
+		"a backslash in the path": {".mvn", `distributionUrl=https://repo.example.invalid/mirror\x/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip` + "\n", false},
+		"a backslash in the host": {".mvn", `distributionUrl=https://repo\.example.invalid/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip` + "\n", false},
+		"an escaped equals sign":  {".mvn", `distributionUrl=https://repo.example.invalid/mirror\=x/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip` + "\n", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			files := map[string]string{"app/pom.xml": fakeXPom, "app/.mvn/maven.config": "-B\n"}
