@@ -51,8 +51,9 @@ func TestDefaultRulesSkipNearMisses(t *testing.T) {
 		"bearer not a jwt":      "Authorization: Bearer " + "FAKEopaqueTOKENnotREAL",
 		"jwt without header":    "token " + "ey" + "J" + fakeOf("authorization-bearer-jwt").body,
 		"sendgrid short part":   "SG" + "." + "FAKE" + "." + pad("FAKEtestVALUEnotREAL", 43, 'Z'),
-		"twilio upper case":     "A" + "C" + strings.ToUpper(fakeOf("twilio-sid").body[2:]),
-		"twilio low entropy":    "A" + "C" + strings.Repeat("0", 32),
+		"twilio account sid":    "TWILIO_SID = " + "A" + "C" + fakeOf("twilio-api-key-sid").body[2:],
+		"twilio upper case":     "S" + "K" + strings.ToUpper(fakeOf("twilio-api-key-sid").body[2:]),
+		"twilio low entropy":    "S" + "K" + strings.Repeat("0", 32),
 		"azure short key":       "Account" + "Key=" + pad("FAKE", 40, 'Z') + "==",
 	}
 	for name, text := range cases {

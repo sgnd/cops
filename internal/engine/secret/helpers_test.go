@@ -50,7 +50,7 @@ func fakes() []fake {
 		{"authorization-bearer-jwt", "Authorization: Bearer " + "ey" + "J",
 			"hbGciOiJub25lIn0." + "ey" + "JzdWIiOiJmYWtlIn0.FAKEsignatureNOTreal", ""},
 		{"sendgrid-api-key", "SG" + ".", pad("FAKEtestKEYnotREAL", 22, 'Z') + "." + pad("FAKEtestVALUEnotREAL", 43, 'Z'), ""},
-		{"twilio-sid", "", "A" + "C" + "0123456789abcdeffedcba9876543210", ""},
+		{"twilio-api-key-sid", "", "S" + "K" + "0123456789abcdeffedcba9876543210", ""},
 		{"azure-storage-account-key", "DefaultEndpointsProtocol=https;AccountName=fake;Account" + "Key=",
 			pad("FAKEtestKEYnotREAL", 86, 'Z') + "==", ";EndpointSuffix=core.windows.net"},
 	}
