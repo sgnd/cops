@@ -127,6 +127,17 @@ func TestGenericRuleKeepsRandomValues(t *testing.T) {
 	}
 }
 
+// A bearer JSON Web Token is found whatever its payload starts with: only
+// the header is sure to be JSON that starts with {".
+func TestBearerTokenPayloadMayBeAnyBase64(t *testing.T) {
+	line := `-H "Authorization: Bearer ` + "ey" + "J" + "hbGciOiJub25lIn0.FAKEpayloadNOTjson.FAKEsignatureNOTreal" + `"`
+	root := writeTree(t, map[string]string{"a.sh": line + "\n"})
+	fs, _ := scan(t, Config{}, root)
+	if got := where(fs); !slices.Equal(got, []string{"authorization-bearer-jwt@a.sh:1"}) {
+		t.Errorf("found %v", got)
+	}
+}
+
 // The fake GitHub token must not carry a valid checksum: its last six
 // characters are not the base-62 CRC-32 of the rest, so it cannot be a
 // live token.
