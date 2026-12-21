@@ -200,19 +200,12 @@ func TestErrorCodesAreTheContract(t *testing.T) {
 			t.Errorf("the case of %s gives %q", w, got[w])
 		}
 	}
-	b, err := os.ReadFile("../../README.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, w := range want {
-		if !strings.Contains(string(b), "`"+w+"`") {
-			t.Errorf("README.md does not name %s", w)
-		}
-	}
+	readmeNames(t, "Names in the answer", want...)
 }
 
-// stableSection returns the section of the README on what v1.0.0 keeps
-// stable.
+// stableSection returns the table of the README section on what v1.0.0
+// keeps stable. It stops before the list of what is experimental, so a name
+// moved to that list is no longer found.
 func stableSection(t *testing.T) string {
 	t.Helper()
 	b, err := os.ReadFile("../../README.md")
@@ -224,17 +217,34 @@ func stableSection(t *testing.T) string {
 		t.Fatal("README.md has no section on what v1.0.0 keeps stable")
 	}
 	section, _, _ = strings.Cut(section, "\n## ")
+	section, _, ok = strings.Cut(section, "\nExperimental, and may change")
+	if !ok {
+		t.Fatal("README.md has no list of what is experimental after what v1.0.0 keeps stable")
+	}
 	return section
 }
 
-// readmeNames fails for every name that the section of the README on what
-// v1.0.0 keeps stable does not give as a code span.
-func readmeNames(t *testing.T, names ...string) {
+// stableRow returns the row of that table whose first cell is part.
+func stableRow(t *testing.T, part string) string {
 	t.Helper()
-	section := stableSection(t)
+	for _, l := range strings.Split(stableSection(t), "\n") {
+		if strings.HasPrefix(l, "| "+part+" |") {
+			return l
+		}
+	}
+	t.Fatalf("the table of what v1.0.0 keeps stable has no row %q", part)
+	return ""
+}
+
+// readmeNames fails for every name that the row of the README table on what
+// v1.0.0 keeps stable does not give as a code span. A name in another row
+// does not count, so a row that is deleted fails its tests.
+func readmeNames(t *testing.T, part string, names ...string) {
+	t.Helper()
+	row := stableRow(t, part)
 	for _, n := range names {
-		if !strings.Contains(section, "`"+n+"`") {
-			t.Errorf("README.md does not name %s as stable", n)
+		if !strings.Contains(row, "`"+n+"`") {
+			t.Errorf("README.md does not name %s in the row %q of what v1.0.0 keeps stable", n, part)
 		}
 	}
 }
@@ -249,7 +259,7 @@ func TestReadmeNamesTheFieldsOfAPlace(t *testing.T) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		t.Fatal(err)
 	}
-	readmeNames(t, slices.Sorted(maps.Keys(m))...)
+	readmeNames(t, "The data of a check", slices.Sorted(maps.Keys(m))...)
 }
 
 // The answer of schema keeps its fields. scope and area are left out for a
@@ -260,17 +270,17 @@ func TestSchemaAnswerKeepsItsFields(t *testing.T) {
 		"data.commands[].command string", "data.commands[].scope string", "data.commands[].area string",
 		"data.commands[].verb string", "data.commands[].tier string", "data.commands[].built bool",
 	})
-	readmeNames(t, "commands[]", "command", "scope", "area", "verb", "tier", "built")
+	readmeNames(t, "The data of `cops schema`", "commands[]", "command", "scope", "area", "verb", "tier", "built")
 	var tiers []string
 	for tier := TierRead; tier <= TierPerson; tier++ {
 		tiers = append(tiers, tier.String())
 	}
-	readmeNames(t, tiers...)
+	readmeNames(t, "The data of `cops schema`", tiers...)
 }
 
 func TestVersionAnswerKeepsItsFields(t *testing.T) {
 	keeps(t, shape(t, run(t, true, "version").stdout), []string{"data object", "data.version string"})
-	readmeNames(t, "version")
+	readmeNames(t, "The data of `cops version`", "version")
 }
 
 // The answer of update --data keeps its fields. A file that was not updated
@@ -296,7 +306,7 @@ func TestUpdateAnswerKeepsItsFields(t *testing.T) {
 	if got := slices.Sorted(maps.Keys(m)); !slices.Equal(got, []string{"entries", "name", "source"}) {
 		t.Errorf("the fields of a file are %q, want entries, name and source", got)
 	}
-	readmeNames(t, "files[]", "name", "source", "entries")
+	readmeNames(t, "The data of `cops update --data`", "files[]", "name", "source", "entries")
 }
 
 // The words a script filters on are the output contract, and the README
@@ -332,7 +342,7 @@ func TestWordsAScriptFiltersOnAreTheContract(t *testing.T) {
 		if !slices.Equal(tt.got, tt.want) {
 			t.Errorf("%s words = %q, want %q", tt.name, tt.got, tt.want)
 		}
-		readmeNames(t, tt.want...)
+		readmeNames(t, "Names in the answer", tt.want...)
 	}
 }
 
@@ -341,14 +351,14 @@ func TestWordsAScriptFiltersOnAreTheContract(t *testing.T) {
 // may be named in the span of its command, as in `cops update --data`.
 func TestReadmeNamesHowTheBuiltCommandsAreCalled(t *testing.T) {
 	names := []string{"--help", "-h", "--version"}
-	section := stableSection(t)
+	row := stableRow(t, "Commands")
 	for _, l := range Leaves() {
 		if handlers[l.Key] == nil {
 			continue
 		}
 		command := "`cops " + l.Command()
 		for _, f := range usages[l.Key].list() {
-			if !strings.Contains(section, command+" "+f.Name+"`") {
+			if !strings.Contains(row, command+" "+f.Name+"`") {
 				names = append(names, f.Name)
 			}
 		}
@@ -358,5 +368,5 @@ func TestReadmeNamesHowTheBuiltCommandsAreCalled(t *testing.T) {
 			}
 		}
 	}
-	readmeNames(t, names...)
+	readmeNames(t, "Commands", names...)
 }

@@ -125,7 +125,8 @@ Experimental, and may change in any release:
 - every command that answers `NOT_BUILT`;
 - the names of the engines, in `engines[]` of a kind and of a finding: an engine may be renamed, split or replaced;
 - text for people: the text answer at a terminal, help, and in the JSON the `message` and `hint` of an error, the `notes`, the `reason` of a kind, and the `title` and `fix` of a finding. A program reads the codes and names above, not these texts;
-- the values of the fields of a finding that no check fills yet: `reachable` (`unknown`, or `yes` for a red finding), `first_seen` and `last_seen`.
+- the values of the fields of a finding that no check fills yet: `reachable` (`unknown`, or `yes` for a red finding), `first_seen`, `last_seen` and `owasp` (empty);
+- the statuses `known`, `waived` and `fixed` of a finding: a check does not return them yet, every finding it gives is `new`. The names stay; what sets them comes later.
 
 ## Three layers
 
