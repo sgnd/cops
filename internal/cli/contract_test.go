@@ -242,3 +242,46 @@ func TestReadmeNamesTheFieldsOfAPlace(t *testing.T) {
 	}
 	readmeNames(t, slices.Sorted(maps.Keys(m))...)
 }
+
+// The answer of schema keeps its fields. scope and area are left out for a
+// command that has none, so the run lists every command, and some have both.
+func TestSchemaAnswerKeepsItsFields(t *testing.T) {
+	keeps(t, shape(t, run(t, true, "schema", "--not-built").stdout), []string{
+		"data.commands array", "data.commands[] object",
+		"data.commands[].command string", "data.commands[].scope string", "data.commands[].area string",
+		"data.commands[].verb string", "data.commands[].tier string", "data.commands[].built bool",
+	})
+	readmeNames(t, "commands[]", "command", "scope", "area", "verb", "tier", "built")
+	var tiers []string
+	for tier := TierRead; tier <= TierPerson; tier++ {
+		tiers = append(tiers, tier.String())
+	}
+	readmeNames(t, tiers...)
+}
+
+func TestVersionAnswerKeepsItsFields(t *testing.T) {
+	keeps(t, shape(t, run(t, true, "version").stdout), []string{"data object", "data.version string"})
+	readmeNames(t, "version")
+}
+
+// The answer of update --data keeps its fields. error is set only for a
+// file that was not updated, which no answer with data has today: it is
+// pinned where it is written.
+func TestUpdateAnswerKeepsItsFields(t *testing.T) {
+	updateData = func(context.Context, string, func(string)) ([]advisory.Result, error) {
+		return []advisory.Result{{Name: "osv", Source: "https://example.com/osv.zip", Entries: 7}}, nil
+	}
+	t.Cleanup(func() { updateData = advisory.Update })
+	keeps(t, shape(t, run(t, true, "update", "--data").stdout), []string{
+		"data.files array", "data.files[] object",
+		"data.files[].name string", "data.files[].source string", "data.files[].entries number",
+	})
+	b, err := json.Marshal(advisory.Result{Name: "osv", Error: "broken"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"error":"broken"`) {
+		t.Errorf("a file that was not updated = %s", b)
+	}
+	readmeNames(t, "files[]", "name", "source", "entries", "error")
+}
