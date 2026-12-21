@@ -2,7 +2,7 @@
 
 One local command line for DevSecOps, for people and AI agents.
 
-> **Status: before v1.0.0.** There is no release yet, so there is no install line: build cops from source with Go and `make build`; the program is `bin/cops`. "What works today" says what runs, and "What v1.0.0 keeps stable" what will not change. Where cops is going is in the [roadmap](docs/plan.md); the planned work is in the [issues](https://github.com/sgnd/cops/issues). This repository was named `oops` until 2026-12-14.
+> **Status: before v1.0.0.** There is no release yet: the install line below works from the first release on, and until then you build cops from source (see "Install"). "What works today" says what runs, and "What v1.0.0 keeps stable" what will not change. Where cops is going is in the [roadmap](docs/plan.md); the planned work is in the [issues](https://github.com/sgnd/cops/issues). This repository was named `oops` until 2026-12-14.
 
 ## What it will do
 
@@ -28,6 +28,39 @@ Every check belongs to one of two teams. The team is the first word of the comma
 Both teams share one list of findings, one policy and one report.
 
 Results go out in the formats other tools read: SARIF, CycloneDX, SPDX and VEX. Which rule sets and data cops may ship is decided by their licences and is still being read.
+
+## Install
+
+On Linux or macOS:
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/sgnd/cops/main/install.sh | sh
+```
+
+The script downloads the archive for your system from the newest release, checks its SHA-256 against the release's `checksums.txt`, refuses it when they differ, and puts `cops` in `~/.local/bin`. `COPS_VERSION=v1.0.0` picks a release, `COPS_INSTALL_DIR=DIR` another folder. To read the script first, download it, read it, then run it with `sh install.sh`.
+
+On Windows, download `cops_windows_amd64.zip` from the [releases](https://github.com/sgnd/cops/releases) and put `cops.exe` in a folder on your `PATH`.
+
+From source, with the Go version that `go.mod` names: `make build`; the program is `bin/cops`, and its `cops version` says it is a development build.
+
+Packages for Homebrew, apt and rpm, and winget come later; there is no command for them yet.
+
+### Check a download
+
+Each release has archives for macOS (arm64, amd64), Linux (arm64, amd64) and Windows (amd64), and `checksums.txt` with the SHA-256 of each. In the folder you downloaded to:
+
+```sh
+sha256sum --ignore-missing -c checksums.txt          # Linux
+shasum -a 256 --ignore-missing -c checksums.txt      # macOS
+```
+
+`checksums.txt` comes from the same release as the archives, so it shows that a download is whole, not who made it. For that, every archive has a build provenance attestation, signed by the release workflow of this repository when it built the archive from a tag. With the [GitHub CLI](https://cli.github.com):
+
+```sh
+gh attestation verify cops_linux_amd64.tar.gz --repo sgnd/cops --signer-workflow sgnd/cops/.github/workflows/release.yml
+```
+
+It passes only for an archive that `.github/workflows/release.yml` of `sgnd/cops` built; the attestation records the tag and the commit it was built from, and `cops version` names them too. The program in the archive is built with `-trimpath` and without a build ID, so the same commit and Go version give the same program.
 
 ## First steps
 
