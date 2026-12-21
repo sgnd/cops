@@ -110,7 +110,7 @@ From v1.0.0 on, what this table names changes only by adding: a new command, fla
 
 | Part | What stays |
 |---|---|
-| Commands | `cops blue check [FOLDER]` with `--only`, `--skip`, `--history`, `--timeout` and `--advisories`; `cops red check HOST` with `--only`, `--skip` and `--timeout`; `cops update --data` with `--timeout`; `cops version`; `cops schema` with `--not-built`; `--help` and `--version` |
+| Commands | `cops blue check [FOLDER]` with `--only`, `--skip`, `--history`, `--timeout` and `--advisories`; `cops red check HOST` with `--only`, `--skip` and `--timeout`; `cops update --data` with `--timeout`; `cops version`; `cops schema` with `--not-built`; `--help`, `-h` and `--version`; the synonym `scan` for `check`, so `cops blue scan` runs `cops blue check` |
 | The answer for a program | One JSON object on stdout when stdout is not a terminal, or when `COPS_AGENT=1` is set: `ok`, `command`, `data` or `error` (`code`, `message`, `hint`), and `meta` (`contract`, `version`, `duration_ms`) |
 | The data of a check | The fields with their types are listed in [`check-blue.golden`](internal/cli/testdata/check-blue.golden) and [`check-red.golden`](internal/cli/testdata/check-red.golden). A test holds one fixed run of each team to its list. A place in `locations[]` has `file`, `line`, `commit`, `package`, `version` and `url`, each left out where it does not apply |
 | The data of `cops schema` | `commands[]`, each with `command`, `scope`, `area`, `verb`, `tier` and `built`; `scope` and `area` are left out for a command that has none. The tiers are `read`, `change`, `protected`, `dangerous`, `safety` and `person` |

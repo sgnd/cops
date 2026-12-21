@@ -211,9 +211,9 @@ func TestErrorCodesAreTheContract(t *testing.T) {
 	}
 }
 
-// readmeNames fails for every name that the section of the README on what
-// v1.0.0 keeps stable does not give as a code span.
-func readmeNames(t *testing.T, names ...string) {
+// stableSection returns the section of the README on what v1.0.0 keeps
+// stable.
+func stableSection(t *testing.T) string {
 	t.Helper()
 	b, err := os.ReadFile("../../README.md")
 	if err != nil {
@@ -224,6 +224,14 @@ func readmeNames(t *testing.T, names ...string) {
 		t.Fatal("README.md has no section on what v1.0.0 keeps stable")
 	}
 	section, _, _ = strings.Cut(section, "\n## ")
+	return section
+}
+
+// readmeNames fails for every name that the section of the README on what
+// v1.0.0 keeps stable does not give as a code span.
+func readmeNames(t *testing.T, names ...string) {
+	t.Helper()
+	section := stableSection(t)
 	for _, n := range names {
 		if !strings.Contains(section, "`"+n+"`") {
 			t.Errorf("README.md does not name %s as stable", n)
@@ -322,4 +330,29 @@ func TestWordsAScriptFiltersOnAreTheContract(t *testing.T) {
 		}
 		readmeNames(t, tt.want...)
 	}
+}
+
+// The README names how each built command is called: its flags, the flags
+// of the bare name, and every synonym of a word of a built command. A flag
+// may be named in the span of its command, as in `cops update --data`.
+func TestReadmeNamesHowTheBuiltCommandsAreCalled(t *testing.T) {
+	names := []string{"--help", "-h", "--version"}
+	section := stableSection(t)
+	for _, l := range Leaves() {
+		if handlers[l.Key] == nil {
+			continue
+		}
+		command := "`cops " + l.Command()
+		for _, f := range usages[l.Key].list() {
+			if !strings.Contains(section, command+" "+f.Name+"`") {
+				names = append(names, f.Name)
+			}
+		}
+		for synonym, word := range synonyms {
+			if slices.Contains(l.Path, word) && !slices.Contains(names, synonym) {
+				names = append(names, synonym)
+			}
+		}
+	}
+	readmeNames(t, names...)
 }
