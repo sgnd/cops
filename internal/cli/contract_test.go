@@ -279,8 +279,8 @@ func TestSchemaAnswerKeepsItsFields(t *testing.T) {
 }
 
 func TestVersionAnswerKeepsItsFields(t *testing.T) {
-	keeps(t, shape(t, run(t, true, "version").stdout), []string{"data object", "data.version string"})
-	readmeNames(t, "The data of `cops version`", "version")
+	keeps(t, shape(t, run(t, true, "version").stdout), []string{"data object", "data.version string", "data.commit string"})
+	readmeNames(t, "The data of `cops version`", "version", "commit")
 }
 
 // The answer of update --data keeps its fields. A file that was not updated

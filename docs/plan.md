@@ -37,7 +37,7 @@ There is no release yet. You build cops from source with Go and `make build`; th
 | `cops blue check` | Checks a folder, the current one unless you name another, for leaked secrets; packages with known vulnerabilities or reported malware, from the lockfiles and manifests of Go, npm, pnpm, Yarn, Maven, pip, Composer and Cargo; Dockerfiles; GitHub Actions workflows; and GitLab CI files. With `--history` it also checks every version of every file in the git history and names the commit that held a secret. |
 | `cops update --data` | Fetches the public advisory data that packages are looked up in: OSV, the list of vulnerabilities known to be exploited (CISA), and exploit scores (EPSS). It downloads whole files, so nobody learns which packages you have. |
 | `cops red check HOST` | Asks the services on a short list of ports of one host what they are, one harmless question each, and a second one over TLS where the first gets no clear answer. It reports the services that should not be reachable, above all those that answer without a login. It tries no login, reads no data and changes nothing. |
-| `cops version` | Prints the version of cops. |
+| `cops version` | Prints the version of cops and the commit it was built from. A build from source without a version says it is a development build. |
 | `cops schema` | Lists the commands that work, with their safety tier. With `--not-built` it lists every command of the table, each marked built or not. |
 
 - For Rust, a `Cargo.toml` is covered by the `Cargo.lock` beside it, or, when it declares no `[workspace]` itself and names no workspace elsewhere, by the lock beside the nearest `Cargo.toml` above it that declares `[workspace]` without `exclude`; any other `Cargo.toml` is not checked and fails the gate.

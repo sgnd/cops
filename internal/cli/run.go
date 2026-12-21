@@ -12,7 +12,10 @@ import (
 // Env is what Run needs from the process around it.
 type Env struct {
 	Stdout, Stderr io.Writer
-	Version        string
+	// Version and Commit are stamped into a release build; a build without
+	// them has Version "dev" and no commit.
+	Version string
+	Commit  string
 	// Agent: print one JSON envelope on stdout. Otherwise print text for a
 	// person.
 	Agent bool
@@ -37,7 +40,7 @@ func Run(args []string, env Env) int { return tableRouter.run(args, env) }
 func (r router) run(args []string, env Env) int {
 	start := time.Now()
 	if len(args) == 1 && args[0] == "--version" {
-		res, verr := runVersion(call{version: env.Version})
+		res, verr := runVersion(call{version: env.Version, commit: env.Commit})
 		return emit(env, "version", res, verr, start)
 	}
 	if len(args) == 0 || isHelp(args) {
@@ -59,7 +62,7 @@ func (r router) run(args []string, env Env) int {
 	case tier > TierChange && !asksItself[leaf.Key]:
 		return emit(env, leaf.Command(), Result{}, out.NeedsPerson("%s needs a person, and cannot ask for one yet", leaf.Command()), start)
 	}
-	res, herr := h(call{leaf: leaf, rest: rest, version: env.Version, agent: env.Agent, confirm: env.Confirm,
+	res, herr := h(call{leaf: leaf, rest: rest, version: env.Version, commit: env.Commit, agent: env.Agent, confirm: env.Confirm,
 		say: func(s string) { fmt.Fprintln(env.Stderr, s) }, built: r.built})
 	return emit(env, leaf.Command(), res, herr, start)
 }

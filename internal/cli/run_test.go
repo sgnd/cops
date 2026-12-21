@@ -141,6 +141,36 @@ func TestVersionCommand(t *testing.T) {
 	}
 }
 
+// A release build names the version and the commit it was built from; a
+// build with no version stamped says it is a development build.
+func TestVersionNamesTheBuild(t *testing.T) {
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	for _, tt := range []struct {
+		version, commit, text string
+	}{
+		{"v1.2.3", sha, "cops v1.2.3, commit " + sha + "\n"},
+		{"dev", "", "cops dev: a development build, not a release\n"},
+	} {
+		env := func(agent bool) (Env, *bytes.Buffer) {
+			var b bytes.Buffer
+			return Env{Stdout: &b, Stderr: &bytes.Buffer{}, Version: tt.version, Commit: tt.commit, Agent: agent}, &b
+		}
+		e, b := env(false)
+		if code := Run([]string{"version"}, e); code != 0 || b.String() != tt.text {
+			t.Errorf("%s: person got %q (exit %d), want %q", tt.version, b.String(), code, tt.text)
+		}
+		e, b = env(true)
+		Run([]string{"version"}, e)
+		var d struct {
+			Version string  `json:"version"`
+			Commit  *string `json:"commit"`
+		}
+		if err := json.Unmarshal(decode(t, b.String()).Data, &d); err != nil || d.Version != tt.version || d.Commit == nil || *d.Commit != tt.commit {
+			t.Errorf("%s: agent data %s, want version %q and commit %q", tt.version, b.String(), tt.version, tt.commit)
+		}
+	}
+}
+
 // builtCommands are the commands that work: the ones help and the default
 // schema show. Every other command of the table answers NOT_BUILT.
 var builtCommands = []string{"update", "version", "schema", "blue check", "red check"}

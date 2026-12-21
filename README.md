@@ -40,7 +40,7 @@ The first `cops blue check` on a machine without advisory data fails the gate, b
 | `cops blue check` | the current folder, or the one you name: leaked secrets, Go, npm, Maven, Python, Composer and Rust packages with known vulnerabilities, Dockerfiles, GitHub Actions workflows, GitLab CI files |
 | `cops update --data` | nothing: it fetches the public data that packages are looked up in |
 | `cops red check HOST` | services of that host that others can reach. Shown to answer without a login: Docker, Redis, the Kong admin API, Prometheus, Kafka, Elasticsearch, MongoDB, the kubelet. Shown to be reachable only, login not tested: etcd, MySQL, PostgreSQL, RabbitMQ, Grafana, Argo CD, Keycloak, Portainer, SonarQube, MinIO |
-| `cops version` | nothing: it prints the version of cops |
+| `cops version` | nothing: it prints the version of cops and the commit it was built from, or says it is a development build |
 | `cops schema` | nothing: it lists the commands that work, with their safety tier |
 
 Both checks take `--only`, `--skip` and `--timeout`; the blue check also takes `--history` and `--advisories`. `--help` after a command names its flags, for example `cops blue check --help`. The answer ends with what was not checked.
@@ -114,7 +114,7 @@ From v1.0.0 on, what this table names changes only by adding: a new command, fla
 | The answer for a program | One JSON object on stdout when stdout is not a terminal, or when `COPS_AGENT=1` is set: `ok`, `command`, `data` or `error` (`code`, `message`, `hint`), and `meta` (`contract`, `version`, `duration_ms`) |
 | The data of a check | The fields with their types are listed in [`check-blue.golden`](internal/cli/testdata/check-blue.golden) and [`check-red.golden`](internal/cli/testdata/check-red.golden). A test holds one fixed run of each team to its list. A place in `locations[]` has `file`, `line`, `commit`, `package`, `version` and `url`, each left out where it does not apply |
 | The data of `cops schema` | `commands[]`, each with `command`, `scope`, `area`, `verb`, `tier` and `built`; `scope` and `area` are left out for a command that has none. The tiers are `read`, `change`, `protected`, `dangerous`, `safety` and `person` |
-| The data of `cops version` | `version` |
+| The data of `cops version` | `version` and `commit`: the tag and the commit a release was built from. A build from source without them has version `dev` and an empty commit |
 | The data of `cops update --data` | `files[]`, each with `name`, `source` and `entries`. When a file is not updated, the answer is the error `DATA` in place of data, and its message says why |
 | Exit codes | 0 passed, 1 error (`NOT_BUILT` too), 2 usage, 3 not found, 6 needs a person, 9 the gate failed. 7 (time out) and 8 (conflict) keep these meanings and are not returned yet |
 | Names in the answer | the kinds that `--only` and `--skip` take; the gate rules `kind-failed`, `kind-incomplete`, `kind-skipped`, `secret-found`, `severity-high`, `severity-unrated` and `known-exploited`; the count names of a kind; the statuses of a kind and of an engine `ok`, `failed` and `skipped`; the severity of a finding `critical`, `high`, `medium`, `low`, `info` and `unrated`; its confidence `high`, `medium` and `low`; its status `new`, `known`, `waived` and `fixed`; the error codes `USAGE`, `NOT_FOUND`, `NOT_BUILT`, `NEEDS_PERSON`, `POLICY`, `HISTORY`, `HOME`, `DATA` and `INTERNAL` |

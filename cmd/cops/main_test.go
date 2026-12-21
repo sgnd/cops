@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -53,5 +56,34 @@ func TestRunRoutesThroughTheTable(t *testing.T) {
 	code := run([]string{"blue", "project", "git", "check"}, &out, &errOut)
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1 (NOT_BUILT)", code)
+	}
+}
+
+// The release build stamps main.version and main.commit with -ldflags -X,
+// as the release workflow does. A rename of either variable would leave a
+// release that calls itself a development build, so this builds cops the
+// same way and asks it. stdout is a pipe, so the answer is the envelope.
+func TestStampedBuildNamesItsVersionAndCommit(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds cops")
+	}
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	bin := filepath.Join(t.TempDir(), "cops")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	build := exec.Command("go", "build", "-trimpath", "-ldflags", "-X main.version=v9.8.7 -X main.commit="+sha, "-o", bin, ".")
+	if b, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, b)
+	}
+	got, err := exec.Command(bin, "version").Output()
+	if err != nil {
+		t.Fatalf("cops version: %v", err)
+	}
+	var e struct {
+		Data struct{ Version, Commit string }
+	}
+	if err := json.Unmarshal(got, &e); err != nil || e.Data.Version != "v9.8.7" || e.Data.Commit != sha {
+		t.Fatalf("cops version = %q, want version v9.8.7 and commit %s", got, sha)
 	}
 }
