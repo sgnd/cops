@@ -29,7 +29,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Check the tagged commit is on main
-        run: git merge-base --is-ancestor HEAD origin/main || { echo "::error::the tag must point at a commit on main"; exit 1; }
+        run: git merge-base --is-ancestor HEAD refs/remotes/origin/main || { echo "::error::the tag must point at a commit on main"; exit 1; }
 
   # The same gate as every pull request: nothing untested reaches the users.
   test:

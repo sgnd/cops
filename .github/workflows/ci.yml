@@ -26,6 +26,7 @@ jobs:
   # The unit and integration tests on each system cops is released for, so
   # paths, line ends and file modes of macOS and Windows are tested too.
   test:
+    timeout-minutes: 20
     strategy:
       fail-fast: false # one system's failure does not hide another's
       matrix:
