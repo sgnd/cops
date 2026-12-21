@@ -49,10 +49,11 @@ and `meta`.
 - `data.findings[]`: `id`, `kind`, `rule`, `severity` (`critical`, `high`,
   `medium`, `low`, `info`, `unrated`), `confidence`, `title`, `fix` and
   `locations[]` (`file`, `line`, `commit`, `package`, `version`, `url`).
-  A found secret's value is never in the answer. A secret found by the
+  A found secret's value is never in the answer. A secret found by a
   generic rule (`generic-secret-assignment`, a random-looking value under a
-  name that says secret, token, password or key) has confidence `low`; a
-  secret of a named rule has `medium`.
+  name that says secret, token, password or key; `generic-passphrase`, four
+  or more words under a name that ends in password or secret) has
+  confidence `low`; a secret of a named rule has `medium`.
 - `data.kinds[]`: per kind its `status` (`ok`, `failed`, `skipped`) and
   `reason`. A kind that failed or was skipped was not checked, whatever the
   finding list says.
@@ -93,9 +94,10 @@ skip the kind and do not change the files on your own. Tell the human:
    to run the check with `--skip secret`, which you then report as left
    out.
 
-The folders of installed packages (every `node_modules`, and what Composer
-installed in its vendor-dir) are passed over by cops itself and counted as
-`installed`; they need nothing from the human.
+The folders of installed packages (a `node_modules` beside a `package.json`
+or a lockfile, and what Composer installed in its vendor-dir) are passed
+over by cops itself, counted as `installed` and named in
+`installed_folders` of the kind; they need nothing from the human.
 
 ## Rules
 
