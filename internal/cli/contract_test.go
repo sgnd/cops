@@ -1,13 +1,16 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sgnd/cops/internal/advisory"
 	"github.com/sgnd/cops/internal/out"
 )
 
@@ -154,6 +157,53 @@ func TestKeepsFailsOnARenameAndPassesOnAnAddition(t *testing.T) {
 	} {
 		if m := missing(shape(t, tt.stdout), want); (len(m) > 0) != tt.fails {
 			t.Errorf("%s: missing %q, want a failure %v", tt.name, m, tt.fails)
+		}
+	}
+}
+
+// Every error code the README names as stable comes from its own case. The
+// test fails when a code is renamed or no longer given. INTERNAL and POLICY
+// stop bugs of cops, which no command line reaches, so their errors are
+// made directly.
+func TestErrorCodesAreTheContract(t *testing.T) {
+	code := func(args ...string) string {
+		t.Helper()
+		e := decode(t, run(t, true, args...).stdout)
+		if e.Error == nil {
+			t.Fatalf("%v: no error", args)
+		}
+		return e.Error.Code
+	}
+	got := map[string]string{
+		"USAGE":        code("nope"),
+		"NOT_FOUND":    code("blue", "check", filepath.Join(t.TempDir(), "missing")),
+		"NOT_BUILT":    code("credential", "list"),
+		"NEEDS_PERSON": code("red", "check", "example.com"),
+		"POLICY":       noTier(Leaf{Path: []string{"fake"}}).Code,
+		"HISTORY":      code("blue", "check", "--history", t.TempDir()),
+		"INTERNAL":     internalErr(errors.New("x")).Code,
+	}
+	updateData = func(context.Context, string, func(string)) ([]advisory.Result, error) {
+		return []advisory.Result{{Name: "x", Error: "broken"}}, errors.New("x")
+	}
+	t.Cleanup(func() { updateData = advisory.Update })
+	got["DATA"] = code("update", "--data")
+	t.Setenv("COPS_HOME", "relative")
+	got["HOME"] = code("blue", "check", t.TempDir())
+
+	want := []string{"USAGE", "NOT_FOUND", "NOT_BUILT", "NEEDS_PERSON", "POLICY", "HISTORY", "HOME", "DATA", "INTERNAL"}
+	for _, w := range want {
+		if got[w] != w {
+			t.Errorf("the case of %s gives %q", w, got[w])
+		}
+	}
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range want {
+		if !strings.Contains(string(b), "`"+w+"`") {
+			t.Errorf("README.md does not name %s", w)
 		}
 	}
 }
