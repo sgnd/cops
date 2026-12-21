@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path"
@@ -18,6 +19,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/engine/dependency"
 	"github.com/sgnd/cops/internal/finding"
 	"github.com/sgnd/cops/internal/githistory"
@@ -45,30 +47,37 @@ var (
 // ID and sorted, and the summary. An error means the scan did not finish:
 // it returns no findings.
 func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summary, error) {
+	fs, sum, _, err := e.scan(ctx, root)
+	return fs, sum, err
+}
+
+// scan is Scan, and also returns the first engine.MaxInstalled folders
+// passed over as installed, sorted.
+func (e *Engine) scan(ctx context.Context, root string) ([]finding.Finding, Summary, []string, error) {
 	if e.err != nil {
-		return nil, Summary{}, e.err
+		return nil, Summary{}, nil, e.err
 	}
 	if e.rules == nil {
-		return nil, Summary{}, errors.New("secret engine: not made by New")
+		return nil, Summary{}, nil, errors.New("secret engine: not made by New")
 	}
 	sum := Summary{UnknownKeys: e.rules.unknownKeys}
 	info, err := os.Lstat(root)
 	if err != nil || !info.IsDir() {
-		return nil, Summary{}, errRoot
+		return nil, Summary{}, nil, errRoot
 	}
 	tree, err := rootsOf(root)
 	if err != nil {
-		return nil, Summary{}, errRoot
+		return nil, Summary{}, nil, errRoot
 	}
 	s := &tally{sum: &sum, set: &finding.Set{}}
 	if e.useIgnore {
 		if s.ign, err = readIgnore(root, e.history, &sum); err != nil {
-			return nil, Summary{}, err
+			return nil, Summary{}, nil, err
 		}
 	}
 	installed, err := dependency.OpenInstalled(root)
 	if err != nil {
-		return nil, Summary{}, errRoot
+		return nil, Summary{}, nil, errRoot
 	}
 	defer installed.Close()
 	envs := venvs{}
@@ -117,16 +126,16 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 	})
 	if walkErr != nil {
 		if cerr := ctx.Err(); cerr != nil {
-			return nil, Summary{}, cerr
+			return nil, Summary{}, nil, cerr
 		}
-		return nil, Summary{}, walkErr
+		return nil, Summary{}, nil, walkErr
 	}
 	if e.history {
 		if err := e.scanHistory(ctx, root, s); err != nil {
-			return nil, Summary{}, err
+			return nil, Summary{}, nil, err
 		}
 	}
-	return s.set.List(), sum, nil
+	return s.set.List(), sum, s.installed(), nil
 }
 
 // venvMarkerMax is the largest pyvenv.cfg that marks a virtual environment;
@@ -262,6 +271,14 @@ func (s *tally) passOver(dir string) {
 		s.passed[dir] = true
 		s.sum.Installed++
 	}
+}
+
+// installed is the first engine.MaxInstalled folders passed over, sorted.
+// A folder whose name the report cannot hold, as one that is not UTF-8 in
+// the history, is counted and not named.
+func (s *tally) installed() []string {
+	dirs := slices.DeleteFunc(slices.Sorted(maps.Keys(s.passed)), func(d string) bool { return !engine.InstalledFolder(d) })
+	return dirs[:min(len(dirs), engine.MaxInstalled)]
 }
 
 // place is where a text is: a path, and the commit for one from the history.

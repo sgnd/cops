@@ -185,14 +185,15 @@ func (e *Engine) Spec() engine.Spec {
 	return engine.Spec{Name: Name, Kinds: []finding.Kind{finding.KindSecret}}
 }
 
-// Run scans t.Root and returns the findings and the Summary as counts, so
-// every skip and every dropped finding is in the run report.
+// Run scans t.Root and returns the findings, the Summary as counts, so
+// every skip and every dropped finding is in the run report, and the first
+// folders passed over as installed.
 func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error) {
-	fs, sum, err := e.Scan(ctx, t.Root)
+	fs, sum, installed, err := e.scan(ctx, t.Root)
 	if err != nil {
 		return engine.Result{}, err
 	}
-	return engine.Result{Findings: fs, Counts: sum.counts()}, nil
+	return engine.Result{Findings: fs, Counts: sum.counts(), Installed: installed}, nil
 }
 
 // Summary counts what a scan read, skipped and dropped. It holds numbers

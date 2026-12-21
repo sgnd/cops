@@ -2,6 +2,7 @@ package secret
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sgnd/cops/internal/engine"
 )
 
 var testCfg = Config{Rules: []byte(testRules)}
@@ -408,6 +411,36 @@ func TestInstalledPackageFoldersAreNotWalked(t *testing.T) {
 	// vendor/composer and vendor/acme/lib.
 	if sum.Installed != 5 || sum.Allowed != 0 {
 		t.Errorf("summary %+v, want 5 installed and none allowed", sum)
+	}
+}
+
+// The engine names the folders it passed over: the first ten, sorted, and
+// the count says how many there were.
+func TestInstalledFoldersAreNamed(t *testing.T) {
+	files := map[string]string{}
+	for i := range 12 {
+		files[fmt.Sprintf("app%02d/package.json", i)] = "{}"
+		files[fmt.Sprintf("app%02d/node_modules/p/a.js", i)] = tok("0001")
+	}
+	res, err := New(testCfg).Run(context.Background(), engine.Target{Root: writeTree(t, files)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{}
+	for i := range engine.MaxInstalled {
+		want = append(want, fmt.Sprintf("app%02d/node_modules", i))
+	}
+	if !slices.Equal(res.Installed, want) || res.Counts[engine.CountInstalled] != 12 || len(res.Findings) != 0 {
+		t.Errorf("folders %v, installed %d, %d findings; want %v, 12 and none", res.Installed, res.Counts[engine.CountInstalled], len(res.Findings), want)
+	}
+}
+
+// A folder name the report cannot hold is counted and not named, so a
+// hostile repository cannot fail the scan with it.
+func TestInstalledFolderNamesTheReportCannotHold(t *testing.T) {
+	s := &tally{passed: map[string]bool{"\xff/node_modules": true, "node_modules": true}}
+	if got := s.installed(); !slices.Equal(got, []string{"node_modules"}) {
+		t.Errorf("named %q, want node_modules only", got)
 	}
 }
 

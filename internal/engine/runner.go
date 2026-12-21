@@ -4,10 +4,13 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"path"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sgnd/cops/internal/finding"
 )
@@ -124,12 +127,13 @@ func asked(opt Options) (map[finding.Kind]bool, error) {
 
 // job is one engine's part of a run.
 type job struct {
-	reg      registered
-	target   Target
-	status   Status
-	reason   Reason
-	findings []finding.Finding
-	counts   map[Count]int // set for an engine that returned valid counts
+	reg       registered
+	target    Target
+	status    Status
+	reason    Reason
+	findings  []finding.Finding
+	counts    map[Count]int // set for an engine that returned valid counts
+	installed []string      // the folders passed over as installed, sorted
 }
 
 // Run runs the engines that cover the kinds asked for and reports every
@@ -273,7 +277,12 @@ func (ru *job) runEngine(parent context.Context) {
 			ru.status, ru.reason = StatusFailed, ReasonBadCount
 			return
 		}
-		ru.status, ru.findings, ru.counts = StatusOK, fs, cs
+		in, ok := ownInstalled(o.res.Installed)
+		if !ok {
+			ru.status, ru.reason = StatusFailed, ReasonBadCount
+			return
+		}
+		ru.status, ru.findings, ru.counts, ru.installed = StatusOK, fs, cs, in
 	}
 }
 
@@ -308,6 +317,31 @@ func ownCounts(in map[Count]int) (map[Count]int, bool) {
 		out[c] = n
 	}
 	return out, true
+}
+
+// ownInstalled copies an engine's folders passed over as installed, sorted,
+// and says whether there are at most MaxInstalled, each given once and each
+// one InstalledFolder takes.
+func ownInstalled(in []string) ([]string, bool) {
+	if len(in) > MaxInstalled {
+		return nil, false
+	}
+	out := slices.Clone(in)
+	slices.Sort(out)
+	for i, p := range out {
+		if !InstalledFolder(p) || i > 0 && out[i-1] == p {
+			return nil, false
+		}
+	}
+	return out, true
+}
+
+// InstalledFolder says whether p may stand in Result.Installed: a clean
+// slash path below the scan root, in UTF-8. An engine leaves out a folder
+// whose name is not, and still counts it.
+func InstalledFolder(p string) bool {
+	return utf8.ValidString(p) && p != "" && p != "." && p != ".." && !strings.HasPrefix(p, "../") &&
+		!path.IsAbs(p) && path.Clean(p) == p
 }
 
 // mergeAll merges the findings of the ok jobs into one set, engine by
@@ -371,14 +405,18 @@ func report(want map[finding.Kind]bool, runs []*job, set *finding.Set) Report {
 		}
 		for _, ru := range runs {
 			if slices.Contains(ru.target.Kinds, k) {
-				er := EngineReport{Name: ru.reg.spec.Name, Status: ru.status, Reason: ru.reason, Counts: map[Count]int{}}
+				er := EngineReport{Name: ru.reg.spec.Name, Status: ru.status, Reason: ru.reason, Counts: map[Count]int{}, Installed: slices.Clone(ru.installed)}
 				for c, n := range ru.counts {
 					er.Counts[c] = n
 					kr.Counts[c] += n
 				}
+				kr.Installed = append(kr.Installed, ru.installed...)
 				kr.Engines = append(kr.Engines, er)
 			}
 		}
+		slices.Sort(kr.Installed)
+		kr.Installed = slices.Compact(kr.Installed)
+		kr.Installed = kr.Installed[:min(len(kr.Installed), MaxInstalled):min(len(kr.Installed), MaxInstalled)]
 		kr.Status, kr.Reason = worst(kr.Engines)
 		rep.Kinds = append(rep.Kinds, kr)
 	}

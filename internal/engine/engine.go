@@ -64,10 +64,21 @@ type Target struct {
 // something out says so. Every name is one of the Count constants and
 // every number is zero or more; else the engine is failed. They reach the
 // report only for an engine that returned in time with valid findings.
+//
+// Installed are folders below the scan root the engine passed over as
+// installed (CountInstalled), at most MaxInstalled of them, each once: clean
+// slash paths, relative to the root. They are text from the scanned folder.
+// A list that is longer, or holds any other path, fails the engine as a bad
+// count.
 type Result struct {
-	Findings []finding.Finding
-	Counts   map[Count]int
+	Findings  []finding.Finding
+	Counts    map[Count]int
+	Installed []string
 }
+
+// MaxInstalled is how many folders passed over as installed an engine, and
+// a kind, name at most. The count says how many there were.
+const MaxInstalled = 10
 
 // Count names a number an engine reports about its scan. The list is
 // closed, so a count name never carries text from a scan.

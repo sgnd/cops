@@ -34,7 +34,11 @@ import (
 // dropped (see Count), when it returned in time with valid findings and
 // counts, and for a kind the sum over its engines;
 // an engine that covers two kinds counts in each. It is {} when there is
-// nothing to count. "reason" is empty for ok and one of the fixed
+// nothing to count. "installed_folders", present only when there are some,
+// names the folders an engine passed over as installed (the count
+// "installed"), sorted, at most MaxInstalled; for a kind, the first of its
+// engines' together. Its paths are text from the scanned folder. "reason"
+// is empty for ok and one of the fixed
 // reasons otherwise. "findings" are the merged findings of the engines that
 // ended ok, and the findings that merged of an engine failed for a merge
 // conflict, the most severe first. "failed" is Failed(). "skipped" has every
@@ -53,19 +57,21 @@ type Report struct {
 // KindReport is how one kind ended. Status is failed if any of its engines
 // failed or it has none, else skipped if any was skipped, else ok.
 type KindReport struct {
-	Kind    finding.Kind   `json:"kind"`
-	Status  Status         `json:"status"`
-	Reason  Reason         `json:"reason"`
-	Counts  map[Count]int  `json:"counts"`
-	Engines []EngineReport `json:"engines"`
+	Kind      finding.Kind   `json:"kind"`
+	Status    Status         `json:"status"`
+	Reason    Reason         `json:"reason"`
+	Counts    map[Count]int  `json:"counts"`
+	Installed []string       `json:"installed_folders,omitempty"`
+	Engines   []EngineReport `json:"engines"`
 }
 
 // EngineReport is how one engine ended for a kind.
 type EngineReport struct {
-	Name   string        `json:"name"`
-	Status Status        `json:"status"`
-	Reason Reason        `json:"reason"`
-	Counts map[Count]int `json:"counts"`
+	Name      string        `json:"name"`
+	Status    Status        `json:"status"`
+	Reason    Reason        `json:"reason"`
+	Counts    map[Count]int `json:"counts"`
+	Installed []string      `json:"installed_folders,omitempty"`
 }
 
 // Failed is true when a kind failed, or no kind was checked at all. A gate
