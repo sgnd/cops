@@ -294,8 +294,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 	sib.kind = rr.kind
 	var pkgs []Package
 	read := map[string]bool{}
-	vendorDirs := map[string]string{} // folders, relative to root, that a composer.json names as its vendor-dir, and the lock beside it
-	installed := map[string]bool{}    // folders, relative to root, that Composer fills from a lock
+	installed := newInstalled(sib)
 	lockDirs := map[string]bool{}     // folders, relative to root, with an npm lockfile
 	var manifests []string            // folders, relative to root, with a package.json
 	composerDirs := map[string]bool{} // folders, relative to root, with a composer.lock
@@ -359,18 +358,8 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 					sum.Unsupported++
 				}
 				return fs.SkipDir
-			case installed[rel]:
+			case installed.Folder(p, rel):
 				return fs.SkipDir
-			}
-			if lock, ok := vendorDirs[rel]; ok && regularFile(filepath.Join(p, "composer", "installed.json")) {
-				for _, dir := range composerInstalled(sib, rel, lock) {
-					installed[dir] = true
-				}
-			}
-			if regularFile(filepath.Join(p, "composer.lock")) {
-				if v := composerVendor(sib, rel); v != "" {
-					vendorDirs[v] = path.Join(rel, "composer.lock")
-				}
 			}
 			return nil
 		}

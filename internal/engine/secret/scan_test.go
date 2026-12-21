@@ -376,6 +376,61 @@ func TestVirtualEnvironmentFilesAreScanned(t *testing.T) {
 	}
 }
 
+// The folders a package manager installed into are passed over, as the
+// dependency engine passes them over: every node_modules folder (.pnpm in
+// it too), and in a vendor-dir Composer filled from the lock beside its
+// composer.json, composer/, bin/ and the folder of each package of that
+// lock. Each folder passed over counts once; anything else in vendor is
+// read.
+func TestInstalledPackageFoldersAreNotWalked(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"app.txt":               tok("0001"),
+		"node_modules/pkg/a.js": tok("0002"),
+		"node_modules/.pnpm/x@1/node_modules/x/b.js": tok("0003"),
+		"web/node_modules/y/c.js":                    tok("0004"),
+		"composer.json":                              `{"name": "acme/app"}`,
+		"composer.lock":                              `{"packages": [{"name": "acme/lib", "version": "1.0.0"}]}`,
+		"vendor/composer/installed.json":             `{"packages": []}`,
+		"vendor/acme/lib/d.php":                      tok("0005"),
+		"vendor/other/e.php":                         tok("0006"),
+		"vendor/autoload.php":                        tok("0007"),
+	})
+	fs, sum := scan(t, testCfg, root)
+	want := []string{"test-token@app.txt:1", "test-token@vendor/autoload.php:1", "test-token@vendor/other/e.php:1"}
+	if got := where(fs); !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+	// node_modules, web/node_modules, vendor/composer and vendor/acme/lib.
+	if sum.Installed != 4 || sum.Allowed != 0 {
+		t.Errorf("summary %+v, want 4 installed and none allowed", sum)
+	}
+}
+
+// Without a composer.lock, or before Composer filled the vendor-dir, vendor
+// is read like any other folder. A scan root named node_modules is walked:
+// the person asked for it.
+func TestInstalledFoldersNeedTheirMarks(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"composer.json":         `{"name": "acme/app"}`,
+		"vendor/acme/lib/a.php": tok("0001"),
+	})
+	fs, sum := scan(t, testCfg, root)
+	if got := where(fs); !slices.Equal(got, []string{"test-token@vendor/acme/lib/a.php:1"}) || sum.Installed != 0 {
+		t.Errorf("no lock: found %v, %+v", got, sum)
+	}
+	nm := filepath.Join(t.TempDir(), "node_modules")
+	if err := os.MkdirAll(filepath.Join(nm, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nm, "pkg", "a.js"), []byte(tok("0002")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fs, sum = scan(t, testCfg, nm)
+	if got := where(fs); !slices.Equal(got, []string{"test-token@pkg/a.js:1"}) || sum.Installed != 0 {
+		t.Errorf("root named node_modules: found %v, %+v", got, sum)
+	}
+}
+
 // A pyvenv.cfg helps only when it is a regular file of at most 4 KiB with a
 // home line, in a folder below the scan root, and then only for a link out
 // of the root that is directly under bin/ or Scripts/ and named as an

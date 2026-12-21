@@ -18,6 +18,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/sgnd/cops/internal/engine/dependency"
 	"github.com/sgnd/cops/internal/finding"
 	"github.com/sgnd/cops/internal/githistory"
 )
@@ -65,6 +66,11 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 			return nil, Summary{}, err
 		}
 	}
+	installed, err := dependency.OpenInstalled(root)
+	if err != nil {
+		return nil, Summary{}, errRoot
+	}
+	defer installed.Close()
 	envs := venvs{}
 	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if cerr := ctx.Err(); cerr != nil {
@@ -73,19 +79,23 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 		if err != nil {
 			return errWalk
 		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return errPath
+		}
+		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
 			// Only the root's own .git: a .git folder deeper down is
 			// ordinary content another tool would not see either.
 			if d.Name() == ".git" && filepath.Dir(p) == filepath.Clean(root) {
 				return fs.SkipDir
 			}
+			if installed.Folder(p, rel) {
+				s.passOver(rel)
+				return fs.SkipDir
+			}
 			return nil
 		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return errPath
-		}
-		rel = filepath.ToSlash(rel)
 		// The skip rules come first, so a link they skip is allowed as a
 		// file there is, wherever it points.
 		if e.rules.skipsFile(rel) {
@@ -234,11 +244,38 @@ func within(root, p string) bool {
 
 // tally is what one Scan gathers.
 type tally struct {
-	ign  map[string]bool
-	set  *finding.Set
-	sum  *Summary
-	past map[string]bool // the findings that have a place in the history
-	dull dullLines
+	ign    map[string]bool
+	set    *finding.Set
+	sum    *Summary
+	past   map[string]bool // the findings that have a place in the history
+	passed map[string]bool // the folders of installed packages passed over
+	dull   dullLines
+}
+
+// passOver counts the folder of installed packages at dir, a slash path
+// under the scan root, once a scan, in the folder and in the history.
+func (s *tally) passOver(dir string) {
+	if s.passed == nil {
+		s.passed = map[string]bool{}
+	}
+	if !s.passed[dir] {
+		s.passed[dir] = true
+		s.sum.Installed++
+	}
+}
+
+// nodeModulesOf returns the first node_modules folder on the path of a file
+// of the history, a slash path. Composer's folders are not known there: they
+// depend on files of the same commit.
+func nodeModulesOf(file string) (string, bool) {
+	dir := path.Dir(file)
+	parts := strings.Split(dir, "/")
+	for i, part := range parts {
+		if part == "node_modules" {
+			return strings.Join(parts[:i+1], "/"), true
+		}
+	}
+	return "", false
 }
 
 // place is where a text is: a path, and the commit for one from the history.
@@ -257,6 +294,10 @@ func (e *Engine) scanHistory(ctx context.Context, root string, s *tally) error {
 	defer repo.Close()
 	s.past = map[string]bool{}
 	st, err := repo.Each(ctx, func(v githistory.Version) error {
+		if dir, ok := nodeModulesOf(v.Path); ok {
+			s.passOver(dir)
+			return nil
+		}
 		if e.rules.skipsFile(v.Path) {
 			s.sum.Allowed++
 			return nil

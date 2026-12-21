@@ -459,6 +459,24 @@ func TestUTF16TextIsReadAndWhatIsNotReadIsNotAPass(t *testing.T) {
 	}
 }
 
+// The folders of installed packages are passed over: a value in them does
+// not fail the gate, and the answer says how many and why.
+func TestInstalledPackagesArePassedOver(t *testing.T) {
+	root := tree(t, map[string]string{
+		"app.txt":                 "hello\n",
+		"node_modules/pkg/a.js":   "T=" + fakeSecret() + "\n",
+		"web/node_modules/b/b.js": "T=" + fakeSecret() + "\n",
+	})
+	code, a, stdout := check(t, "blue", "check", "--only", "secret", root)
+	if code != out.ExitOK || !a.Gate.Passed || !strings.Contains(stdout, `"installed":2`) || !strings.Contains(stdout, "2 folders of installed packages") {
+		t.Errorf("node_modules: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+	root = tree(t, map[string]string{"node_modules/pkg/a.js": "x\n"})
+	if _, _, stdout = check(t, "blue", "check", "--only", "secret", root); !strings.Contains(stdout, "1 folder of installed packages") {
+		t.Errorf("one folder: %s", stdout)
+	}
+}
+
 // A Python virtual environment passes the gate: its interpreter links out
 // of the folder are let through, counted and named in a note. Its files are
 // scanned as any other, and a pyvenv.cfg with no home line gives no help.

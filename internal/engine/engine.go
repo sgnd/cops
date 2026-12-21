@@ -99,6 +99,7 @@ const (
 	CountNotFound    Count = "not_found"    // 1 when the scan root has no file the engine reads, and none it could not
 	CountOutOfRoot   Count = "out_of_root"  // links whose target is out of the scan root, not followed
 	CountVenvLinks   Count = "venv_links"   // links to the interpreter of a Python virtual environment, out of the scan root, not followed
+	CountInstalled   Count = "installed"    // folders a package manager installed packages into, not walked
 )
 
 var counts = []Count{
@@ -106,7 +107,7 @@ var counts = []Count{
 	CountAllowed, CountIgnored, CountIgnoreOther, CountUnknownKeys,
 	CountPackages, CountNotRegistry, CountAdvisories, CountUnreadable, CountUnsupported, CountUnresolved,
 	CountRequests, CountNoAnswer, CountNotSeen, CountCommits, CountVersions, CountMissing, CountNotFound, CountOutOfRoot,
-	CountVenvLinks,
+	CountVenvLinks, CountInstalled,
 }
 
 // Counts returns the closed list of counts, in their fixed order. The slice

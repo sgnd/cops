@@ -185,6 +185,9 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, pl
 		if n := k.Counts[engine.CountVenvLinks]; k.Kind == finding.KindSecret && n > 0 {
 			d.Notes = append(d.Notes, venvNote(n))
 		}
+		if n := k.Counts[engine.CountInstalled]; k.Kind == finding.KindSecret && n > 0 {
+			d.Notes = append(d.Notes, installedNote(n))
+		}
 		if k.Kind == finding.KindSecret && k.Counts[engine.CountOutOfRoot] > 0 {
 			d.Notes = append(d.Notes, "secret: some links point out of the folder; cops does not follow them, so what they point to was not checked")
 		}
@@ -283,6 +286,16 @@ func venvNote(n int) string {
 		what, them = fmt.Sprintf("%d links to the Python interpreter of virtual environments", n), "point out of the folder; cops let them through and did not follow them"
 	}
 	return "secret: " + what + " (a folder with a pyvenv.cfg that names its home) " + them
+}
+
+// installedNote says how many folders of installed packages the secret
+// check passed over, and why.
+func installedNote(n int) string {
+	what := "1 folder of installed packages (node_modules, or what Composer installed in its vendor-dir) was"
+	if n != 1 {
+		what = fmt.Sprintf("%d folders of installed packages (node_modules, or what Composer installed in its vendor-dir) were", n)
+	}
+	return "secret: " + what + " passed over; a package manager fills them from a lockfile, and cops does not look for secrets there"
 }
 
 func place(l finding.Location) string {

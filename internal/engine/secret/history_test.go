@@ -97,6 +97,27 @@ func TestHistory(t *testing.T) {
 	}
 }
 
+// A node_modules folder someone committed is passed over in the history as
+// in the folder, and a folder seen in both counts once.
+func TestHistoryPassesOverNodeModules(t *testing.T) {
+	dir := t.TempDir()
+	gitIn(t, dir, "init", "-q")
+	commitAll(t, dir, map[string]string{
+		"node_modules/a/x.js":                tok("0001") + "\n",
+		"lib/node_modules/b/y.js":            tok("0002") + "\n",
+		"node_modules_old/z.js":              tok("0003") + "\n",
+		"node_modules/a/node_modules/c/w.js": tok("0004") + "\n",
+	})
+	fs, sum := scan(t, Config{Rules: []byte(testRules), History: true}, dir)
+	// One finding, at its place in the folder and in the commit.
+	if got := where(fs); len(fs) != 1 || !slices.Equal(got, []string{"test-token@node_modules_old/z.js:1", "test-token@node_modules_old/z.js:1"}) {
+		t.Errorf("found %v", got)
+	}
+	if sum.Installed != 2 || sum.Versions != 1 || sum.Files != 1 {
+		t.Errorf("summary %+v, want 2 installed, 1 version, 1 file", sum)
+	}
+}
+
 // Allowlists and the ignore file can name a commit.
 func TestHistoryLetsThroughByCommit(t *testing.T) {
 	dir := t.TempDir()

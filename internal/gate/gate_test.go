@@ -48,6 +48,7 @@ func TestDefault(t *testing.T) {
 		{"a link in the tree", count(finding.KindSecret, engine.CountNotRegular), nil},
 		{"a picture in the tree", count(finding.KindSecret, engine.CountBinary), nil},
 		{"an interpreter link of a virtual environment", count(finding.KindSecret, engine.CountVenvLinks), nil},
+		{"a folder of installed packages", count(finding.KindSecret, engine.CountInstalled), nil},
 		{"medium", with(finding.Finding{Kind: finding.KindIaC, Severity: finding.SeverityMedium}), nil},
 		{"high", with(finding.Finding{Kind: finding.KindIaC, Severity: finding.SeverityHigh}), []string{RuleSeverity}},
 		{"unrated", with(finding.Finding{Kind: finding.KindDependency, Severity: finding.SeverityUnrated}), []string{RuleUnrated}},
