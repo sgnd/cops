@@ -141,32 +141,225 @@ func TestVersionCommand(t *testing.T) {
 	}
 }
 
-func TestSchemaListsEveryLeafWithItsTier(t *testing.T) {
-	r := run(t, true, "schema")
+// builtCommands are the commands that work: the ones help and the default
+// schema show. Every other command of the table answers NOT_BUILT.
+var builtCommands = []string{"update", "version", "schema", "blue check", "red check"}
+
+type schemaEntry struct {
+	Command string `json:"command"`
+	Tier    string `json:"tier"`
+	Built   *bool  `json:"built"`
+}
+
+func schema(t *testing.T, args ...string) []schemaEntry {
+	t.Helper()
+	r := run(t, true, append([]string{"schema"}, args...)...)
 	if r.code != 0 {
 		t.Fatalf("exit = %d: %s", r.code, r.stdout)
 	}
-	e := decode(t, r.stdout)
 	var d struct {
-		Commands []struct {
-			Command string `json:"command"`
-			Tier    string `json:"tier"`
-		} `json:"commands"`
+		Commands []schemaEntry `json:"commands"`
 	}
-	if err := json.Unmarshal(e.Data, &d); err != nil {
+	if err := json.Unmarshal(decode(t, r.stdout).Data, &d); err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]string{}
-	for _, c := range d.Commands {
-		got[c.Command] = c.Tier
+	return d.Commands
+}
+
+// The default schema lists the commands that work, each with its tier, and
+// nothing that answers NOT_BUILT.
+func TestSchemaListsTheBuiltCommands(t *testing.T) {
+	var got []string
+	for _, c := range schema(t) {
+		got = append(got, c.Command)
+		l, _, err := Resolve(strings.Fields(c.Command))
+		if err != nil {
+			t.Fatalf("%q: %v", c.Command, err)
+		}
+		if want, _ := TierOf(l.Key); c.Tier != want.String() {
+			t.Errorf("schema says %q is %q, the tier table says %q", c.Command, c.Tier, want)
+		}
+		if c.Built == nil || !*c.Built {
+			t.Errorf("%q: built = %v, want true", c.Command, c.Built)
+		}
+	}
+	if !slices.Equal(got, builtCommands) {
+		t.Errorf("schema lists %q, want %q", got, builtCommands)
+	}
+}
+
+// With --not-built it lists every command of the table, each marked built
+// or not, with its tier.
+func TestSchemaNotBuiltListsEveryCommand(t *testing.T) {
+	got := map[string]schemaEntry{}
+	for _, c := range schema(t, "--not-built") {
+		got[c.Command] = c
 	}
 	if len(got) != len(Leaves()) {
 		t.Errorf("schema has %d commands, table has %d", len(got), len(Leaves()))
 	}
 	for _, l := range Leaves() {
-		want, _ := TierOf(l.Key)
-		if got[l.Command()] != want.String() {
-			t.Errorf("schema says %q is %q, the tier table says %q", l.Command(), got[l.Command()], want)
+		c := got[l.Command()]
+		if want, _ := TierOf(l.Key); c.Tier != want.String() {
+			t.Errorf("schema says %q is %q, the tier table says %q", l.Command(), c.Tier, want)
+		}
+		if want := slices.Contains(builtCommands, l.Command()); c.Built == nil || *c.Built != want {
+			t.Errorf("%q: built = %v, want %v", l.Command(), c.Built, want)
+		}
+	}
+	text := run(t, false, "schema", "--not-built").stdout
+	if !strings.Contains(text, "credential token add") || !strings.Contains(text, "not built") {
+		t.Errorf("the text does not mark what is not built:\n%s", text)
+	}
+	if text := run(t, false, "schema").stdout; strings.Contains(text, "credential") || strings.Contains(text, "not built") {
+		t.Errorf("the default text lists what is not built:\n%s", text)
+	}
+}
+
+func TestSchemaUsageErrors(t *testing.T) {
+	for _, args := range [][]string{{"schema", "--nope"}, {"schema", "extra"}} {
+		r := run(t, true, args...)
+		if e := decode(t, r.stdout); r.code != out.ExitUsage || e.Error == nil || e.Error.Code != "USAGE" {
+			t.Errorf("%v: %+v", args, r)
+		}
+	}
+}
+
+type helpAnswer struct {
+	Usage    string   `json:"usage"`
+	Tier     string   `json:"tier"`
+	Built    *bool    `json:"built"`
+	Commands []string `json:"commands"`
+	Flags    []struct {
+		Name  string `json:"name"`
+		Value string `json:"value"`
+		Usage string `json:"usage"`
+	} `json:"flags"`
+}
+
+func help(t *testing.T, args ...string) helpAnswer {
+	t.Helper()
+	r := run(t, true, args...)
+	e := decode(t, r.stdout)
+	if r.code != 0 || !e.OK {
+		t.Fatalf("%v: %+v", args, r)
+	}
+	var h helpAnswer
+	if err := json.Unmarshal(e.Data, &h); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// Help lists only the words that lead to a built command.
+func TestHelpShowsOnlyWhatIsBuilt(t *testing.T) {
+	top := []string{"update", "version", "schema", "blue", "red"}
+	for _, tt := range []struct {
+		args, want []string
+	}{
+		{nil, top}, {[]string{"--help"}, top}, {[]string{"-h"}, top},
+		{[]string{"blue", "--help"}, []string{"check"}},
+		{[]string{"red", "-h"}, []string{"check"}},
+	} {
+		h := help(t, tt.args...)
+		if !slices.Equal(h.Commands, tt.want) || h.Built == nil || !*h.Built {
+			t.Errorf("%v: commands %q built %v, want %q and built", tt.args, h.Commands, h.Built, tt.want)
+		}
+	}
+	if text := run(t, false, "--help").stdout; strings.Contains(text, "credential") || !strings.Contains(text, "cops schema --not-built") {
+		t.Errorf("person's help:\n%s", text)
+	}
+}
+
+// Help of a command, or of a group, that is not built says so and lists
+// nothing under it.
+func TestHelpOfWhatIsNotBuiltSaysSo(t *testing.T) {
+	for _, args := range [][]string{
+		{"credential", "--help"}, {"blue", "project", "--help"}, {"blue", "project", "git", "-h"},
+		{"credential", "token", "add", "--help"}, {"blue", "project", "git", "check", "api", "--help"},
+	} {
+		h := help(t, args...)
+		if h.Built == nil || *h.Built || len(h.Commands) != 0 || len(h.Flags) != 0 {
+			t.Errorf("%v: %+v, want not built and nothing listed", args, h)
+		}
+		r := run(t, false, args...)
+		if r.code != 0 || !strings.Contains(r.stdout, "not built yet") || strings.Contains(r.stdout, "commands:") {
+			t.Errorf("person %v: %+v", args, r)
+		}
+	}
+	if h := help(t, "credential", "token", "add", "--help"); h.Usage != "cops credential token add [NAME] [flags]" || h.Tier != "change" {
+		t.Errorf("leaf that is not built: %+v", h)
+	}
+}
+
+// A usage error offers only the words that lead to a built command, and
+// says when nothing under the words typed is built.
+func TestUsageErrorsNameOnlyBuiltWords(t *testing.T) {
+	for _, tt := range []struct {
+		args     []string
+		has, not string
+	}{
+		{[]string{"nope"}, "choose one of update, version, schema, blue, red", "credential"},
+		{[]string{"blue", "nope"}, "choose one of check", "project"},
+		{[]string{"blue"}, "choose one of check", "project"},
+		{[]string{"credential"}, "not built yet", "password"},
+		{[]string{"blue", "project", "nope"}, "not built yet", "git"},
+	} {
+		r := run(t, true, tt.args...)
+		e := decode(t, r.stdout)
+		if r.code != out.ExitUsage || e.Error == nil || e.Error.Code != "USAGE" {
+			t.Fatalf("%v: %+v", tt.args, r)
+		}
+		if !strings.Contains(e.Error.Message, tt.has) || strings.Contains(e.Error.Message, tt.not) {
+			t.Errorf("%v: message %q, want %q and not %q", tt.args, e.Error.Message, tt.has, tt.not)
+		}
+	}
+}
+
+// A command that is built says in help how it is called; a row for one
+// that is not built would be shown nowhere.
+func TestEveryBuiltCommandHasAUsage(t *testing.T) {
+	for k := range handlers {
+		if _, ok := usages[k]; !ok {
+			t.Errorf("%+v is built and has no usage row", k)
+		}
+	}
+	for k := range usages {
+		if handlers[k] == nil {
+			t.Errorf("%+v has a usage row and is not built", k)
+		}
+	}
+}
+
+// Help of a built command says what it takes: the word after it and every
+// flag it reads, from the flag set it parses.
+func TestHelpOfABuiltCommandNamesItsArgumentAndFlags(t *testing.T) {
+	for _, tt := range []struct {
+		command, usage string
+		flags          []string
+	}{
+		{"blue check", "cops blue check [FOLDER] [flags]", []string{"--advisories", "--history", "--only", "--skip", "--timeout"}},
+		{"red check", "cops red check HOST [flags]", []string{"--only", "--skip", "--timeout"}},
+		{"update", "cops update [flags]", []string{"--data", "--timeout"}},
+		{"schema", "cops schema [flags]", []string{"--not-built"}},
+		{"version", "cops version", nil},
+	} {
+		h := help(t, append(strings.Fields(tt.command), "--help")...)
+		var names []string
+		for _, f := range h.Flags {
+			names = append(names, f.Name)
+			if f.Usage == "" {
+				t.Errorf("%s %s has no text", tt.command, f.Name)
+			}
+		}
+		if h.Usage != tt.usage || !slices.Equal(names, tt.flags) || h.Built == nil || !*h.Built {
+			t.Errorf("%s: usage %q flags %q built %v, want %q %q built", tt.command, h.Usage, names, h.Built, tt.usage, tt.flags)
+		}
+		text := run(t, false, append(strings.Fields(tt.command), "--help")...).stdout
+		for _, w := range append([]string{"usage: " + tt.usage}, tt.flags...) {
+			if !strings.Contains(text, w) {
+				t.Errorf("%s: the text lacks %q:\n%s", tt.command, w, text)
+			}
 		}
 	}
 }
@@ -188,12 +381,11 @@ func TestHelpListsTheNextWords(t *testing.T) {
 		args []string
 		want []string
 	}{
-		{nil, []string{"blue", "red", "credential", "doctor"}},
-		{[]string{"--help"}, []string{"blue", "red", "credential", "doctor"}},
-		{[]string{"blue", "project", "--help"}, []string{"git", "folder"}},
-		{[]string{"blue", "project", "git", "-h"}, []string{"add", "hook", "check"}},
-		{[]string{"blue", "project", "git", "check", "--help"}, []string{"cops blue project git check", "tier: change"}},
-		{[]string{"blue", "project", "git", "check", "api", "--help"}, []string{"cops blue project git check"}},
+		{nil, []string{"blue", "red", "schema", "update"}},
+		{[]string{"--help"}, []string{"blue", "red", "schema", "update"}},
+		{[]string{"blue", "--help"}, []string{"check"}},
+		{[]string{"blue", "check", "--help"}, []string{"cops blue check [FOLDER]", "tier: change"}},
+		{[]string{"blue", "check", "api", "--help"}, []string{"cops blue check [FOLDER]"}},
 	}
 	for _, tt := range tests {
 		r := run(t, false, tt.args...)
@@ -210,7 +402,7 @@ func TestHelpListsTheNextWords(t *testing.T) {
 
 // An agent reads one envelope on stdout, also for help.
 func TestHelpForAnAgentIsAnEnvelope(t *testing.T) {
-	r := run(t, true, "blue", "project", "git", "--help")
+	r := run(t, true, "blue", "--help")
 	if r.code != 0 || r.stderr != "" {
 		t.Fatalf("got %+v", r)
 	}
@@ -222,7 +414,7 @@ func TestHelpForAnAgentIsAnEnvelope(t *testing.T) {
 	if err := json.Unmarshal(e.Data, &d); err != nil {
 		t.Fatal(err)
 	}
-	if !e.OK || e.Command != "blue project git" || d.Usage != "cops blue project git <command>" || !slices.Contains(d.Commands, "hook") {
+	if !e.OK || e.Command != "blue" || d.Usage != "cops blue <command>" || !slices.Contains(d.Commands, "check") {
 		t.Errorf("envelope = %+v data = %+v", e, d)
 	}
 
@@ -234,7 +426,7 @@ func TestHelpForAnAgentIsAnEnvelope(t *testing.T) {
 	if err := json.Unmarshal(e.Data, &leaf); err != nil {
 		t.Fatal(err)
 	}
-	if !e.OK || e.Command != "blue check" || leaf.Usage != "cops blue check [NAME] [flags]" || leaf.Tier != "change" {
+	if !e.OK || e.Command != "blue check" || leaf.Usage != "cops blue check [FOLDER] [flags]" || leaf.Tier != "change" {
 		t.Errorf("leaf envelope = %+v data = %+v", e, leaf)
 	}
 }

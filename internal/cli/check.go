@@ -25,9 +25,9 @@ type checkFlags struct {
 func newCheckFlags() *checkFlags {
 	f := &checkFlags{set: flag.NewFlagSet("check", flag.ContinueOnError)}
 	f.set.SetOutput(io.Discard) // its messages repeat what was typed
-	f.set.StringVar(&f.only, "only", "", "")
-	f.set.StringVar(&f.skip, "skip", "", "")
-	f.set.DurationVar(&f.timeout, "timeout", engine.DefaultTimeout, "")
+	f.set.StringVar(&f.only, "only", "", "check only these `KINDS`, separated by commas")
+	f.set.StringVar(&f.skip, "skip", "", "leave these `KINDS` out, separated by commas")
+	f.set.DurationVar(&f.timeout, "timeout", engine.DefaultTimeout, "give each engine at most this `DURATION`, such as 90s or 5m")
 	return f
 }
 

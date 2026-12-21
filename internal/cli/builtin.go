@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"flag"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/sgnd/cops/internal/out"
@@ -23,6 +25,7 @@ type call struct {
 	agent   bool
 	confirm func(host, question string) bool
 	say     func(string) // a line for who waits, on stderr
+	built   func(Leaf) bool
 }
 
 type handler func(c call) (Result, *out.Error)
@@ -61,15 +64,43 @@ type schemaCommand struct {
 	Area    string `json:"area,omitempty"`
 	Verb    string `json:"verb"`
 	Tier    string `json:"tier"`
+	Built   bool   `json:"built"`
 }
 
-func runSchema(call) (Result, *out.Error) {
-	var cmds []schemaCommand
+// schemaFlags are the flags of schema.
+type schemaFlags struct {
+	set      *flag.FlagSet
+	notBuilt bool
+}
+
+func newSchemaFlags() *schemaFlags {
+	f := &schemaFlags{set: flag.NewFlagSet("schema", flag.ContinueOnError)}
+	f.set.SetOutput(io.Discard) // its messages repeat what was typed
+	f.set.BoolVar(&f.notBuilt, "not-built", false, "list the commands that are not built yet as well")
+	return f
+}
+
+// runSchema lists the built commands with their tier, and with --not-built
+// every command of the table.
+func runSchema(c call) (Result, *out.Error) {
+	f := newSchemaFlags()
+	if err := f.set.Parse(c.rest); err != nil || f.set.NArg() > 0 {
+		return Result{}, out.Usage("schema takes --not-built")
+	}
+	cmds := []schemaCommand{}
 	var text strings.Builder
 	for _, l := range Leaves() {
+		built := c.built(l)
+		if !built && !f.notBuilt {
+			continue
+		}
 		tier := tierName(l.Key)
-		cmds = append(cmds, schemaCommand{l.Command(), l.Key.Scope, l.Key.Area, l.Key.Verb, tier})
-		fmt.Fprintf(&text, "%-10s %s\n", tier, l.Command())
+		cmds = append(cmds, schemaCommand{l.Command(), l.Key.Scope, l.Key.Area, l.Key.Verb, tier, built})
+		mark := ""
+		if !built {
+			mark = "  (not built)"
+		}
+		fmt.Fprintf(&text, "%-10s %s%s\n", tier, l.Command(), mark)
 	}
 	return Result{Data: map[string]any{"commands": cmds}, Text: text.String()}, nil
 }
