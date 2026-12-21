@@ -81,6 +81,8 @@ func TestGenericRuleSkipsNamesAndFileHashes(t *testing.T) {
 		"module member":        `token = auth_js_1.InvalidTokenError`,
 		"path":                 `auth = "../packages/auth-core/SignIn.module.css"`,
 		"word list password":   `password: "mighty-jungle-wombat-42"`,
+		"name of a secret":     `secretName: app-postgres-credentials-prod`,
+		"call under password":  `password = read_secret_from_file_now(path)`,
 		"upper case words":     `PASSWORD_PREFIX = HASH_SHA1_PREFIX.toUpperCase`,
 		"hash of a file":       `  "tokens.json": "` + hash + `",`,
 		"hash of a lockfile":   `design-tokens.lock: ` + hash,
@@ -159,6 +161,50 @@ func TestGenericRuleKeepsRandomValues(t *testing.T) {
 	}
 }
 
+// A passphrase is a secret: under a name that ends in password, passwd,
+// pwd or secret, a value of four or more words joined by - or _ is found
+// by its own generic rule, with low confidence, where the generic rule lets
+// a list of words through.
+func TestGenericPassphraseUnderPasswordName(t *testing.T) {
+	words := strings.Fields("acorn amber anchor banjo basil canyon cedar cobalt dune ember fjord gravel harbor iris juniper kettle lagoon maple nectar orbit pebble quartz raven saddle thistle tundra velvet walnut yonder zephyr")
+	r := rand.New(rand.NewPCG(4, 7))
+	files := map[string]string{}
+	kept := 0
+	for i := range 200 {
+		v := make([]string, 4)
+		for j := range v {
+			v[j] = words[r.IntN(len(words))]
+		}
+		value := strings.Join(v, "-")
+		if entropy([]byte(value)) > 3.5 {
+			kept++
+		}
+		files[fmt.Sprintf("f%03d.env", i)] = "DB_PASSWORD=" + value + "\n"
+	}
+	fs, _ := scan(t, Config{}, writeTree(t, files))
+	low := 0
+	for _, f := range fs {
+		if f.Rule == "generic-passphrase" && f.Confidence == finding.ConfidenceLow {
+			low++
+		}
+	}
+	if len(fs) != kept || low != kept || kept < 100 {
+		t.Errorf("found %d, %d by the passphrase rule with low confidence, of the %d values the entropy keeps; want all", len(fs), low, kept)
+	}
+	for name, text := range map[string]string{
+		"quoted with _":    `client_secret: "` + strings.Join([]string{"fake", "quiet", "river", "lantern", "hollow"}, "_") + `"`,
+		"capital words":    `"adminPassword": "` + strings.Join([]string{"Fake", "Quiet", "River", "Lantern"}, "-") + `"`,
+		"words and digits": `SMTP_PASSWD=` + strings.Join([]string{"fake", "42", "quiet", "river", "lantern7"}, "-"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			fs, _ := scan(t, Config{}, writeTree(t, map[string]string{"a.txt": text + "\n"}))
+			if got := where(fs); !slices.Equal(got, []string{"generic-passphrase@a.txt:1"}) {
+				t.Errorf("found %v, want the passphrase rule", got)
+			}
+		})
+	}
+}
+
 // A bearer JSON Web Token is found whatever its payload starts with: only
 // the header is sure to be JSON that starts with {".
 func TestBearerTokenPayloadMayBeAnyBase64(t *testing.T) {
@@ -193,7 +239,7 @@ func TestDefaultRulesLoad(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the built-in rules do not load: %v", err)
 	}
-	if rs.Len() != 15 || rs.UnknownKeys() != 0 {
-		t.Errorf("rules = %d, unknown keys = %d, want 15 and 0", rs.Len(), rs.UnknownKeys())
+	if rs.Len() != 16 || rs.UnknownKeys() != 0 {
+		t.Errorf("rules = %d, unknown keys = %d, want 16 and 0", rs.Len(), rs.UnknownKeys())
 	}
 }

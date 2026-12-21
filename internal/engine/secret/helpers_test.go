@@ -42,6 +42,7 @@ func fakes() []fake {
 			strings.Repeat("FAKEKEYxNOTxREALx0123456789abcdefFAKEKEY+/\n", 3), "-----END " + "TEST PRIVATE KEY-----"},
 		{"slack-token", "xo" + "xb-", "0000000000-FAKEnotREALq7Wz9", ""},
 		{"generic-secret-assignment", "", "fake" + "Q9x2Lr7Vt4Mz8Kp3Wn6Yb1", ""},
+		{"generic-passphrase", "", strings.Join([]string{"Fake", "quiet", "river", "lantern", "hollow"}, "_"), ""},
 		{"stripe-secret-key", "sk" + "_live_", pad("FAKEtestKEYnotREAL", 24, 'Z'), ""},
 		{"database-url-password", "postgres" + "://app:", "FAKEpass7NOTreal9x", "@db.internal:5432/app"},
 		{"openai-api-key", "sk-" + "proj-", "FAKE-test-KEY-not-REAL-" + "q7Wz9Lm2Xr4Vt6Kp8Nb3Yc5Hd", ""},
@@ -76,6 +77,8 @@ func fakeLine(f fake) string {
 		return f.value()
 	case "generic-secret-assignment":
 		return `api_key = "` + f.value() + `"`
+	case "generic-passphrase":
+		return `DB_PASSWORD="` + f.value() + `"`
 	}
 	return "value " + f.value()
 }
