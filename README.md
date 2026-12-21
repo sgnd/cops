@@ -2,7 +2,7 @@
 
 One local command line for DevSecOps, for people and AI agents.
 
-> **Status: early.** There is no release yet. The first check of each team runs: build it with `make build` and see "What works today". Where cops is going is in the [roadmap](docs/plan.md); the planned work is in the [issues](https://github.com/sgnd/cops/issues). This repository was named `oops` until 2026-12-14.
+> **Status: before v1.0.0.** There is no release yet, so there is no install line: build cops from source with Go and `make build`; the program is `bin/cops`. "What works today" says what runs, and "What v1.0.0 keeps stable" what will not change. Where cops is going is in the [roadmap](docs/plan.md); the planned work is in the [issues](https://github.com/sgnd/cops/issues). This repository was named `oops` until 2026-12-14.
 
 ## What it will do
 
@@ -40,8 +40,10 @@ The first `cops blue check` on a machine without advisory data fails the gate, b
 | `cops blue check` | the current folder, or the one you name: leaked secrets, Go, npm, Maven, Python, Composer and Rust packages with known vulnerabilities, Dockerfiles, GitHub Actions workflows, GitLab CI files |
 | `cops update --data` | nothing: it fetches the public data that packages are looked up in |
 | `cops red check HOST` | services of that host that others can reach. Shown to answer without a login: Docker, Redis, the Kong admin API, Prometheus, Kafka, Elasticsearch, MongoDB, the kubelet. Shown to be reachable only, login not tested: etcd, MySQL, PostgreSQL, RabbitMQ, Grafana, Argo CD, Keycloak, Portainer, SonarQube, MinIO |
+| `cops version` | nothing: it prints the version of cops |
+| `cops schema` | nothing: it lists the commands that work, with their safety tier |
 
-Both checks take `--only`, `--skip` and `--timeout`. The answer ends with what was not checked.
+Both checks take `--only`, `--skip` and `--timeout`; the blue check also takes `--history` and `--advisories`. `--help` after a command names its flags, for example `cops blue check --help`. The answer ends with what was not checked.
 
 - **Blue** makes no network call. It looks packages up in advisory data on your machine; without that data the kind is skipped and the gate fails, and the answer says what to do (see "First steps" and "Advisory data").
 - **Packages** are read from `go.mod`, `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `composer.lock`, `Cargo.lock`, the requirements files of pip (`requirements*.txt`, with the files they name by `-r` and `-c` inside the folder) and `pom.xml`. A package that is malware is critical, stands at the top, and its fix says to replace the secrets of every machine that installed it. A vulnerability says whether it is known to be exploited (CISA) and how likely that is (EPSS). Maven has no lockfile, so `pom.xml` gives the dependencies it declares, with their versions from its properties, from parent poms inside the folder and from the `.mvn` folders that apply to it; a dependency of a dependency is not known. Which profiles of a pom are active is decided where it is built, so the version each profile gives is reported as well. A requirement of pip counts when it pins a version with `==`; the file is read with pip's own rules for lines, comments and options, and a requirement that holds a `${VARIABLE}` is unresolved. In `Cargo.lock` (lock versions 1 to 4) a crate is a package of crates.io when its source is one of the two that Cargo writes for crates.io, `registry+https://github.com/rust-lang/crates.io-index` or `sparse+https://index.crates.io/`; any other source that names the crates.io index, and a source of a kind Cargo does not write, fails the gate, and a crate from git, from a registry on another host or by path, and the project's own crates, are counted as not from a registry and are not looked up. A `Cargo.toml` is covered by the `Cargo.lock` beside it, or, when it declares no `[workspace]` itself and names no workspace elsewhere, by the lock beside the nearest `Cargo.toml` above it that declares `[workspace]` without `exclude`; any other `Cargo.toml`, and one whose `[workspace]` cops cannot tell for sure, is not checked and fails the gate. A dependency with no version cops can tell (a range, `LATEST`, an unpinned requirement, a branch, a version a parent or BOM outside the folder manages) is shown as `unresolved`, is not checked, and fails the gate, so it never looks safe. The settings files and folders read beside a lockfile or a pom, and when they make it unresolved, are in the next section. Other lockfiles and manifests, such as those of Bun, Poetry, uv, Pipenv, Gradle and Bundler, are not read yet and fail the gate. So does a lockfile in another form than its package manager writes: the readers are meant to refuse it. Malware that nobody has reported yet is not found.
@@ -93,17 +95,37 @@ A new file is used only when it arrived whole, can be read, and of every kind at
 
 ## Commands
 
-The command table is in place. `cops version`, `cops schema`, `cops update --data` and the two checks above run today. Every other command answers `NOT_BUILT` (exit 1) until its work lands. `cops schema` lists every command with its safety tier.
+`cops --help` lists the commands that work.
 
 | Group | Names |
 |---|---|
 | Teams | `blue` `red` |
-| Built-in | `list` `test` `config` `update` `version` `schema` |
-| cops's own | `credential` `group` `policy` `engine` `finding` `waiver` `report` |
-| Across teams | `export` `import` `status` |
-| About cops | `agent` `audit` `doctor` |
+| Built-in | `update` `version` `schema` |
 
-Ask any level for its next words with `--help`, for example `cops blue --help`. The blue team has the types project, image, cloud and cluster; the red team has site. Plain synonyms: `scan` for `check`, `ls` for `list`, `rm` for `remove`.
+The command table holds more commands, planned and not built yet. Each answers `NOT_BUILT` (exit 1), and help and `cops schema` leave it out; `cops schema --not-built` lists them all, and the [roadmap](docs/plan.md#commands-not-built-yet) names them. Plain synonym: `scan` for `check`.
+
+## What v1.0.0 keeps stable
+
+From v1.0.0 on, what this table names changes only by adding: a new command, flag, field or name may come in any release, and a rename or a removal waits for 2.0.0.
+
+| Part | What stays |
+|---|---|
+| Commands | `cops blue check [FOLDER]` with `--only`, `--skip`, `--history`, `--timeout` and `--advisories`; `cops red check HOST` with `--only`, `--skip` and `--timeout`; `cops update --data` with `--timeout`; `cops version`; `cops schema` with `--not-built`; `--help`, `-h` and `--version`; the synonym `scan` for `check`, so `cops blue scan` runs `cops blue check` |
+| The answer for a program | One JSON object on stdout when stdout is not a terminal, or when `COPS_AGENT=1` is set: `ok`, `command`, `data` or `error` (`code`, `message`, `hint`), and `meta` (`contract`, `version`, `duration_ms`) |
+| The data of a check | The fields with their types are listed in [`check-blue.golden`](internal/cli/testdata/check-blue.golden) and [`check-red.golden`](internal/cli/testdata/check-red.golden). A test holds one fixed run of each team to its list. A place in `locations[]` has `file`, `line`, `commit`, `package`, `version` and `url`, each left out where it does not apply |
+| The data of `cops schema` | `commands[]`, each with `command`, `scope`, `area`, `verb`, `tier` and `built`; `scope` and `area` are left out for a command that has none. The tiers are `read`, `change`, `protected`, `dangerous`, `safety` and `person` |
+| The data of `cops version` | `version` |
+| The data of `cops update --data` | `files[]`, each with `name`, `source` and `entries`. When a file is not updated, the answer is the error `DATA` in place of data, and its message says why |
+| Exit codes | 0 passed, 1 error (`NOT_BUILT` too), 2 usage, 3 not found, 6 needs a person, 9 the gate failed. 7 (time out) and 8 (conflict) keep these meanings and are not returned yet |
+| Names in the answer | the kinds that `--only` and `--skip` take; the gate rules `kind-failed`, `kind-incomplete`, `kind-skipped`, `secret-found`, `severity-high`, `severity-unrated` and `known-exploited`; the count names of a kind; the statuses of a kind and of an engine `ok`, `failed` and `skipped`; the severity of a finding `critical`, `high`, `medium`, `low`, `info` and `unrated`; its confidence `high`, `medium` and `low`; its status `new`, `known`, `waived` and `fixed`; the error codes `USAGE`, `NOT_FOUND`, `NOT_BUILT`, `NEEDS_PERSON`, `POLICY`, `HISTORY`, `HOME`, `DATA` and `INTERNAL` |
+| Files | the cops folder `~/.cops` (or the folder `COPS_HOME` names) and the advisory data that `cops update --data` writes in it |
+
+Experimental, and may change in any release:
+
+- every command that answers `NOT_BUILT`;
+- the names of the engines, in `engines[]` of a kind and of a finding: an engine may be renamed, split or replaced;
+- text for people: the text answer at a terminal, help, and in the JSON the `message` and `hint` of an error, the `notes`, the `reason` of a kind, and the `title` and `fix` of a finding. A program reads the codes and names above, not these texts;
+- the values of the fields of a finding that no check fills yet: `reachable` (`unknown`, or `yes` for a red finding), `first_seen` and `last_seen`.
 
 ## Three layers
 

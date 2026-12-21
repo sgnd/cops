@@ -67,3 +67,17 @@ func TestDefault(t *testing.T) {
 		})
 	}
 }
+
+// The rule names are part of the output contract: a script reads them in
+// data.gate.failed_rules. A rule is only added; a rename or a removal waits
+// for a new major version.
+func TestRuleNamesAreTheContract(t *testing.T) {
+	got := []string{RuleFailed, RuleIncomplete, RuleSkipped, RuleSecret, RuleSeverity, RuleUnrated, RuleExploited}
+	want := []string{"kind-failed", "kind-incomplete", "kind-skipped", "secret-found", "severity-high", "severity-unrated", "known-exploited"}
+	if !slices.Equal(got, want) {
+		t.Errorf("rules = %q, want %q", got, want)
+	}
+	if v := Default(engine.Report{}); v.Policy != "default" {
+		t.Errorf("policy = %q, want default", v.Policy)
+	}
+}

@@ -37,7 +37,8 @@ There is no release yet. You build cops from source with Go and `make build`; th
 | `cops blue check` | Checks a folder, the current one unless you name another, for leaked secrets; packages with known vulnerabilities or reported malware, from the lockfiles and manifests of Go, npm, pnpm, Yarn, Maven, pip, Composer and Cargo; Dockerfiles; GitHub Actions workflows; and GitLab CI files. With `--history` it also checks every version of every file in the git history and names the commit that held a secret. |
 | `cops update --data` | Fetches the public advisory data that packages are looked up in: OSV, the list of vulnerabilities known to be exploited (CISA), and exploit scores (EPSS). It downloads whole files, so nobody learns which packages you have. |
 | `cops red check HOST` | Asks the services on a short list of ports of one host what they are, one harmless question each, and a second one over TLS where the first gets no clear answer. It reports the services that should not be reachable, above all those that answer without a login. It tries no login, reads no data and changes nothing. |
-| `cops schema` | Lists every command with its safety tier. |
+| `cops version` | Prints the version of cops. |
+| `cops schema` | Lists the commands that work, with their safety tier. With `--not-built` it lists every command of the table, each marked built or not. |
 
 - For Rust, a `Cargo.toml` is covered by the `Cargo.lock` beside it, or, when it declares no `[workspace]` itself and names no workspace elsewhere, by the lock beside the nearest `Cargo.toml` above it that declares `[workspace]` without `exclude`; any other `Cargo.toml` is not checked and fails the gate.
 - In a `Cargo.lock`, a crate counts as one of crates.io only by the two sources Cargo writes for it; any other source that names the crates.io index, and a source of a kind Cargo does not write, fails the gate.
@@ -47,9 +48,23 @@ There is no release yet. You build cops from source with Go and `make build`; th
 - A person at a terminal gets text; a program gets one JSON answer. The answer lists each kind it was asked to check, with how it went, the kinds left out with `--skip`, and the kinds that are not built yet.
 - The value of a found secret is never printed or stored. The finding holds its kind, its place and a keyed fingerprint.
 - A finding comes with a fix in words, such as the version to upgrade to. When the advisory lists no fixed version, the finding says so.
-- Every other command that `cops schema` lists already has its safety tier, and answers `NOT_BUILT` until it is built. `cops version` works too. The tier says what an agent may do: writing a waiver, for example, is for a person only.
+- Every other command of the command table already has its safety tier, and answers `NOT_BUILT` until it is built (see "Commands not built yet"). The tier says what an agent may do: writing a waiver, for example, is for a person only.
+- What v1.0.0 will keep stable, and what is experimental, is in the [README](../README.md#what-v100-keeps-stable).
 
 What each check reads, and when it says it could not tell, is in the [README](../README.md#what-works-today).
+
+## Commands not built yet
+
+The command table holds more commands than work today. Each has its safety tier, answers `NOT_BUILT` (exit 1) until it is built, is left out of help and of `cops schema`, and is not part of what v1.0.0 keeps stable. `cops schema --not-built` lists them all.
+
+| Group | Names |
+|---|---|
+| Built-in | `list` `test` `config` |
+| cops's own | `credential` `group` `policy` `engine` `finding` `waiver` `report` |
+| Across teams | `export` `import` `status` |
+| About cops | `agent` `audit` `doctor` |
+
+Under the two teams, only `check` is built. The blue team also has the types project, image, cloud and cluster, and the red team has site; their commands answer `NOT_BUILT` too. Plain synonyms: `ls` for `list`, `rm` for `remove`.
 
 ## Comes next
 

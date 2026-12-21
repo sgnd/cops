@@ -120,12 +120,13 @@ func fetchedAt(p string) (time.Time, bool) {
 	return t, err == nil
 }
 
-// Result is how one file went.
+// Result is how one file went. Error is not in the JSON: a file that was
+// not updated makes update answer with an error, whose message says why.
 type Result struct {
 	Name    string `json:"name"`
 	Source  string `json:"source"`
 	Entries int    `json:"entries"` // 0 when it was not replaced
-	Error   string `json:"error,omitempty"`
+	Error   string `json:"-"`
 }
 
 // Update fetches every file into dir and says what it is doing with say. A

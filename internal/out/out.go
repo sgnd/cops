@@ -115,10 +115,6 @@ type Meta struct {
 	Contract   int    `json:"contract"`
 	Version    string `json:"version"`
 	DurationMS int64  `json:"duration_ms"`
-	// Warnings are things that went wrong beside the result.
-	Warnings []string `json:"warnings,omitempty"`
-	// Truncated: a list stopped at --limit; more items exist.
-	Truncated bool `json:"truncated,omitempty"`
 }
 
 // Write prints env as one JSON object and a newline. The contract number is

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"slices"
 	"strings"
 
 	"github.com/sgnd/cops/internal/out"
@@ -75,30 +74,35 @@ func (n *node) descend(args []string) (at *node, consumed int, words []string) {
 // resolve finds the command the words name. rest is what follows it: the
 // NAME and the flags. words are the table's words it reached, also on an
 // error, so a caller can name the command without repeating what was typed.
-func (n *node) resolve(args []string) (leaf Leaf, rest, words []string, err *out.Error) {
-	at, used, words := n.descend(args)
+func (r router) resolve(args []string) (leaf Leaf, rest, words []string, err *out.Error) {
+	at, used, words := r.tree.descend(args)
 	if at.leaf != nil {
 		return *at.leaf, args[used:], words, nil
 	}
-	return Leaf{}, nil, words, at.stopped(args[used:], words)
+	return Leaf{}, nil, words, r.stopped(at, args[used:], words)
 }
 
-// stopped is the usage error for words that end before a leaf. next is what
-// follows the words found. It never repeats a word that is not in the
-// table: that word may be a secret typed in the wrong place.
-func (n *node) stopped(next, words []string) *out.Error {
+// stopped is the usage error for words that end before a leaf at n. next
+// is what follows the words found. It offers only the words that lead to a
+// built command, and never repeats a word that is not in the table: that
+// word may be a secret typed in the wrong place.
+func (r router) stopped(n *node, next, words []string) *out.Error {
 	at := strings.TrimSpace("cops " + strings.Join(words, " "))
-	choices := strings.Join(slices.Clone(n.order), ", ")
-	if len(next) > 0 && !strings.HasPrefix(next[0], "-") {
-		return out.Usage("unknown command: no such word after %q; choose one of %s", at, choices)
+	unknown := len(next) > 0 && !strings.HasPrefix(next[0], "-")
+	choices := "choose one of " + strings.Join(r.shown(n), ", ")
+	if len(r.shown(n)) == 0 {
+		choices = "the commands under it are not built yet"
 	}
-	return out.Usage("incomplete command %q: choose one of %s", at, choices)
+	if unknown {
+		return out.Usage("unknown command: no such word after %q; %s", at, choices)
+	}
+	return out.Usage("incomplete command %q: %s", at, choices)
 }
 
 // Resolve finds the command the words name in the command table. rest is
 // what follows it: the NAME and the flags. A word that is not in the table,
 // or a path that stops before a verb, is a usage error.
 func Resolve(args []string) (leaf Leaf, rest []string, err *out.Error) {
-	leaf, rest, _, err = root.resolve(args)
+	leaf, rest, _, err = tableRouter.resolve(args)
 	return leaf, rest, err
 }

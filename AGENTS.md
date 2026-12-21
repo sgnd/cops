@@ -11,6 +11,7 @@ Rules for AI coding agents working in this repository.
 
 - The command table is `internal/cli/table.go`; the tier of each command is `internal/cli/tiers.go`. Add a command by adding a row to the table and its tier in the same change: a test fails for a command without a tier.
 - Use only verbs the table has. The docs test fails when a Markdown file names a command that is not in the table.
+- A built command has a handler in `internal/cli/builtin.go` and a row in `usages` in `internal/cli/help.go`, which help prints; a test fails for one without the other. A command without a handler is left out of help and `cops schema`.
 
 ## Rules
 

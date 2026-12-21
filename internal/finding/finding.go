@@ -16,7 +16,7 @@ import (
 )
 
 // Finding is one problem a check reported, de-duplicated across engines.
-// The JSON field names are the output contract. "location" is a list: the
+// The JSON field names are the output contract. "locations" is a list: the
 // same problem can be in several places (the same secret on two lines of a
 // file), and each place is shown.
 type Finding struct {
@@ -28,7 +28,7 @@ type Finding struct {
 	Engines    []string   `json:"engines"`
 	CVE        string     `json:"cve"`
 	CWE        string     `json:"cwe"`
-	Locations  []Location `json:"location"`
+	Locations  []Location `json:"locations"`
 	Title      string     `json:"title"`
 	Fix        string     `json:"fix"`
 	Reachable  Reachable  `json:"reachable"`

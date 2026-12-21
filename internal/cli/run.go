@@ -44,7 +44,7 @@ func (r router) run(args []string, env Env) int {
 		command, res, herr := r.help(args)
 		return emit(env, command, res, herr, start)
 	}
-	leaf, rest, words, rerr := r.tree.resolve(args)
+	leaf, rest, words, rerr := r.resolve(args)
 	if rerr != nil {
 		return emit(env, strings.Join(words, " "), Result{}, rerr, start)
 	}
@@ -60,7 +60,7 @@ func (r router) run(args []string, env Env) int {
 		return emit(env, leaf.Command(), Result{}, out.NeedsPerson("%s needs a person, and cannot ask for one yet", leaf.Command()), start)
 	}
 	res, herr := h(call{leaf: leaf, rest: rest, version: env.Version, agent: env.Agent, confirm: env.Confirm,
-		say: func(s string) { fmt.Fprintln(env.Stderr, s) }})
+		say: func(s string) { fmt.Fprintln(env.Stderr, s) }, built: r.built})
 	return emit(env, leaf.Command(), res, herr, start)
 }
 

@@ -16,25 +16,37 @@ import (
 // updateData is advisory.Update; a test sets another.
 var updateData = advisory.Update
 
+// updateFlags are the flags of update.
+type updateFlags struct {
+	set     *flag.FlagSet
+	data    bool
+	timeout time.Duration
+}
+
+func newUpdateFlags() *updateFlags {
+	f := &updateFlags{set: flag.NewFlagSet("update", flag.ContinueOnError)}
+	f.set.SetOutput(io.Discard) // its messages repeat what was typed
+	f.set.BoolVar(&f.data, "data", false, "fetch the public advisory data that packages are looked up in")
+	f.set.DurationVar(&f.timeout, "timeout", time.Hour, "stop after this `DURATION`, such as 30m")
+	return f
+}
+
 // runUpdate fetches the advisory data with --data. An agent may do that: it
 // fetches data from fixed addresses and no code. cops itself is not updated
 // by it yet, and that will need a person.
 func runUpdate(c call) (Result, *out.Error) {
-	set := flag.NewFlagSet("update", flag.ContinueOnError)
-	set.SetOutput(io.Discard) // its messages repeat what was typed
-	data := set.Bool("data", false, "")
-	timeout := set.Duration("timeout", time.Hour, "")
-	if err := set.Parse(c.rest); err != nil || set.NArg() > 0 || *timeout <= 0 {
+	f := newUpdateFlags()
+	if err := f.set.Parse(c.rest); err != nil || f.set.NArg() > 0 || f.timeout <= 0 {
 		return Result{}, out.Usage("update takes --data and --timeout, such as 30m")
 	}
-	if !*data {
+	if !f.data {
 		return Result{}, out.Errf(out.ExitError, "NOT_BUILT", "cops update --data fetches the advisory data", "update of cops itself is not built yet")
 	}
 	dir, err := home.Dir()
 	if err != nil {
 		return Result{}, homeErr(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), f.timeout)
 	defer cancel()
 	files, err := updateData(ctx, advisory.Dir(dir), c.say)
 	if files == nil && err != nil {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"runtime"
@@ -44,7 +45,7 @@ func TestFindingJSONFields(t *testing.T) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"id", "kind", "rule", "severity", "confidence", "engines", "cve", "cwe", "location", "title", "fix", "reachable", "epss", "kev", "status", "first_seen", "last_seen", "owasp", "more_locations"}
+	want := []string{"id", "kind", "rule", "severity", "confidence", "engines", "cve", "cwe", "locations", "title", "fix", "reachable", "epss", "kev", "status", "first_seen", "last_seen", "owasp", "more_locations"}
 	var got []string
 	for k := range m {
 		got = append(got, k)
@@ -57,8 +58,8 @@ func TestFindingJSONFields(t *testing.T) {
 	if m["reachable"] != "unknown" || m["status"] != "new" || m["severity"] != "high" {
 		t.Errorf("finding = %s", b)
 	}
-	if loc, ok := m["location"].([]any); !ok || len(loc) != 1 {
-		t.Errorf("location = %v, want a list of one place", m["location"])
+	if loc, ok := m["locations"].([]any); !ok || len(loc) != 1 {
+		t.Errorf("locations = %v, want a list of one place", m["locations"])
 	}
 	var back Finding
 	if err := json.Unmarshal(b, &back); err != nil {
@@ -67,6 +68,28 @@ func TestFindingJSONFields(t *testing.T) {
 	f.Reachable = ReachableUnknown // empty is written as unknown
 	if !reflect.DeepEqual(back, f) {
 		t.Errorf("round trip = %+v, want %+v", back, f)
+	}
+}
+
+// The six fields of a place are the output contract too. A red finding has
+// only url, a finding in the git history a commit, so no one run of a check
+// shows them all: each is set here, and a field left empty is left out.
+func TestLocationJSONFields(t *testing.T) {
+	b, err := json.Marshal(Location{File: "go.sum", Line: 3, Commit: "abc123", Package: "golang.org/x/net", Version: "0.1.0", URL: "https://example.com/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	got := slices.Sorted(maps.Keys(m))
+	want := []string{"commit", "file", "line", "package", "url", "version"}
+	if !slices.Equal(got, want) {
+		t.Errorf("fields = %v, want %v", got, want)
+	}
+	if b, _ := json.Marshal(Location{URL: "https://example.com/"}); string(b) != `{"url":"https://example.com/"}` {
+		t.Errorf("a place with only url = %s", b)
 	}
 }
 

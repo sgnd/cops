@@ -3,6 +3,8 @@ package out
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -135,5 +137,18 @@ func TestWriteEscapesWhatDoesNotPrint(t *testing.T) {
 	var e struct{ Data string }
 	if err := json.Unmarshal(b.Bytes(), &e); err != nil || e.Data != name {
 		t.Errorf("read back %q (%v), want %q", e.Data, err, name)
+	}
+}
+
+// meta holds only fields that cops sets on every answer. A field that
+// nothing sets would be a promise of v1.0.0 with nothing behind it.
+func TestMetaHasOnlyFieldsThatAreSet(t *testing.T) {
+	var names []string
+	m := reflect.TypeFor[Meta]()
+	for i := range m.NumField() {
+		names = append(names, strings.Split(m.Field(i).Tag.Get("json"), ",")[0])
+	}
+	if want := []string{"contract", "version", "duration_ms"}; !slices.Equal(names, want) {
+		t.Errorf("meta fields = %q, want %q", names, want)
 	}
 }

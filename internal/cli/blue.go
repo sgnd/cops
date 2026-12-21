@@ -24,14 +24,24 @@ var (
 	bluePlanned = []finding.Kind{finding.KindCode, finding.KindPackage, finding.KindLicense}
 )
 
+// blueFlags are the flags of every check, and two of the blue check's own.
+type blueFlags struct {
+	*checkFlags
+	advisories string
+	history    bool
+}
+
+func newBlueFlags() *blueFlags {
+	f := &blueFlags{checkFlags: newCheckFlags()}
+	f.set.StringVar(&f.advisories, "advisories", "", "look packages up in this `FOLDER` of OSV files, in place of the data cops update --data fetched")
+	f.set.BoolVar(&f.history, "history", false, "check every version of every file in the git history as well")
+	return f
+}
+
 // runBlueCheck checks a folder, by default the current one. It reads files
 // and makes no network call.
 func runBlueCheck(c call) (Result, *out.Error) {
-	f := newCheckFlags()
-	var advisories string
-	var history bool
-	f.set.StringVar(&advisories, "advisories", "", "")
-	f.set.BoolVar(&history, "history", false, "")
+	f := newBlueFlags()
 	target, uerr := f.parse(c.rest)
 	if uerr != nil {
 		return Result{}, uerr
@@ -52,7 +62,7 @@ func runBlueCheck(c call) (Result, *out.Error) {
 	if info, serr := os.Stat(root); err != nil || serr != nil || !info.IsDir() {
 		return Result{}, out.Errf(out.ExitNotFound, "NOT_FOUND", "", "the target is not a folder that can be read")
 	}
-	if history {
+	if f.history {
 		if !slices.Contains(kinds, finding.KindSecret) {
 			return Result{}, out.Usage("--history is for the secret kind, which is not checked in this run")
 		}
@@ -73,11 +83,11 @@ func runBlueCheck(c call) (Result, *out.Error) {
 		return Result{}, homeErr(err)
 	}
 	var notes []string
-	if _, err := os.Lstat(filepath.Join(root, ".git")); err == nil && !history && slices.Contains(kinds, finding.KindSecret) {
+	if _, err := os.Lstat(filepath.Join(root, ".git")); err == nil && !f.history && slices.Contains(kinds, finding.KindSecret) {
 		notes = append(notes, "secret: the git history was not checked, and a secret removed from a file is still in it; add --history")
 	}
-	dep := dependency.Config{Pack: advisories}
-	if advisories == "" && slices.Contains(kinds, finding.KindDependency) {
+	dep := dependency.Config{Pack: f.advisories}
+	if f.advisories == "" && slices.Contains(kinds, finding.KindDependency) {
 		files, err := advisory.Find(advisory.Dir(dir))
 		if !errors.Is(err, advisory.ErrNone) {
 			dep = dependency.Config{Pack: files.Pack, Ecosystems: files.Ecosystems, KEV: files.KEV, EPSS: files.EPSS}
@@ -87,8 +97,8 @@ func runBlueCheck(c call) (Result, *out.Error) {
 			notes = append(notes, "dependency: a part of the advisory data is missing; run cops update --data")
 		}
 	}
-	return runCheck(TeamBlue, root, true, f, kinds, leftOut, bluePlanned, notes,
-		secret.New(secret.Config{Key: key, History: history}),
+	return runCheck(TeamBlue, root, true, f.checkFlags, kinds, leftOut, bluePlanned, notes,
+		secret.New(secret.Config{Key: key, History: f.history}),
 		dependency.New(dep),
 		config.NewIaC(config.Config{}),
 		config.NewWorkflow(config.Config{}))
