@@ -20,6 +20,7 @@ type fake struct {
 	spec     Spec
 	findings []finding.Finding
 	counts   map[Count]int
+	folders  []string // Result.Installed
 	err      error
 	panics   bool
 	goexit   bool
@@ -66,7 +67,7 @@ func (f *fake) Run(ctx context.Context, t Target) (Result, error) {
 			return Result{}, ctx.Err()
 		}
 	}
-	return Result{Findings: f.findings, Counts: f.counts}, f.err
+	return Result{Findings: f.findings, Counts: f.counts, Installed: f.folders}, f.err
 }
 
 func newFake(name string, kinds ...finding.Kind) *fake {

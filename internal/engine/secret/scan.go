@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path"
@@ -18,6 +19,8 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/sgnd/cops/internal/engine"
+	"github.com/sgnd/cops/internal/engine/dependency"
 	"github.com/sgnd/cops/internal/finding"
 	"github.com/sgnd/cops/internal/githistory"
 )
@@ -44,27 +47,39 @@ var (
 // ID and sorted, and the summary. An error means the scan did not finish:
 // it returns no findings.
 func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summary, error) {
+	fs, sum, _, err := e.scan(ctx, root)
+	return fs, sum, err
+}
+
+// scan is Scan, and also returns the first engine.MaxInstalled folders
+// passed over as installed, sorted.
+func (e *Engine) scan(ctx context.Context, root string) ([]finding.Finding, Summary, []string, error) {
 	if e.err != nil {
-		return nil, Summary{}, e.err
+		return nil, Summary{}, nil, e.err
 	}
 	if e.rules == nil {
-		return nil, Summary{}, errors.New("secret engine: not made by New")
+		return nil, Summary{}, nil, errors.New("secret engine: not made by New")
 	}
 	sum := Summary{UnknownKeys: e.rules.unknownKeys}
 	info, err := os.Lstat(root)
 	if err != nil || !info.IsDir() {
-		return nil, Summary{}, errRoot
+		return nil, Summary{}, nil, errRoot
 	}
 	tree, err := rootsOf(root)
 	if err != nil {
-		return nil, Summary{}, errRoot
+		return nil, Summary{}, nil, errRoot
 	}
 	s := &tally{sum: &sum, set: &finding.Set{}}
 	if e.useIgnore {
 		if s.ign, err = readIgnore(root, e.history, &sum); err != nil {
-			return nil, Summary{}, err
+			return nil, Summary{}, nil, err
 		}
 	}
+	installed, err := dependency.OpenInstalled(root)
+	if err != nil {
+		return nil, Summary{}, nil, errRoot
+	}
+	defer installed.Close()
 	envs := venvs{}
 	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if cerr := ctx.Err(); cerr != nil {
@@ -73,19 +88,23 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 		if err != nil {
 			return errWalk
 		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return errPath
+		}
+		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
 			// Only the root's own .git: a .git folder deeper down is
 			// ordinary content another tool would not see either.
 			if d.Name() == ".git" && filepath.Dir(p) == filepath.Clean(root) {
 				return fs.SkipDir
 			}
+			if installed.Folder(p, rel) {
+				s.passOver(rel)
+				return fs.SkipDir
+			}
 			return nil
 		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return errPath
-		}
-		rel = filepath.ToSlash(rel)
 		// The skip rules come first, so a link they skip is allowed as a
 		// file there is, wherever it points.
 		if e.rules.skipsFile(rel) {
@@ -107,16 +126,16 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 	})
 	if walkErr != nil {
 		if cerr := ctx.Err(); cerr != nil {
-			return nil, Summary{}, cerr
+			return nil, Summary{}, nil, cerr
 		}
-		return nil, Summary{}, walkErr
+		return nil, Summary{}, nil, walkErr
 	}
 	if e.history {
 		if err := e.scanHistory(ctx, root, s); err != nil {
-			return nil, Summary{}, err
+			return nil, Summary{}, nil, err
 		}
 	}
-	return s.set.List(), sum, nil
+	return s.set.List(), sum, s.installed(), nil
 }
 
 // venvMarkerMax is the largest pyvenv.cfg that marks a virtual environment;
@@ -234,11 +253,32 @@ func within(root, p string) bool {
 
 // tally is what one Scan gathers.
 type tally struct {
-	ign  map[string]bool
-	set  *finding.Set
-	sum  *Summary
-	past map[string]bool // the findings that have a place in the history
-	dull dullLines
+	ign    map[string]bool
+	set    *finding.Set
+	sum    *Summary
+	past   map[string]bool // the findings that have a place in the history
+	passed map[string]bool // the folders of installed packages passed over
+	dull   dullLines
+}
+
+// passOver counts the folder of installed packages at dir, a slash path
+// under the scan root, once a scan, in the folder and in the history.
+func (s *tally) passOver(dir string) {
+	if s.passed == nil {
+		s.passed = map[string]bool{}
+	}
+	if !s.passed[dir] {
+		s.passed[dir] = true
+		s.sum.Installed++
+	}
+}
+
+// installed is the first engine.MaxInstalled folders passed over, sorted.
+// A folder whose name the report cannot hold, as one that is not UTF-8 in
+// the history, is counted and not named.
+func (s *tally) installed() []string {
+	dirs := slices.DeleteFunc(slices.Sorted(maps.Keys(s.passed)), func(d string) bool { return !engine.InstalledFolder(d) })
+	return dirs[:min(len(dirs), engine.MaxInstalled)]
 }
 
 // place is where a text is: a path, and the commit for one from the history.
@@ -256,7 +296,18 @@ func (e *Engine) scanHistory(ctx context.Context, root string, s *tally) error {
 	}
 	defer repo.Close()
 	s.past = map[string]bool{}
-	st, err := repo.Each(ctx, func(v githistory.Version) error {
+	// A node_modules folder is passed over at a commit where it is a folder
+	// of installed packages. Composer's folders are not known there: they
+	// depend on what Composer wrote into its vendor-dir, which a commit
+	// rarely holds, so they are read.
+	pass := func(dir string, beside func(string) bool) bool {
+		if path.Base(dir) == "node_modules" && dependency.NodeModulesInstalled(beside) {
+			s.passOver(dir)
+			return true
+		}
+		return false
+	}
+	st, err := repo.Each(ctx, pass, func(v githistory.Version) error {
 		if e.rules.skipsFile(v.Path) {
 			s.sum.Allowed++
 			return nil
@@ -596,6 +647,9 @@ func (e *Engine) add(r *rule, at place, line int, value []byte, reported *int, s
 	}
 	f.Severity = finding.SeverityHigh
 	f.Confidence = finding.ConfidenceMedium
+	if r.generic {
+		f.Confidence = finding.ConfidenceLow
+	}
 	f.Engines = []string{Name}
 	if err := s.set.Add(f); err != nil {
 		return errors.New("secret engine: two findings with one ID do not merge")

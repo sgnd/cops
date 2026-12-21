@@ -2,6 +2,7 @@ package secret
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sgnd/cops/internal/engine"
 )
 
 var testCfg = Config{Rules: []byte(testRules)}
@@ -373,6 +376,120 @@ func TestVirtualEnvironmentFilesAreScanned(t *testing.T) {
 	}
 	if want := (Summary{Files: 4, VenvLinks: 4}); sum != want {
 		t.Errorf("summary %+v, want %+v", sum, want)
+	}
+}
+
+// The folders a package manager installed into are passed over: a
+// node_modules folder beside a package.json or an npm, pnpm, Yarn or Bun
+// lockfile (.pnpm in it too), and in a vendor-dir Composer filled from the
+// lock beside its composer.json, composer/, bin/ and the folder of each
+// package of that lock. Each folder passed over counts once; anything else
+// in vendor is read.
+func TestInstalledPackageFoldersAreNotWalked(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"app.txt":               tok("0001"),
+		"package.json":          `{"name": "app"}`,
+		"node_modules/pkg/a.js": tok("0002"),
+		"node_modules/.pnpm/x@1/node_modules/x/b.js": tok("0003"),
+		"web/yarn.lock":                  "",
+		"web/node_modules/y/c.js":        tok("0004"),
+		"packages/a/package.json":        `{"name": "a"}`,
+		"packages/a/node_modules/z/i.js": tok("0008"),
+		"composer.json":                  `{"name": "acme/app"}`,
+		"composer.lock":                  `{"packages": [{"name": "acme/lib", "version": "1.0.0"}]}`,
+		"vendor/composer/installed.json": `{"packages": []}`,
+		"vendor/acme/lib/d.php":          tok("0005"),
+		"vendor/other/e.php":             tok("0006"),
+		"vendor/autoload.php":            tok("0007"),
+	})
+	fs, sum := scan(t, testCfg, root)
+	want := []string{"test-token@app.txt:1", "test-token@vendor/autoload.php:1", "test-token@vendor/other/e.php:1"}
+	if got := where(fs); !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+	// node_modules, web/node_modules, packages/a/node_modules,
+	// vendor/composer and vendor/acme/lib.
+	if sum.Installed != 5 || sum.Allowed != 0 {
+		t.Errorf("summary %+v, want 5 installed and none allowed", sum)
+	}
+}
+
+// The engine names the folders it passed over: the first ten, sorted, and
+// the count says how many there were.
+func TestInstalledFoldersAreNamed(t *testing.T) {
+	files := map[string]string{}
+	for i := range 12 {
+		files[fmt.Sprintf("app%02d/package.json", i)] = "{}"
+		files[fmt.Sprintf("app%02d/node_modules/p/a.js", i)] = tok("0001")
+	}
+	res, err := New(testCfg).Run(context.Background(), engine.Target{Root: writeTree(t, files)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{}
+	for i := range engine.MaxInstalled {
+		want = append(want, fmt.Sprintf("app%02d/node_modules", i))
+	}
+	if !slices.Equal(res.Installed, want) || res.Counts[engine.CountInstalled] != 12 || len(res.Findings) != 0 {
+		t.Errorf("folders %v, installed %d, %d findings; want %v, 12 and none", res.Installed, res.Counts[engine.CountInstalled], len(res.Findings), want)
+	}
+}
+
+// A folder name the report cannot hold is counted and not named, so a
+// hostile repository cannot fail the scan with it.
+func TestInstalledFolderNamesTheReportCannotHold(t *testing.T) {
+	s := &tally{passed: map[string]bool{"\xff/node_modules": true, "node_modules": true}}
+	if got := s.installed(); !slices.Equal(got, []string{"node_modules"}) {
+		t.Errorf("named %q, want node_modules only", got)
+	}
+}
+
+// A node_modules folder with no package.json and no lockfile beside it
+// holds a project's own code, not packages a package manager installed: it
+// is walked, also when the root has a package.json, and also when the
+// package.json beside it is not a regular file.
+func TestNodeModulesWithoutManifestIsWalked(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"package.json":                   `{"name": "app"}`,
+		"package-lock.json":              `{}`,
+		"src/node_modules/app/config.js": tok("0001"),
+		"lib/node_modules/settings.env":  tok("0002"),
+		"odd/package.json/x":             "",
+		"odd/node_modules/q.js":          tok("0003"),
+		"node_modules/pkg/a.js":          tok("0004"),
+	})
+	fs, sum := scan(t, testCfg, root)
+	want := []string{"test-token@lib/node_modules/settings.env:1", "test-token@odd/node_modules/q.js:1", "test-token@src/node_modules/app/config.js:1"}
+	if got := where(fs); !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+	if sum.Installed != 1 {
+		t.Errorf("installed %d, want 1 (node_modules beside package.json)", sum.Installed)
+	}
+}
+
+// Without a composer.lock, or before Composer filled the vendor-dir, vendor
+// is read like any other folder. A scan root named node_modules is walked:
+// the person asked for it.
+func TestInstalledFoldersNeedTheirMarks(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"composer.json":         `{"name": "acme/app"}`,
+		"vendor/acme/lib/a.php": tok("0001"),
+	})
+	fs, sum := scan(t, testCfg, root)
+	if got := where(fs); !slices.Equal(got, []string{"test-token@vendor/acme/lib/a.php:1"}) || sum.Installed != 0 {
+		t.Errorf("no lock: found %v, %+v", got, sum)
+	}
+	nm := filepath.Join(t.TempDir(), "node_modules")
+	if err := os.MkdirAll(filepath.Join(nm, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nm, "pkg", "a.js"), []byte(tok("0002")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fs, sum = scan(t, testCfg, nm)
+	if got := where(fs); !slices.Equal(got, []string{"test-token@pkg/a.js:1"}) || sum.Installed != 0 {
+		t.Errorf("root named node_modules: found %v, %+v", got, sum)
 	}
 }
 

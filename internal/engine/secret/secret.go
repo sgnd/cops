@@ -9,7 +9,8 @@
 // (default.toml), written for cops. Supported:
 //
 //   - [[rules]]: id, description, regex, path, keywords, entropy,
-//     secretGroup, tags;
+//     secretGroup, tags (a rule tagged generic reports its findings with
+//     low confidence, every other rule with medium);
 //   - per rule: [rules.allowlist] and [[rules.allowlists]];
 //   - global: [allowlist] and [[allowlists]], with targetRules;
 //   - in an allowlist: description, condition (OR, the default, or AND),
@@ -29,7 +30,11 @@
 //
 // The engine walks the folder without following symbolic links (a scan
 // root that is a link is refused) and skips the .git folder at the root,
-// files that are not regular, binary files (a NUL byte in the first 8000
+// the folders a package manager installed packages into (a node_modules
+// folder below the root with a package.json or an npm, pnpm, Yarn or Bun
+// lockfile beside it, and what Composer installed in its vendor-dir, as
+// dependency.Installed tells; each counted once as installed), files that
+// are not regular, binary files (a NUL byte in the first 8000
 // bytes, whatever their size) and other files over the size limit. A link
 // whose target is out of the scan root is counted apart (out_of_root), as
 // what it points to is checked nowhere. One kind of such link is counted
@@ -71,8 +76,13 @@
 // repository holds is checked too, with the same rules, limits and caps: a
 // secret taken out of a file is still in the commits before. A finding of
 // the history has the ID the same value has in the file itself, so it is one
-// finding; its place there names the first commit that held it. What package
-// githistory does not read is not seen, the text of commits among it.
+// finding; its place there names the first commit that held it. A
+// node_modules folder is passed over there at a commit that has a
+// package.json or a lockfile beside it, and read at a commit that has
+// none; it is counted once with the same folder of the scan root.
+// Composer's folders are not known in the history, so they are read. What
+// package githistory does not read is not seen, the text of commits among
+// it.
 //
 // # The value
 //
@@ -175,14 +185,15 @@ func (e *Engine) Spec() engine.Spec {
 	return engine.Spec{Name: Name, Kinds: []finding.Kind{finding.KindSecret}}
 }
 
-// Run scans t.Root and returns the findings and the Summary as counts, so
-// every skip and every dropped finding is in the run report.
+// Run scans t.Root and returns the findings, the Summary as counts, so
+// every skip and every dropped finding is in the run report, and the first
+// folders passed over as installed.
 func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error) {
-	fs, sum, err := e.Scan(ctx, t.Root)
+	fs, sum, installed, err := e.scan(ctx, t.Root)
 	if err != nil {
 		return engine.Result{}, err
 	}
-	return engine.Result{Findings: fs, Counts: sum.counts()}, nil
+	return engine.Result{Findings: fs, Counts: sum.counts(), Installed: installed}, nil
 }
 
 // Summary counts what a scan read, skipped and dropped. It holds numbers
@@ -196,6 +207,7 @@ type Summary struct {
 	Unsupported int `json:"unsupported"`  // text in UTF-32, not checked
 	OutOfRoot   int `json:"out_of_root"`  // links whose target is out of the scan root, not followed
 	VenvLinks   int `json:"venv_links"`   // links to the interpreter of a Python virtual environment, out of the scan root, not followed
+	Installed   int `json:"installed"`    // folders a package manager installed packages into, not walked
 	Capped      int `json:"capped"`       // findings over the cap of a rule in a file
 	Allowed     int `json:"allowed"`      // matches, and files and links by path, an allowlist let through
 	Ignored     int `json:"ignored"`      // findings .gitleaksignore dropped
@@ -214,7 +226,7 @@ func (s Summary) counts() map[engine.Count]int {
 		engine.CountCapped: s.Capped, engine.CountAllowed: s.Allowed,
 		engine.CountIgnored: s.Ignored, engine.CountIgnoreOther: s.IgnoreOther,
 		engine.CountUnknownKeys: s.UnknownKeys, engine.CountUnreadable: s.Unreadable, engine.CountUnsupported: s.Unsupported, engine.CountOutOfRoot: s.OutOfRoot,
-		engine.CountVenvLinks: s.VenvLinks, engine.CountCommits: s.Commits, engine.CountVersions: s.Versions, engine.CountMissing: s.Missing,
+		engine.CountVenvLinks: s.VenvLinks, engine.CountInstalled: s.Installed, engine.CountCommits: s.Commits, engine.CountVersions: s.Versions, engine.CountMissing: s.Missing,
 	}
 	out := map[engine.Count]int{}
 	for c, n := range all {

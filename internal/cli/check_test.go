@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path"
@@ -188,7 +189,8 @@ func TestTextSaysHowManyPlacesAreNotListed(t *testing.T) {
 // Text from what is scanned cannot steer the terminal.
 func TestCleanTakesOutWhatDoesNotPrint(t *testing.T) {
 	d := checkData{Findings: []finding.Finding{{Title: "t\x1b[1m", Fix: "f\x1b[1m",
-		Locations: []finding.Location{{File: "a\x1b[2Jb"}, {Package: "p\x1b[2J"}}}}}
+		Locations: []finding.Location{{File: "a\x1b[2Jb"}, {Package: "p\x1b[2J"}}}},
+		Notes: []string{installedNote(1, []string{"n\x1b[2J/node_modules"})}}
 	if strings.Contains(d.text(), "\x1b") {
 		t.Errorf("the text holds an escape code: %q", d.text())
 	}
@@ -456,6 +458,39 @@ func TestUTF16TextIsReadAndWhatIsNotReadIsNotAPass(t *testing.T) {
 	code, a, stdout = check(t, "blue", "check", "--only", "secret", root)
 	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || !strings.Contains(stdout, "out of the folder") {
 		t.Errorf("link out: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+}
+
+// The folders of installed packages are passed over: a value in them does
+// not fail the gate, and the answer says how many and why.
+func TestInstalledPackagesArePassedOver(t *testing.T) {
+	root := tree(t, map[string]string{
+		"app.txt":                 "hello\n",
+		"package.json":            `{"name": "app"}`,
+		"node_modules/pkg/a.js":   "T=" + fakeSecret() + "\n",
+		"web/package-lock.json":   "{}\n",
+		"web/node_modules/b/b.js": "T=" + fakeSecret() + "\n",
+	})
+	code, a, stdout := check(t, "blue", "check", "--only", "secret", root)
+	if code != out.ExitOK || !a.Gate.Passed || !strings.Contains(stdout, `"installed":2`) ||
+		!strings.Contains(stdout, `"installed_folders":["node_modules","web/node_modules"]`) ||
+		!strings.Contains(stdout, "2 folders of installed packages") || !strings.Contains(stdout, "were passed over: node_modules, web/node_modules;") {
+		t.Errorf("node_modules: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+	root = tree(t, map[string]string{"package.json": "{}\n", "node_modules/pkg/a.js": "x\n"})
+	if _, _, stdout = check(t, "blue", "check", "--only", "secret", root); !strings.Contains(stdout, "1 folder of installed packages") || !strings.Contains(stdout, "was passed over: node_modules;") {
+		t.Errorf("one folder: %s", stdout)
+	}
+	// Twelve: the note names the first ten and says how many more.
+	files := map[string]string{}
+	for i := range 12 {
+		files[fmt.Sprintf("app%02d/package.json", i)] = "{}\n"
+		files[fmt.Sprintf("app%02d/node_modules/p/a.js", i)] = "x\n"
+	}
+	_, _, stdout = check(t, "blue", "check", "--only", "secret", tree(t, files))
+	if !strings.Contains(stdout, "12 folders of installed packages") || !strings.Contains(stdout, "app00/node_modules, app01/node_modules,") ||
+		!strings.Contains(stdout, "app09/node_modules and 2 more;") || strings.Contains(stdout, "app10/") {
+		t.Errorf("twelve folders: %s", stdout)
 	}
 }
 

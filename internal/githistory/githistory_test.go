@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -149,7 +150,7 @@ func tryEach(dir string, fn func(Version, []byte)) (Stats, error) {
 		return Stats{}, err
 	}
 	defer r.Close()
-	return r.Each(context.Background(), func(v Version) error {
+	return r.Each(context.Background(), nil, func(v Version) error {
 		b, ok, err := v.Read(1<<20, 0)
 		if err == nil && ok {
 			fn(v, b)
@@ -333,7 +334,7 @@ func TestReadKeepsToTheSizeAsked(t *testing.T) {
 			t.Fatal(err)
 		}
 		n := 0
-		_, err = r.Each(context.Background(), func(v Version) error {
+		_, err = r.Each(context.Background(), nil, func(v Version) error {
 			n++
 			b, ok, err := v.Read(100, 10)
 			if err != nil || ok || string(b) != text[:10] {
@@ -563,13 +564,65 @@ func TestEachStopsWhenAsked(t *testing.T) {
 	defer r.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	n := 0
-	_, err = r.Each(ctx, func(Version) error { n++; cancel(); return nil })
+	_, err = r.Each(ctx, nil, func(Version) error { n++; cancel(); return nil })
 	if !errors.Is(err, context.Canceled) || n != 1 {
 		t.Errorf("%d versions after the stop, %v", n, err)
 	}
 	stop := errors.New("stop")
-	if _, err := r.Each(context.Background(), func(Version) error { return stop }); !errors.Is(err, stop) {
+	if _, err := r.Each(context.Background(), nil, func(Version) error { return stop }); !errors.Is(err, stop) {
 		t.Errorf("the error of fn: %v", err)
+	}
+}
+
+// A folder pass says yes to is not read at that commit, and is read at a
+// commit where pass says no; beside names the regular files of the folder
+// that holds it, at that commit.
+func TestEachPassesOverFolders(t *testing.T) {
+	dir := t.TempDir()
+	git(t, dir, "init", "-q")
+	write := func(name, text string) {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("mark", "x\n")
+	write("skip/a.txt", "a\n")
+	write("sub/skip/b.txt", "b\n")
+	write("sub/mark/c.txt", "c\n")
+	git(t, dir, "add", "-A")
+	git(t, dir, "commit", "-q", "-m", "one")
+	one := git(t, dir, "rev-parse", "HEAD")
+	git(t, dir, "rm", "-q", "mark")
+	git(t, dir, "commit", "-q", "-m", "two")
+	two := git(t, dir, "rev-parse", "HEAD")
+	r, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	var asked, got []string
+	pass := func(d string, beside func(string) bool) bool {
+		asked = append(asked, d)
+		return path.Base(d) == "skip" && beside("mark")
+	}
+	if _, err := r.Each(context.Background(), pass, func(v Version) error {
+		got = append(got, v.Path+"@"+map[string]string{one: "one", two: "two"}[v.Commit])
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	// sub/skip is read: sub holds a folder named mark, not a file.
+	want := []string{"mark@one", "skip/a.txt@two", "sub/mark/c.txt@one", "sub/skip/b.txt@one"}
+	if !slices.Equal(got, want) {
+		t.Errorf("read %v, want %v", got, want)
+	}
+	if !slices.Contains(asked, "sub/skip") || !slices.Contains(asked, "sub/mark") {
+		t.Errorf("asked about %v, want every folder", asked)
 	}
 }
 

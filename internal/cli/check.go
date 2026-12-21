@@ -185,6 +185,9 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, pl
 		if n := k.Counts[engine.CountVenvLinks]; k.Kind == finding.KindSecret && n > 0 {
 			d.Notes = append(d.Notes, venvNote(n))
 		}
+		if n := k.Counts[engine.CountInstalled]; k.Kind == finding.KindSecret && n > 0 {
+			d.Notes = append(d.Notes, installedNote(n, k.Installed))
+		}
 		if k.Kind == finding.KindSecret && k.Counts[engine.CountOutOfRoot] > 0 {
 			d.Notes = append(d.Notes, "secret: some links point out of the folder; cops does not follow them, so what they point to was not checked")
 		}
@@ -244,7 +247,7 @@ func (d checkData) text() string {
 		b.WriteString("\n")
 	}
 	for _, n := range d.Notes {
-		fmt.Fprintf(&b, "note: %s\n", n)
+		fmt.Fprintf(&b, "note: %s\n", clean(n))
 	}
 	if len(d.LeftOut) > 0 {
 		fmt.Fprintf(&b, "not checked, left out with --skip: %s\n", join(d.LeftOut))
@@ -283,6 +286,24 @@ func venvNote(n int) string {
 		what, them = fmt.Sprintf("%d links to the Python interpreter of virtual environments", n), "point out of the folder; cops let them through and did not follow them"
 	}
 	return "secret: " + what + " (a folder with a pyvenv.cfg that names its home) " + them
+}
+
+// installedNote says how many folders of installed packages the secret
+// check passed over, names the first of them, and says why. The names are
+// text from the scanned folder; the text answer cleans them.
+func installedNote(n int, folders []string) string {
+	what := "1 folder of installed packages (node_modules beside a package.json or a lockfile, or what Composer installed in its vendor-dir) was"
+	if n != 1 {
+		what = fmt.Sprintf("%d folders of installed packages (node_modules beside a package.json or a lockfile, or what Composer installed in its vendor-dir) were", n)
+	}
+	named := ""
+	if len(folders) > 0 {
+		named = ": " + strings.Join(folders, ", ")
+		if more := n - len(folders); more > 0 {
+			named += fmt.Sprintf(" and %d more", more)
+		}
+	}
+	return "secret: " + what + " passed over" + named + "; a package manager fills them from a lockfile, and cops does not look for secrets there"
 }
 
 func place(l finding.Location) string {

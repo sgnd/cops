@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -66,6 +67,75 @@ func TestBadCountsFailTheEngine(t *testing.T) {
 			js, _ := json.Marshal(rep)
 			if strings.Contains(string(js), "hunter2") {
 				t.Errorf("the report holds the bad count name: %s", js)
+			}
+		})
+	}
+}
+
+// The folders an engine passed over as installed reach the report, per
+// engine and for the kind, sorted and at most MaxInstalled of them, so a
+// person can tell which folders were not read.
+func TestInstalledFoldersReachTheReport(t *testing.T) {
+	a := newFake("a", finding.KindSecret)
+	a.counts = map[Count]int{CountInstalled: 2}
+	a.folders = []string{"web/node_modules", "node_modules"}
+	b := newFake("b", finding.KindSecret)
+	b.counts = map[Count]int{CountInstalled: 1}
+	b.folders = []string{"api/node_modules"}
+	rep := run(t, mustNew(t, 2, a, b), only(finding.KindSecret))
+	kr := kindOf(t, rep, finding.KindSecret)
+	if want := []string{"api/node_modules", "node_modules", "web/node_modules"}; !slices.Equal(kr.Installed, want) {
+		t.Errorf("kind folders = %v, want %v", kr.Installed, want)
+	}
+	if !slices.Equal(kr.Engines[0].Installed, []string{"node_modules", "web/node_modules"}) || !slices.Equal(kr.Engines[1].Installed, b.folders) {
+		t.Errorf("engine folders = %v and %v", kr.Engines[0].Installed, kr.Engines[1].Installed)
+	}
+	js, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(js), `"installed_folders":["api/node_modules","node_modules","web/node_modules"]`) {
+		t.Errorf("the report JSON lacks the kind folders: %s", js)
+	}
+	// Ten of each engine: the kind keeps the first ten.
+	for i := range MaxInstalled {
+		a.folders = append(a.folders, fmt.Sprintf("x%02d/node_modules", i))
+	}
+	a.folders = a.folders[2:]
+	rep = run(t, mustNew(t, 2, a, b), only(finding.KindSecret))
+	if kr := kindOf(t, rep, finding.KindSecret); len(kr.Installed) != MaxInstalled || kr.Installed[0] != "api/node_modules" {
+		t.Errorf("kind folders = %v, want the first %d", kr.Installed, MaxInstalled)
+	}
+	// None: the field is left out.
+	rep = run(t, mustNew(t, 1, newFake("c", finding.KindSecret)), only(finding.KindSecret))
+	if js, _ := json.Marshal(rep); strings.Contains(string(js), "installed_folders") {
+		t.Errorf("an engine with no folders wrote the field: %s", js)
+	}
+}
+
+// A list of folders that is too long, or holds a path that is not a clean
+// slash path below the scan root, fails the engine as a bad count.
+func TestBadInstalledFoldersFailTheEngine(t *testing.T) {
+	long := make([]string, MaxInstalled+1)
+	for i := range long {
+		long[i] = fmt.Sprintf("p%02d/node_modules", i)
+	}
+	for name, folders := range map[string][]string{
+		"too many":    long,
+		"empty":       {""},
+		"root":        {"."},
+		"absolute":    {"/srv/node_modules"},
+		"out of root": {"../node_modules"},
+		"not clean":   {"a/../node_modules"},
+		"not UTF-8":   {"a/\xffnode_modules"},
+		"twice":       {"node_modules", "node_modules"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newFake("x", finding.KindSecret)
+			e.folders = folders
+			rep := run(t, mustNew(t, 1, e), only(finding.KindSecret))
+			if kr := kindOf(t, rep, finding.KindSecret); kr.Status != StatusFailed || kr.Reason != ReasonBadCount || kr.Installed != nil {
+				t.Errorf("secret = %s %q %v, want failed %q and no folders", kr.Status, kr.Reason, kr.Installed, ReasonBadCount)
 			}
 		})
 	}
@@ -160,7 +230,7 @@ func TestCountNamesAndStatusesAreTheContract(t *testing.T) {
 	for _, c := range []Count{
 		"files", "too_large", "binary", "not_regular", "capped", "allowed", "ignored", "ignore_other",
 		"unknown_keys", "packages", "not_registry", "advisories", "unreadable", "unsupported", "unresolved",
-		"requests", "no_answer", "not_seen", "commits", "versions", "missing", "not_found", "out_of_root", "venv_links",
+		"requests", "no_answer", "not_seen", "commits", "versions", "missing", "not_found", "out_of_root", "venv_links", "installed",
 	} {
 		if !slices.Contains(Counts(), c) {
 			t.Errorf("the count %q is not in the list", c)
