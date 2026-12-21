@@ -87,7 +87,8 @@ func TestUnknownCommandsFindsWhatIsNotInTheTable(t *testing.T) {
 	}
 }
 
-// Every Markdown file of the repository may only name commands the table has.
+// Every Markdown file of the repository, the agent skill too, may only name
+// commands the table has.
 func TestDocsNameOnlyRealCommands(t *testing.T) {
 	files, err := filepath.Glob("../../*.md")
 	if err != nil {
@@ -98,7 +99,12 @@ func TestDocsNameOnlyRealCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	files = append(files, more...)
-	for _, want := range []string{"../../README.md", "../../AGENTS.md"} {
+	skills, err := filepath.Glob("../../skills/*/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files = append(files, skills...)
+	for _, want := range []string{"../../README.md", "../../AGENTS.md", "../../skills/cops/SKILL.md"} {
 		if !slices.Contains(files, want) {
 			t.Fatalf("%s is not among the files checked: %v", want, files)
 		}
@@ -162,5 +168,32 @@ func TestPlanListsTheCommandsNotBuilt(t *testing.T) {
 	slices.Sort(want)
 	if got := sectionNames(t, "../../docs/plan.md", "Commands not built yet"); !slices.Equal(got, want) {
 		t.Errorf("docs/plan.md names %v, the table has %v not built", got, want)
+	}
+}
+
+// The agent skill has the header an agent loads it by, and names only flags
+// that a built command has.
+func TestAgentSkillNamesOnlyRealFlags(t *testing.T) {
+	b, err := os.ReadFile("../../skills/cops/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(b)
+	if !strings.HasPrefix(text, "---\nname: cops\ndescription: ") {
+		t.Error("skills/cops/SKILL.md must start with a header that names the skill cops and its description")
+	}
+	known := []string{"--help", "--version"}
+	for _, l := range Leaves() {
+		if handlers[l.Key] == nil {
+			continue
+		}
+		for _, f := range usages[l.Key].list() {
+			known = append(known, f.Name)
+		}
+	}
+	for _, flag := range regexp.MustCompile(`--[a-z][a-z-]*`).FindAllString(text, -1) {
+		if !slices.Contains(known, flag) {
+			t.Errorf("skills/cops/SKILL.md names the flag %s, which no built command has", flag)
+		}
 	}
 }

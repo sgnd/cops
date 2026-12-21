@@ -1,0 +1,95 @@
+---
+name: cops
+description: Check a folder for leaked secrets, vulnerable or malicious packages, Dockerfile, GitHub Actions and GitLab CI problems, or check a host for services that others can reach, through the cops command line. Use whenever a task asks whether code or a project is safe to ship, whether a secret leaked, whether a dependency has a known vulnerability, or when the user mentions cops, a security scan or a gate.
+---
+
+# cops
+
+cops is one local command line for DevSecOps. It reads your files and, for a
+red check, asks a host harmless questions. It has no account and uploads
+nothing. Run security checks through it, and read what it answers: it says
+what it did not check.
+
+## Start every session like this
+
+1. `cops schema`: the commands that work, each with its safety tier. Only
+   those are built; any other command answers `NOT_BUILT` (exit 1).
+2. `cops blue check --help` (or `cops red check --help`) whenever you are
+   unsure about a flag.
+
+If `cops` is not installed, stop and ask the human to install it.
+
+## Commands
+
+| Command | Use |
+|---|---|
+| `cops blue check [FOLDER]` | Check the current folder, or the one you name. Reads files, makes no network call. Kinds: `secret`, `dependency`, `iac`, `workflow` |
+| `cops red check HOST` | Look at the services of a host that others can reach. Sends requests: only with permission, see the rules |
+| `cops update --data` | Fetch the public advisory data that packages are looked up in (about 300 MB, once, then when you want newer data) |
+
+Flags of the checks: `--only KINDS`, `--skip KINDS` (kinds separated by
+commas) and `--timeout DURATION`. The blue check also takes `--history`
+(every version of every file in the git history, for secrets that were
+taken out of a file but are still in a commit) and `--advisories FOLDER`
+(OSV files in place of the fetched data). `scan` is a plain synonym for
+`check`.
+
+The first blue check on a machine without advisory data fails the gate:
+run `cops update --data` once, or leave packages out on purpose with
+`--skip dependency`.
+
+## Read the answer
+
+When stdout is not a terminal, or `COPS_AGENT=1` is set, the answer is one
+JSON object: `ok`, `command`, `data` or `error` (`code`, `message`, `hint`),
+and `meta`.
+
+- `data.gate.passed` and `data.gate.failed_rules`: the verdict, and the rules
+  that failed it.
+- `data.findings[]`: `id`, `kind`, `rule`, `severity` (`critical`, `high`,
+  `medium`, `low`, `info`, `unrated`), `confidence`, `title`, `fix` and
+  `locations[]` (`file`, `line`, `commit`, `package`, `version`, `url`).
+  A found secret's value is never in the answer.
+- `data.kinds[]`: per kind its `status` (`ok`, `failed`, `skipped`) and
+  `reason`. A kind that failed or was skipped was not checked, whatever the
+  finding list says.
+- `data.left_out`, `data.not_built` and `data.notes`: what was not checked.
+  Say this to the human together with the result.
+
+Exit codes: 0 the gate passed, 9 the gate failed, 1 error (`NOT_BUILT` too),
+2 usage, 3 not found, 6 needs a person. Read `error.hint` on an error.
+
+The gate fails on any secret, any finding of severity high or critical, a
+finding no one rated, a vulnerability known to be exploited, a check that
+failed, a check that had to leave something out (a lockfile cops cannot
+read, a host that does not answer) and a kind the run asked for and
+skipped. `unresolved` in a package list means cops could not tell the
+version, so it was not looked up and the gate fails on purpose.
+
+Fixes: read `fix` of each finding and tell the human, or apply a fix to
+the code when the task asks for it. A found malicious package also means
+the secrets of every machine that installed it must be replaced: tell the
+human first.
+
+## Rules
+
+1. **Check and read fixes.** Run `cops blue check` and read the answer.
+   When the gate fails, report the failed rules and the findings; do not
+   explain the failure away.
+2. **Never waive a finding.** Do not hide, ignore or mark a finding as
+   accepted, in cops or in any file, to make the gate pass.
+3. **Never loosen the gate.** Do not add `--skip` or a narrower `--only` to
+   turn a failing run into a passing one, and do not change a setting that
+   decides the gate. `--skip` is for a kind the human told you to leave out;
+   say so in your report.
+4. **Never run a red check on a host of your own choosing.** `cops red check`
+   touches a host. Your own machine needs no permission; any other host
+   needs a person to type its name at the terminal, and an agent gets
+   `NEEDS_PERSON` (exit 6). Never work around that, and never check a host
+   the person does not own or may not test in writing. Ask the human to run
+   it themselves.
+5. **Do not fetch on your own.** `cops update --data` is allowed when the
+   gate fails for lack of data or the human asks. A check never fetches by
+   itself.
+6. **Do not repeat a red check in a row.** A MySQL server counts each look
+   as a connection error.
