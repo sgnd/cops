@@ -329,7 +329,7 @@ func TestRunCanceledDuringTheLastProbe(t *testing.T) {
 		if dials++; dials == len(probes) {
 			cancel()
 		}
-		return nil, syscall.ECONNREFUSED
+		return nil, connRefused
 	}
 	if _, err := e.Run(ctx, engine.Target{Root: "127.0.0.1"}); err == nil || dials != len(probes) {
 		t.Errorf("err = %v after %d dials, want an error after %d", err, dials, len(probes))
@@ -379,7 +379,7 @@ func TestASilentHostIsNotSeen(t *testing.T) {
 	}
 	res = runWith(t, []string{"203.0.113.7"}, func(_ context.Context, _, address string) (net.Conn, error) {
 		if strings.HasSuffix(address, ":6379") {
-			return nil, syscall.ECONNREFUSED
+			return nil, connRefused
 		}
 		return nil, timeoutErr{}
 	})
@@ -399,7 +399,7 @@ func TestALostPortKeepsTheOtherFindings(t *testing.T) {
 		case strings.HasSuffix(address, ":5432"):
 			return nil, syscall.EHOSTUNREACH
 		}
-		return nil, syscall.ECONNREFUSED
+		return nil, connRefused
 	})
 	if len(res.Findings) != 1 || res.Findings[0].Rule != "redis-no-login" || res.Counts[engine.CountNotSeen] != 1 {
 		t.Errorf("findings %v, counts %v", res.Findings, res.Counts)
@@ -411,7 +411,7 @@ func TestAddressesOverTheCapAreCounted(t *testing.T) {
 	for i := range maxAddresses + 2 {
 		addrs = append(addrs, "203.0.113."+strconv.Itoa(i+1))
 	}
-	res := runWith(t, addrs, func(context.Context, string, string) (net.Conn, error) { return nil, syscall.ECONNREFUSED })
+	res := runWith(t, addrs, func(context.Context, string, string) (net.Conn, error) { return nil, connRefused })
 	if res.Counts[engine.CountCapped] != 2 || res.Counts[engine.CountRequests] != maxAddresses*len(probes) {
 		t.Errorf("counts = %v", res.Counts)
 	}

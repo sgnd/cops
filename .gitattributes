@@ -1,0 +1,3 @@
+# Text files keep LF line ends in every checkout, Windows too: tests compare
+# golden and embedded files byte for byte, and install.sh runs with sh.
+* text=auto eol=lf

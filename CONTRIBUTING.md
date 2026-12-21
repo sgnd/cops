@@ -12,7 +12,7 @@ cops is AGPL-3.0 with a commercial license on request ([`COMMERCIAL_LICENSE.md`]
 make gate
 ```
 
-The gate runs gofmt, `go vet`, the tests with the race detector, the build, and the notices and licence check. CI runs the same target.
+The gate runs gofmt, `go vet`, the tests with the race detector, the build, and the notices and licence check. CI runs the same target, and the tests with the race detector on Linux, macOS and Windows.
 
 ## Rules
 

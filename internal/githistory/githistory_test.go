@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -404,19 +405,6 @@ func TestGitFilesThatLeadElsewhereAreRefused(t *testing.T) {
 			write(t, dir, "other/commondir", vgit+"\n")
 			write(t, dir, "other/HEAD", "ref: refs/heads/main\n")
 		},
-		"a path that is cleaned and followed differently": func(dir string) {
-			real, err := filepath.EvalSymlinks(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(filepath.Join(vgit, "objects"), filepath.Join(real, "link")); err != nil {
-				t.Fatal(err)
-			}
-			write(t, real, ".git", "gitdir: "+real+"/worktrees/x\n")
-			write(t, real, "worktrees/x/gitdir", real+"/.git\n")
-			write(t, real, "worktrees/x/commondir", real+"/link/..\n")
-			write(t, real, "worktrees/x/HEAD", "ref: refs/heads/main\n")
-		},
 		"another machine":                       func(dir string) { write(t, dir, ".git", "gitdir: //host/share\n") },
 		"another machine, as Windows writes it": func(dir string) { write(t, dir, ".git", "gitdir: \\\\host\\share\n") },
 		"no gitdir":                             func(dir string) { write(t, dir, ".git", vgit) },
@@ -448,6 +436,44 @@ func TestGitFilesThatLeadElsewhereAreRefused(t *testing.T) {
 		if err == nil {
 			t.Errorf("%s led outside: no error", name)
 		}
+	}
+}
+
+// commondir names link/.., and link leads into another repository. Go
+// cleans the name to this folder; macOS and Linux follow link first and
+// reach the other repository, which has no worktree of this folder, so it
+// is refused as a place. Windows cleans .. away before it opens a path, as
+// Go does, so it reaches this folder: a made-up repository with no HEAD,
+// which is damaged. Neither reads the other repository.
+func TestAPathThatIsCleanedAndFollowedDifferentlyIsRefused(t *testing.T) {
+	victim := newRepo(t)
+	write(t, victim, "private.txt", "x")
+	save(t, victim, "private")
+	vgit := filepath.Join(victim, ".git")
+	build := func(common string) string {
+		real, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(vgit, "objects"), filepath.Join(real, "link")); err != nil {
+			t.Fatal(err)
+		}
+		write(t, real, ".git", "gitdir: "+real+"/worktrees/x\n")
+		write(t, real, "worktrees/x/gitdir", real+"/.git\n")
+		write(t, real, "worktrees/x/commondir", real+common+"\n")
+		write(t, real, "worktrees/x/HEAD", "ref: refs/heads/main\n")
+		return real
+	}
+	want := ErrPlace
+	if runtime.GOOS == "windows" {
+		want = ErrDamaged
+	}
+	if _, err := Open(build("/link/..")); !errors.Is(err, want) {
+		t.Errorf("link/..: %v, want %v", err, want)
+	}
+	// what Windows reaches, named as it is, on every system
+	if _, err := Open(build("")); !errors.Is(err, ErrDamaged) {
+		t.Errorf("this folder: %v, want ErrDamaged", err)
 	}
 }
 
