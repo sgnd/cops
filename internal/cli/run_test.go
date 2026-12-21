@@ -364,6 +364,32 @@ func TestHelpOfABuiltCommandNamesItsArgumentAndFlags(t *testing.T) {
 	}
 }
 
+// The text of every flag starts two spaces after the widest flag with its
+// value, also when that flag takes no value.
+func TestHelpLinesUpTheTextOfTheFlags(t *testing.T) {
+	for _, command := range []string{"blue check", "red check", "update", "schema"} {
+		text := run(t, false, append(strings.Fields(command), "--help")...).stdout
+		_, block, _ := strings.Cut(text, "\nflags:\n")
+		block, _, _ = strings.Cut(block, "\n\n")
+		var names []string
+		var lines []string
+		width := 0
+		for _, f := range help(t, append(strings.Fields(command), "--help")...).Flags {
+			name := strings.TrimSpace(f.Name + " " + f.Value)
+			names = append(names, name)
+			lines = append(lines, f.Usage)
+			width = max(width, len(name))
+		}
+		var want strings.Builder
+		for i, name := range names {
+			want.WriteString("  " + name + strings.Repeat(" ", width-len(name)+2) + lines[i] + "\n")
+		}
+		if strings.TrimSuffix(block, "\n")+"\n" != want.String() {
+			t.Errorf("%s: flags are\n%q\nwant\n%q", command, block, want.String())
+		}
+	}
+}
+
 func TestUnknownCommandIsAUsageError(t *testing.T) {
 	r := run(t, true, "nope")
 	e := decode(t, r.stdout)

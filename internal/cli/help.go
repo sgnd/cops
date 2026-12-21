@@ -49,6 +49,11 @@ type helpFlag struct {
 	Usage string `json:"usage"`
 }
 
+// name is the flag as help prints it: with its value, if it takes one.
+func (f helpFlag) name() string {
+	return strings.TrimSpace(f.Name + " " + f.Value)
+}
+
 // help says what comes next at the level the words reach. It is the only
 // help there is: no help command, no help topics. A word that is not in the
 // table is the same usage error it is without --help. command is the
@@ -97,10 +102,10 @@ func (d helpData) text(top bool) string {
 		b.WriteString("\nflags:\n")
 		width := 0
 		for _, f := range d.Flags {
-			width = max(width, len(f.Name)+1+len(f.Value))
+			width = max(width, len(f.name()))
 		}
 		for _, f := range d.Flags {
-			fmt.Fprintf(&b, "  %-*s  %s\n", width, strings.TrimSpace(f.Name+" "+f.Value), f.Usage)
+			fmt.Fprintf(&b, "  %-*s  %s\n", width, f.name(), f.Usage)
 		}
 	}
 	if top {
