@@ -65,6 +65,7 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 			return nil, Summary{}, err
 		}
 	}
+	envs := venvs{}
 	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
@@ -76,12 +77,6 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 			// Only the root's own .git: a .git folder deeper down is
 			// ordinary content another tool would not see either.
 			if d.Name() == ".git" && filepath.Dir(p) == filepath.Clean(root) {
-				return fs.SkipDir
-			}
-			// A Python virtual environment holds installed packages, not
-			// the project's own files, and its interpreter links out of it.
-			if p != root && isVenv(p) {
-				sum.Allowed++
 				return fs.SkipDir
 			}
 			return nil
@@ -98,10 +93,13 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 			return nil
 		}
 		if !d.Type().IsRegular() {
-			if d.Type()&fs.ModeSymlink != 0 && tree.outOf(p) {
-				sum.OutOfRoot++
-			} else {
+			switch {
+			case d.Type()&fs.ModeSymlink == 0 || !tree.outOf(p):
 				sum.NotRegular++
+			case envs.interpreter(root, rel):
+				sum.VenvLinks++
+			default:
+				sum.OutOfRoot++
 			}
 			return nil
 		}
@@ -121,11 +119,71 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 	return s.set.List(), sum, nil
 }
 
+// venvMarkerMax is the largest pyvenv.cfg that marks a virtual environment;
+// the one Python writes is a few lines.
+const venvMarkerMax = 4 << 10
+
+// venvs keeps, per folder (a slash path under the scan root), whether it is
+// a Python virtual environment, so each pyvenv.cfg is read once.
+type venvs map[string]bool
+
+// interpreter says whether the link at rel, a slash path under root, is the
+// interpreter of a Python virtual environment below root: directly under
+// bin/ and named python, python3, python3.N or pypy*, or directly under
+// Scripts/ and named python*.exe.
+func (v venvs) interpreter(root, rel string) bool {
+	dir, name := path.Split(rel)
+	dir = strings.TrimSuffix(dir, "/")
+	switch path.Base(dir) {
+	case "bin":
+		minor, ok := strings.CutPrefix(name, "python3.")
+		if name != "python" && name != "python3" && !(ok && digits(minor)) && !strings.HasPrefix(name, "pypy") {
+			return false
+		}
+	case "Scripts":
+		if !strings.HasPrefix(name, "python") || !strings.HasSuffix(name, ".exe") {
+			return false
+		}
+	default:
+		return false
+	}
+	env := path.Dir(dir)
+	if env == "." {
+		return false // the scan root is never taken for a virtual environment
+	}
+	is, asked := v[env]
+	if !asked {
+		is = isVenv(filepath.Join(root, filepath.FromSlash(env)))
+		v[env] = is
+	}
+	return is
+}
+
+// digits says whether s is one or more ASCII digits.
+func digits(s string) bool {
+	return s != "" && strings.Trim(s, "0123456789") == ""
+}
+
 // isVenv says whether the folder dir is a Python virtual environment: it
-// holds a regular file pyvenv.cfg at its top. Its name does not decide.
+// holds a regular file pyvenv.cfg of at most venvMarkerMax bytes with a
+// home line that names a folder. Its name does not decide.
 func isVenv(dir string) bool {
-	info, err := os.Lstat(filepath.Join(dir, "pyvenv.cfg"))
-	return err == nil && info.Mode().IsRegular()
+	p := filepath.Join(dir, "pyvenv.cfg")
+	info, err := os.Lstat(p)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > venvMarkerMax {
+		return false
+	}
+	b, whole, err := readRegular(p, info, venvMarkerMax)
+	if err != nil || !whole {
+		return false
+	}
+	for line := range strings.Lines(string(b)) {
+		key, value, ok := strings.Cut(line, "=")
+		if ok && strings.TrimSpace(key) == "home" && strings.TrimSpace(value) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // roots is the scan root as given and with its links resolved, each

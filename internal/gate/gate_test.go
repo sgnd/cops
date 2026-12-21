@@ -47,6 +47,7 @@ func TestDefault(t *testing.T) {
 		{"a link out of the scan root", count(finding.KindSecret, engine.CountOutOfRoot), []string{RuleIncomplete}},
 		{"a link in the tree", count(finding.KindSecret, engine.CountNotRegular), nil},
 		{"a picture in the tree", count(finding.KindSecret, engine.CountBinary), nil},
+		{"an interpreter link of a virtual environment", count(finding.KindSecret, engine.CountVenvLinks), nil},
 		{"medium", with(finding.Finding{Kind: finding.KindIaC, Severity: finding.SeverityMedium}), nil},
 		{"high", with(finding.Finding{Kind: finding.KindIaC, Severity: finding.SeverityHigh}), []string{RuleSeverity}},
 		{"unrated", with(finding.Finding{Kind: finding.KindDependency, Severity: finding.SeverityUnrated}), []string{RuleUnrated}},

@@ -2,6 +2,7 @@ package secret
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -334,41 +335,102 @@ func TestSkippedLinkIsAllowed(t *testing.T) {
 	}
 }
 
-// A folder with a regular pyvenv.cfg file at its top is a Python virtual
-// environment: it is not walked, and counted once as allowed. The name of
-// the folder does not decide, and a pyvenv.cfg that is a link is no marker.
-func TestPythonVirtualEnvironmentIsSkipped(t *testing.T) {
-	outside := writeTree(t, map[string]string{"python": "x\n"})
-	root := writeTree(t, map[string]string{
-		".venv/pyvenv.cfg":      "home = /usr/bin\n",
-		".venv/lib/site.py":     tok("0001"),
-		"venv/lib/site.py":      "x = 1\n",
-		"real.cfg":              "home = /usr/bin\n",
-		"env2/lib/site.py":      tok("0002"),
-		"src/pyvenv.cfg.d/a.py": "x = 1\n",
-	})
-	for target, link := range map[string]string{
-		filepath.Join(outside, "python"):  ".venv/bin/python",
-		filepath.Join(outside, "python2"): "venv/bin/python",
-		filepath.Join("..", "real.cfg"):   "env2/pyvenv.cfg",
-	} {
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, filepath.FromSlash(link))), 0o755); err != nil {
+// venvMarker is the pyvenv.cfg that python -m venv writes.
+const venvMarker = "home = /usr/bin\ninclude-system-site-packages = false\nversion = 3.12.1\n"
+
+// linkOut makes each link (slash path under root) point to a file of the
+// same name in a new folder out of root.
+func linkOut(t *testing.T, root string, links ...string) {
+	t.Helper()
+	outside := t.TempDir()
+	for _, link := range links {
+		p := filepath.Join(root, filepath.FromSlash(link))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(target, filepath.Join(root, filepath.FromSlash(link))); err != nil {
+		if err := os.Symlink(filepath.Join(outside, filepath.Base(p)), p); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+// Every file of a Python virtual environment is scanned, its activation
+// scripts and installed packages too. Only the links to its interpreter
+// that point out of the scan root are let through, and counted apart.
+func TestVirtualEnvironmentFilesAreScanned(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"app.py":             "print(1)\n",
+		".venv/pyvenv.cfg":   venvMarker,
+		".venv/bin/activate": "export X=1\n" + tok("0001") + "\n",
+		".venv/lib/python3.12/site-packages/pkg/conf.py": "x = 1\n" + tok("0002") + "\n",
+	})
+	linkOut(t, root, ".venv/bin/python", ".venv/bin/python3", ".venv/bin/python3.12", ".venv/bin/pypy3")
 	fs, sum := scan(t, testCfg, root)
-	if got, want := where(fs), []string{"test-token@env2/lib/site.py:1"}; !slices.Equal(got, want) {
+	want := []string{"test-token@.venv/bin/activate:2", "test-token@.venv/lib/python3.12/site-packages/pkg/conf.py:2"}
+	if got := where(fs); !slices.Equal(got, want) {
 		t.Errorf("found %v, want %v", got, want)
 	}
-	if want := (Summary{Files: 4, Allowed: 1, OutOfRoot: 1, NotRegular: 1}); sum != want {
+	if want := (Summary{Files: 4, VenvLinks: 4}); sum != want {
 		t.Errorf("summary %+v, want %+v", sum, want)
 	}
-	// The scan root itself is walked, even when it is a virtual environment.
-	if fs, _ := scan(t, testCfg, filepath.Join(root, ".venv")); len(fs) != 1 {
-		t.Errorf("a virtual environment as the root: found %v, want one finding", where(fs))
+}
+
+// A pyvenv.cfg helps only when it is a regular file of at most 4 KiB with a
+// home line, in a folder below the scan root, and then only for a link out
+// of the root that is directly under bin/ or Scripts/ and named as an
+// interpreter. Every other link out of the root is counted out_of_root, and
+// every file is scanned whatever the marker.
+func TestVirtualEnvironmentMarkerIsChecked(t *testing.T) {
+	cases := []struct {
+		name   string
+		files  map[string]string
+		links  []string
+		marker string // a pyvenv.cfg that is a link to this file of the tree
+		sub    string // the scan root, below the tree
+		want   Summary
+	}{
+		{name: "an empty marker", files: map[string]string{"env/pyvenv.cfg": ""}, links: []string{"env/bin/python"}, want: Summary{Files: 2, OutOfRoot: 1}},
+		{name: "a marker without home", files: map[string]string{"env/pyvenv.cfg": "version = 3.12.1\n"}, links: []string{"env/bin/python"}, want: Summary{Files: 2, OutOfRoot: 1}},
+		{name: "a home without a value", files: map[string]string{"env/pyvenv.cfg": "home =\n"}, links: []string{"env/bin/python"}, want: Summary{Files: 2, OutOfRoot: 1}},
+		{name: "a marker over 4 KiB", files: map[string]string{"env/pyvenv.cfg": venvMarker + strings.Repeat("#\n", 2048)}, links: []string{"env/bin/python"}, want: Summary{Files: 2, OutOfRoot: 1}},
+		{name: "a marker of 4 KiB", files: map[string]string{"env/pyvenv.cfg": venvMarker + strings.Repeat("#", 4096-len(venvMarker))}, links: []string{"env/bin/python"}, want: Summary{Files: 2, VenvLinks: 1}},
+		{name: "a marker that is a link", files: map[string]string{"real.cfg": venvMarker}, marker: "real.cfg", links: []string{"env/bin/python"}, want: Summary{Files: 2, OutOfRoot: 1, NotRegular: 1}},
+		{name: "a marker that is a folder", files: map[string]string{"env/pyvenv.cfg/x": "x = 1\n"}, links: []string{"env/bin/python"}, want: Summary{Files: 2, OutOfRoot: 1}},
+		{name: "a marker at the scan root", files: map[string]string{"env/pyvenv.cfg": venvMarker}, links: []string{"env/bin/python"}, sub: "env", want: Summary{Files: 2, OutOfRoot: 1}},
+		{name: "a marker above the scan root", files: map[string]string{"env/pyvenv.cfg": venvMarker}, links: []string{"env/bin/python"}, sub: "env/bin", want: Summary{OutOfRoot: 1}},
+		{name: "another name under bin", files: map[string]string{"env/pyvenv.cfg": venvMarker}, links: []string{"env/bin/python", "env/bin/node", "env/bin/python2", "env/bin/python3.x", "env/bin/pythonw", "env/bin/python.exe"}, want: Summary{Files: 2, VenvLinks: 1, OutOfRoot: 5}},
+		{name: "an interpreter name elsewhere", files: map[string]string{"env/pyvenv.cfg": venvMarker}, links: []string{"env/lib/python", "env/bin/sub/python", "env/python", "env/Scripts/python"}, want: Summary{Files: 2, OutOfRoot: 4}},
+		{name: "the Windows layout", files: map[string]string{"env/pyvenv.cfg": venvMarker}, links: []string{"env/Scripts/python.exe", "env/Scripts/pythonw.exe", "env/Scripts/pip.exe"}, want: Summary{Files: 2, VenvLinks: 2, OutOfRoot: 1}},
+		{name: "a bin folder without a marker", files: map[string]string{"env/x.py": "x = 1\n"}, links: []string{"env/bin/python"}, want: Summary{Files: 2, OutOfRoot: 1}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// A token in the folder beside the marker is found whatever the
+			// marker says.
+			files := map[string]string{"env/lib/a.py": tok("0001") + "\n"}
+			maps.Copy(files, c.files)
+			root := writeTree(t, files)
+			if c.marker != "" {
+				if err := os.Symlink(filepath.Join(root, c.marker), filepath.Join(root, "env", "pyvenv.cfg")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			linkOut(t, root, c.links...)
+			found := []string{"test-token@env/lib/a.py:1"}
+			switch c.sub {
+			case "env":
+				found = []string{"test-token@lib/a.py:1"}
+			case "env/bin":
+				found = nil
+			}
+			fs, sum := scan(t, testCfg, filepath.Join(root, filepath.FromSlash(c.sub)))
+			if got := where(fs); !slices.Equal(got, found) {
+				t.Errorf("found %v, want %v", got, found)
+			}
+			if sum != c.want {
+				t.Errorf("summary %+v, want %+v", sum, c.want)
+			}
+		})
 	}
 }
 

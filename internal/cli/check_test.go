@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -458,31 +459,64 @@ func TestUTF16TextIsReadAndWhatIsNotReadIsNotAPass(t *testing.T) {
 	}
 }
 
-// A Python virtual environment, found by its pyvenv.cfg, is not scanned for
-// secrets, so its interpreter linked out of the folder does not fail the
-// gate. A folder named venv without pyvenv.cfg is no virtual environment.
+// A Python virtual environment passes the gate: its interpreter links out
+// of the folder are let through, counted and named in a note. Its files are
+// scanned as any other, and a pyvenv.cfg with no home line gives no help.
 func TestVirtualEnvironmentPassesTheGate(t *testing.T) {
-	venv := func(marker bool) string {
-		files := map[string]string{"app.py": "print(1)\n", "venv/lib/site.py": "x = 1\n"}
-		if marker {
-			files["venv/pyvenv.cfg"] = "home = /usr/bin\n"
-		}
-		root := tree(t, files)
-		if err := os.MkdirAll(filepath.Join(root, "venv", "bin"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(filepath.Join(t.TempDir(), "python"), filepath.Join(root, "venv", "bin", "python")); err != nil {
-			t.Fatal(err)
+	// links makes each link, a slash path under root, point out of root.
+	links := func(root string, names ...string) string {
+		for _, name := range names {
+			p := filepath.Join(root, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(t.TempDir(), path.Base(name)), p); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return root
 	}
-	code, a, stdout := check(t, "blue", "check", "--only", "secret", venv(true))
-	if code != out.ExitOK || !a.Gate.Passed || !strings.Contains(stdout, "virtual environments") {
-		t.Errorf("with pyvenv.cfg: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	venv := func(files map[string]string) string {
+		return links(tree(t, files), "venv/bin/python", "venv/bin/python3")
 	}
-	code, a, stdout = check(t, "blue", "check", "--only", "secret", venv(false))
-	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) {
-		t.Errorf("without pyvenv.cfg: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	const marker = "home = /usr/bin\n"
+	note := "links to the Python interpreter of virtual environments"
+	code, a, stdout := check(t, "blue", "check", "--only", "secret", venv(map[string]string{"app.py": "print(1)\n", "venv/pyvenv.cfg": marker}))
+	if code != out.ExitOK || !a.Gate.Passed || !strings.Contains(stdout, `"venv_links":2`) || !strings.Contains(stdout, "2 "+note) {
+		t.Errorf("a virtual environment: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+	win := links(tree(t, map[string]string{"env/pyvenv.cfg": marker}), "env/Scripts/python.exe")
+	code, a, stdout = check(t, "blue", "check", "--only", "secret", win)
+	if code != out.ExitOK || !a.Gate.Passed || !strings.Contains(stdout, `"venv_links":1`) || !strings.Contains(stdout, "1 link to the Python interpreter of a virtual environment ") {
+		t.Errorf("the Windows layout: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+	other := links(tree(t, map[string]string{"venv/pyvenv.cfg": marker}), "venv/bin/node")
+	code, a, stdout = check(t, "blue", "check", "--only", "secret", other)
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || strings.Contains(stdout, note) {
+		t.Errorf("another link under bin: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+	for name, files := range map[string]map[string]string{
+		"in site-packages":           {"venv/pyvenv.cfg": marker, "venv/lib/python3.12/site-packages/x/conf.env": "T=" + fakeSecret() + "\n"},
+		"in bin/activate":            {"venv/pyvenv.cfg": marker, "venv/bin/activate": "export T=" + fakeSecret() + "\n"},
+		"beside an empty pyvenv.cfg": {"venv/pyvenv.cfg": "", "venv/lib/conf.env": "T=" + fakeSecret() + "\n"},
+	} {
+		code, a, stdout := check(t, "blue", "check", "--only", "secret", venv(files))
+		if code != out.ExitGateFailed || !slices.Contains(a.Gate.FailedRules, "secret-found") || len(a.Findings) != 1 {
+			t.Errorf("a token %s: exit %d, gate %+v: %s", name, code, a.Gate, stdout)
+		}
+	}
+	code, a, stdout = check(t, "blue", "check", "--only", "secret", venv(map[string]string{"venv/pyvenv.cfg": "version = 3.12.1\n"}))
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || strings.Contains(stdout, note) {
+		t.Errorf("pyvenv.cfg without home: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+}
+
+// A placeholder value that the stopwords drop is counted allowed, and says
+// nothing about virtual environments.
+func TestAllowedValueGivesNoVirtualEnvironmentNote(t *testing.T) {
+	code, a, stdout := check(t, "blue", "check", "--only", "secret", tree(t, map[string]string{"conf.py": "password = \"placeholder-Qz7Rk2Wm9Lp4\"\n"}))
+	if code != out.ExitOK || !a.Gate.Passed || !strings.Contains(stdout, `"allowed":1`) || strings.Contains(stdout, "virtual environment") {
+		t.Errorf("exit %d, gate %+v: %s", code, a.Gate, stdout)
 	}
 }
 
