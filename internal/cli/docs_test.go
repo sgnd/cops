@@ -114,16 +114,17 @@ func TestDocsNameOnlyRealCommands(t *testing.T) {
 	}
 }
 
-// The README's Commands section lists the top-level names. It must be the
-// table's list, no more and no fewer.
-func TestReadmeCommandsSectionMatchesTheTable(t *testing.T) {
-	b, err := os.ReadFile("../../README.md")
+// sectionNames returns the code spans of the table rows of one section of
+// a Markdown file, sorted.
+func sectionNames(t *testing.T, file, heading string) []string {
+	t.Helper()
+	b, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, section, ok := strings.Cut(string(b), "\n## Commands\n")
+	_, section, ok := strings.Cut(string(b), "\n## "+heading+"\n")
 	if !ok {
-		t.Fatal("README.md has no Commands section")
+		t.Fatalf("%s has no section %q", file, heading)
 	}
 	section, _, _ = strings.Cut(section, "\n## ")
 	var got []string
@@ -135,10 +136,31 @@ func TestReadmeCommandsSectionMatchesTheTable(t *testing.T) {
 			got = append(got, m[1])
 		}
 	}
-	want := TopLevel()
 	slices.Sort(got)
+	return got
+}
+
+// The README's Commands section lists the top-level names that lead to a
+// built command: the ones help shows. No more and no fewer.
+func TestReadmeCommandsSectionMatchesTheTable(t *testing.T) {
+	want := tableRouter.shown(root)
 	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Errorf("README Commands names %v, table top level is %v", got, want)
+	if got := sectionNames(t, "../../README.md", "Commands"); !slices.Equal(got, want) {
+		t.Errorf("README Commands names %v, help shows %v", got, want)
+	}
+}
+
+// The roadmap lists every other top-level name of the table, the ones
+// under which nothing is built yet.
+func TestPlanListsTheCommandsNotBuilt(t *testing.T) {
+	var want []string
+	for _, w := range TopLevel() {
+		if !slices.Contains(tableRouter.shown(root), w) {
+			want = append(want, w)
+		}
+	}
+	slices.Sort(want)
+	if got := sectionNames(t, "../../docs/plan.md", "Commands not built yet"); !slices.Equal(got, want) {
+		t.Errorf("docs/plan.md names %v, the table has %v not built", got, want)
 	}
 }
