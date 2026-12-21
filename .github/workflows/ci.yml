@@ -22,3 +22,22 @@ jobs:
           go-version-file: go.mod
       - name: Gate (gofmt, vet, test, build, notices and licence check)
         run: make gate
+
+  # The unit and integration tests on each system cops is released for, so
+  # paths, line ends and file modes of macOS and Windows are tested too.
+  test:
+    strategy:
+      fail-fast: false # one system's failure does not hide another's
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      # make test, without make: Windows runners have no make
+      - name: Test
+        run: go test -race -count=1 ./...

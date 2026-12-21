@@ -30,7 +30,7 @@ A person and an AI agent use the same commands. An agent may run a check and rea
 
 ## Works today
 
-A tag `vX.Y.Z` of the repository makes a release: the gate runs, then archives for macOS, Linux and Windows are built from the tagged commit, with `checksums.txt` and a build provenance attestation for each archive, and `install.sh` installs them (README, "Install"). There is no release yet; until the first one you build cops from source with Go and `make build`; the program is `bin/cops`.
+A tag `vX.Y.Z` of a commit on main makes a release: the gate runs, then archives for macOS, Linux and Windows are built from the tagged commit and each is run on its own system, with `checksums.txt` and a build provenance attestation for each archive, and `install.sh` installs them (README, "Install"). There is no release yet; until the first one you build cops from source with Go and `make build`; the program is `bin/cops`.
 
 | Command | What it does today |
 |---|---|

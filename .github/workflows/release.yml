@@ -1,7 +1,8 @@
-# A tag vX.Y.Z (or vX.Y.Z-rc.N, a prerelease) of this repository becomes a
+# A tag vX.Y.Z (or vX.Y.Z-rc.N, a prerelease) of a commit on main becomes a
 # GitHub release: the gate runs first, then the archives of every platform
-# are built from the tagged commit, attested with build provenance, and
-# published with checksums.txt. install.sh downloads them.
+# are built from the tagged commit, each is run on its own system, and they
+# are attested with build provenance and published with checksums.txt.
+# install.sh downloads them.
 name: release
 
 on:
@@ -12,8 +13,27 @@ permissions:
   contents: read
 
 jobs:
+  # Only a reviewed and merged commit is released: the tag must name a
+  # commit on main. Nothing is tested or built before this passes.
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # a tag is any ref git accepts, and the steps below put it into shell
+      # programs and the binaries, so nothing but vX.Y.Z or vX.Y.Z-rc.N goes on
+      - name: Check the tag
+        run: '[[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "::error::tag must be vX.Y.Z or vX.Y.Z-rc.N"; exit 1; }'
+      # the whole history, so origin/main is there to compare with
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the tagged commit is on main
+        run: git merge-base --is-ancestor HEAD origin/main || { echo "::error::the tag must point at a commit on main"; exit 1; }
+
   # The same gate as every pull request: nothing untested reaches the users.
   test:
+    needs: tag
     uses: ./.github/workflows/ci.yml
 
   # Builds with a read-only token, so the code it compiles never runs next
@@ -23,10 +43,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      # a tag is any ref git accepts, and the steps below put it into shell
-      # programs and the binaries, so nothing but vX.Y.Z or vX.Y.Z-rc.N goes on
-      - name: Check the tag
-        run: '[[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "::error::tag must be vX.Y.Z or vX.Y.Z-rc.N"; exit 1; }'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -44,12 +60,66 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Each archive is unpacked and run on its own system before anything is
+  # published: it must start, name the tag and commit it was built from,
+  # and find the two known findings in a small Dockerfile. All five
+  # archives have a free GitHub runner of their system.
+  smoke:
+    needs: build
+    strategy:
+      fail-fast: false # one archive's failure does not hide another's
+      matrix:
+        include:
+          - { archive: cops_linux_amd64, runner: ubuntu-latest, machine: x86_64 }
+          - { archive: cops_linux_arm64, runner: ubuntu-24.04-arm, machine: aarch64 }
+          - { archive: cops_darwin_arm64, runner: macos-latest, machine: arm64 }
+          - { archive: cops_darwin_amd64, runner: macos-26-intel, machine: x86_64 }
+          - { archive: cops_windows_amd64, runner: windows-latest, machine: x86_64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    permissions: {} # it runs the built binary and needs no token
+    env:
+      ARCHIVE: ${{ matrix.archive }}
+      MACHINE: ${{ matrix.machine }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Unpack the archive
+        if: runner.os != 'Windows'
+        run: mkdir bin && tar -xzf "dist/$ARCHIVE.tar.gz" -C bin
+      - name: Unpack the archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Expand-Archive -Path "dist/${env:ARCHIVE}.zip" -DestinationPath bin
+      - name: Run cops version and a blue check
+        shell: bash
+        run: |
+          # the runner is the system the archive was built for
+          [ "$(uname -m)" = "$MACHINE" ] || { echo "::error::runner is $(uname -m), want $MACHINE"; exit 1; }
+          cops=bin/cops
+          [ "$RUNNER_OS" = Windows ] && cops=bin/cops.exe
+          "$cops" version >version.json
+          cat version.json
+          jq -e --arg v "$GITHUB_REF_NAME" --arg c "$GITHUB_SHA" \
+            '.ok and .data.version == $v and .data.commit == $c' version.json
+          mkdir fixture
+          printf 'FROM alpine:latest\nRUN echo hi\n' >fixture/Dockerfile
+          # the package check needs advisory data, which a fresh runner lacks
+          "$cops" blue check fixture --skip dependency >check.json
+          cat check.json
+          jq -e '.ok and .data.gate.passed
+            and any(.data.findings[]; .rule == "dockerfile-unpinned-base-image")
+            and any(.data.findings[]; .rule == "dockerfile-root-user")' check.json
+
   # Attests and publishes. It runs no code of the repository: it takes the
   # files the build job made, checks them against checksums.txt, signs
   # their provenance with the workflow's own identity (no secret), and
-  # creates the release.
+  # creates the release. It starts only when every archive passed its smoke
+  # run, so a failed one leaves no release, not even a draft.
   release:
-    needs: build
+    needs: [build, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -85,6 +155,10 @@ jobs:
           ```
 
           On Windows, download `cops_windows_amd64.zip` and put `cops.exe` in a folder on your PATH.
+
+          Before this release was published, each archive was unpacked and run on
+          its own system (Linux amd64 and arm64, macOS arm64 and amd64, Windows
+          amd64): `cops version` and one `cops blue check`.
 
           Check a download: its SHA-256 is in `checksums.txt`, and
           `gh attestation verify FILE --repo sgnd/cops --signer-workflow sgnd/cops/.github/workflows/release.yml`
