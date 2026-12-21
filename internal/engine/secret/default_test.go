@@ -78,6 +78,7 @@ func TestGenericRuleSkipsNamesAndFileHashes(t *testing.T) {
 		"digit in a part":      `secretKey: process.env.AVATARS_S3_SECRET_KEY,`,
 		"dotted field":         `token: "auth.session.refreshToken"`,
 		"camel case":           `accessTokenExpiresAt: _accessTokenExpiresAt,`,
+		"capitals before word": `const SIGNED_OAUTH_QUERY = "appSignedOAuthQuery"`,
 		"digits in camel case": `token = parse5TokenizerState.dataState2`,
 		"module member":        `token = auth_js_1.InvalidTokenError`,
 		"path":                 `auth = "../packages/auth-core/SignIn.module.css"`,
