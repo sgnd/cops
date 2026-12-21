@@ -78,7 +78,7 @@ func TestGenericRuleSkipsNamesAndFileHashes(t *testing.T) {
 		"digit in a part":      `secretKey: process.env.AVATARS_S3_SECRET_KEY,`,
 		"dotted field":         `token: "auth.session.refreshToken"`,
 		"camel case":           `accessTokenExpiresAt: _accessTokenExpiresAt,`,
-		"capitals before word": `const SIGNED_OAUTH_QUERY = "appSignedOAuthQuery"`,
+		"capitals before word": `const SESSION_OAUTH_PARAM = "userSessionOAuthParam"`,
 		"digits in camel case": `token = parse5TokenizerState.dataState2`,
 		"module member":        `token = auth_js_1.InvalidTokenError`,
 		"path":                 `auth = "../packages/auth-core/SignIn.module.css"`,
@@ -140,15 +140,21 @@ func TestGenericRuleKeepsRandomValues(t *testing.T) {
 	}{
 		{"24 small letters", "API_TOKEN=", 24},
 		{"16 small letters", "SMTP_PASSWORD=", 16},
+		{"32 capitals", "API_TOKEN=", -32},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r := rand.New(rand.NewPCG(uint64(c.n), 7))
+			// a negative length asks for capital letters
+			n, first := c.n, byte('a')
+			if n < 0 {
+				n, first = -n, 'A'
+			}
+			r := rand.New(rand.NewPCG(uint64(n), 7))
 			files := map[string]string{}
 			kept := 0
 			for i := range 200 {
-				v := make([]byte, c.n)
+				v := make([]byte, n)
 				for j := range v {
-					v[j] = byte('a' + r.IntN(26))
+					v[j] = first + byte(r.IntN(26))
 				}
 				if entropy(v) > 3.5 {
 					kept++
