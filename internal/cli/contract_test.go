@@ -273,9 +273,9 @@ func TestVersionAnswerKeepsItsFields(t *testing.T) {
 	readmeNames(t, "version")
 }
 
-// The answer of update --data keeps its fields. error is set only for a
-// file that was not updated, which no answer with data has today: it is
-// pinned where it is written.
+// The answer of update --data keeps its fields. A file that was not updated
+// turns the whole answer into the error DATA, so a file in data has no
+// error, and its reason is in the error's message only.
 func TestUpdateAnswerKeepsItsFields(t *testing.T) {
 	updateData = func(context.Context, string, func(string)) ([]advisory.Result, error) {
 		return []advisory.Result{{Name: "osv", Source: "https://example.com/osv.zip", Entries: 7}}, nil
@@ -285,14 +285,18 @@ func TestUpdateAnswerKeepsItsFields(t *testing.T) {
 		"data.files array", "data.files[] object",
 		"data.files[].name string", "data.files[].source string", "data.files[].entries number",
 	})
-	b, err := json.Marshal(advisory.Result{Name: "osv", Error: "broken"})
+	b, err := json.Marshal(advisory.Result{Name: "osv", Source: "https://example.com/osv.zip", Error: "broken"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), `"error":"broken"`) {
-		t.Errorf("a file that was not updated = %s", b)
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
 	}
-	readmeNames(t, "files[]", "name", "source", "entries", "error")
+	if got := slices.Sorted(maps.Keys(m)); !slices.Equal(got, []string{"entries", "name", "source"}) {
+		t.Errorf("the fields of a file are %q, want entries, name and source", got)
+	}
+	readmeNames(t, "files[]", "name", "source", "entries")
 }
 
 // The words a script filters on are the output contract, and the README
