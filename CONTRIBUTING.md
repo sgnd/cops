@@ -4,7 +4,7 @@ Thank you for helping. Keep changes small: one change, one pull request.
 
 ## Licence of contributions
 
-cops is AGPL-3.0 with a commercial licence on request (`COMMERCIAL-LICENSE.md`). By opening a pull request you confirm that you wrote the change or have the right to submit it, and you grant PT Efolusi Dunia Teknologi the right to distribute it under the AGPL-3.0 and under the commercial licence. Sign your commits with `git commit -s` (Developer Certificate of Origin).
+cops is AGPL-3.0 with a commercial license on request ([`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md)). Contributors sign the [Contributor License Agreement](CLA.md) once, by a line in the pull request description; it lets the copyright holder license a contribution under both. Sign your commits too with `git commit -s` (Developer Certificate of Origin).
 
 ## Before you open a pull request
 
