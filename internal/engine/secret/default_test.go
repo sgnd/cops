@@ -140,6 +140,10 @@ func TestGenericRuleKeepsRandomValues(t *testing.T) {
 	}{
 		{"24 small letters", "API_TOKEN=", 24},
 		{"16 small letters", "SMTP_PASSWORD=", 16},
+		{"16 capitals", "API_TOKEN=", -16},
+		{"20 capitals", "API_TOKEN=", -20},
+		{"24 capitals", "API_TOKEN=", -24},
+		{"30 capitals", "API_TOKEN=", -30},
 		{"32 capitals", "API_TOKEN=", -32},
 	} {
 		t.Run(c.name, func(t *testing.T) {
