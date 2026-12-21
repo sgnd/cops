@@ -44,7 +44,7 @@ func TestFindingJSONFields(t *testing.T) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"id", "kind", "rule", "severity", "confidence", "engines", "cve", "cwe", "location", "title", "fix", "reachable", "epss", "kev", "status", "first_seen", "last_seen", "owasp", "more_locations"}
+	want := []string{"id", "kind", "rule", "severity", "confidence", "engines", "cve", "cwe", "locations", "title", "fix", "reachable", "epss", "kev", "status", "first_seen", "last_seen", "owasp", "more_locations"}
 	var got []string
 	for k := range m {
 		got = append(got, k)
@@ -57,8 +57,8 @@ func TestFindingJSONFields(t *testing.T) {
 	if m["reachable"] != "unknown" || m["status"] != "new" || m["severity"] != "high" {
 		t.Errorf("finding = %s", b)
 	}
-	if loc, ok := m["location"].([]any); !ok || len(loc) != 1 {
-		t.Errorf("location = %v, want a list of one place", m["location"])
+	if loc, ok := m["locations"].([]any); !ok || len(loc) != 1 {
+		t.Errorf("locations = %v, want a list of one place", m["locations"])
 	}
 	var back Finding
 	if err := json.Unmarshal(b, &back); err != nil {
