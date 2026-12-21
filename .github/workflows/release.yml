@@ -1,0 +1,104 @@
+# A tag vX.Y.Z (or vX.Y.Z-rc.N, a prerelease) of this repository becomes a
+# GitHub release: the gate runs first, then the archives of every platform
+# are built from the tagged commit, attested with build provenance, and
+# published with checksums.txt. install.sh downloads them.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  # The same gate as every pull request: nothing untested reaches the users.
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  # Builds with a read-only token, so the code it compiles never runs next
+  # to a token that can write.
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # a tag is any ref git accepts, and the steps below put it into shell
+      # programs and the binaries, so nothing but vX.Y.Z or vX.Y.Z-rc.N goes on
+      - name: Check the tag
+        run: '[[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "::error::tag must be vX.Y.Z or vX.Y.Z-rc.N"; exit 1; }'
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          # no cache: the release is built from the tagged source alone
+          cache: false
+      - name: Build the archives and checksums.txt
+        run: make dist VERSION="$GITHUB_REF_NAME" COMMIT="$GITHUB_SHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  # Attests and publishes. It runs no code of the repository: it takes the
+  # files the build job made, checks them against checksums.txt, signs
+  # their provenance with the workflow's own identity (no secret), and
+  # creates the release.
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write     # create the release
+      id-token: write     # sign the build provenance (Sigstore)
+      attestations: write # store it on GitHub
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Check the files against checksums.txt
+        run: |
+          cd dist
+          sha256sum -c --strict checksums.txt
+          # every file but checksums.txt has its line, and no line is extra
+          [ "$(printf '%s\n' *.tar.gz *.zip | sort)" = "$(awk '{ print $2 }' checksums.txt | sort)" ]
+          [ "$(find . -type f | wc -l)" -eq "$(($(wc -l <checksums.txt) + 1))" ]
+      # SLSA build provenance: anyone can check that a download came from
+      # this workflow with `gh attestation verify FILE --repo sgnd/cops`
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+      - name: Write the release notes
+        run: |
+          cat >notes.md <<'EOF'
+          Install on Linux or macOS:
+
+          ```sh
+          curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/sgnd/cops/@TAG@/install.sh | COPS_VERSION=@TAG@ sh
+          ```
+
+          On Windows, download `cops_windows_amd64.zip` and put `cops.exe` in a folder on your PATH.
+
+          Check a download: its SHA-256 is in `checksums.txt`, and
+          `gh attestation verify FILE --repo sgnd/cops --signer-workflow sgnd/cops/.github/workflows/release.yml`
+          shows it was built by this repository's release workflow.
+          EOF
+          # the heredoc is quoted, so the tag goes in afterwards
+          sed -i "s|@TAG@|$GITHUB_REF_NAME|g" notes.md
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # a vX.Y.Z-rc.N tag is a prerelease and never the latest
+          pre=(--latest)
+          case "$GITHUB_REF_NAME" in *-*) pre=(--prerelease --latest=false) ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" \
+            --notes-file notes.md --generate-notes --verify-tag "${pre[@]}"

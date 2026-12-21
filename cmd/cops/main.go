@@ -9,8 +9,13 @@ import (
 	"github.com/sgnd/cops/internal/cli"
 )
 
-// version is set at release time with -ldflags "-X main.version=...".
-var version = "dev"
+// version and commit are set by the release build with
+// -ldflags "-X main.version=vX.Y.Z -X main.commit=SHA". A plain go build
+// leaves version "dev", which cops version names a development build.
+var (
+	version = "dev"
+	commit  = ""
+)
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -21,6 +26,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		Stdout:  stdout,
 		Stderr:  stderr,
 		Version: version,
+		Commit:  commit,
 		Agent:   isAgent(stdout, os.Getenv("COPS_AGENT")),
 		Confirm: confirm,
 	})

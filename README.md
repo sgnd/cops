@@ -2,7 +2,7 @@
 
 One local command line for DevSecOps, for people and AI agents.
 
-> **Status: before v1.0.0.** There is no release yet, so there is no install line: build cops from source with Go and `make build`; the program is `bin/cops`. "What works today" says what runs, and "What v1.0.0 keeps stable" what will not change. Where cops is going is in the [roadmap](docs/plan.md); the planned work is in the [issues](https://github.com/sgnd/cops/issues). This repository was named `oops` until 2026-12-14.
+> **Status: before v1.0.0.** There is no release yet: the install line below installs the newest full release, from the first one on (a prerelease needs `COPS_VERSION`), and until then you build cops from source (see "Install"). "What works today" says what runs, and "What v1.0.0 keeps stable" what will not change. Where cops is going is in the [roadmap](docs/plan.md); the planned work is in the [issues](https://github.com/sgnd/cops/issues). This repository was named `oops` until 2026-12-14.
 
 ## What it will do
 
@@ -29,6 +29,39 @@ Both teams share one list of findings, one policy and one report.
 
 Results go out in the formats other tools read: SARIF, CycloneDX, SPDX and VEX. Which rule sets and data cops may ship is decided by their licences and is still being read.
 
+## Install
+
+On Linux or macOS:
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/sgnd/cops/main/install.sh | sh
+```
+
+The script downloads the archive for your system from the newest full release (set `COPS_VERSION=vX.Y.Z-rc.N` for a prerelease), checks its SHA-256 against the release's `checksums.txt`, refuses it when they differ, and puts `cops` in `~/.local/bin`. `COPS_VERSION=v1.0.0` picks a release, `COPS_INSTALL_DIR=DIR` another folder. To read the script first, download it, read it, then run it with `sh install.sh`.
+
+On Windows, download `cops_windows_amd64.zip` from the [releases](https://github.com/sgnd/cops/releases) and put `cops.exe` in a folder on your `PATH`.
+
+From source, with the Go version that `go.mod` names: `make build`; the program is `bin/cops`, and its `cops version` says it is a development build.
+
+Packages for Homebrew, apt and rpm, and winget come later; there is no command for them yet.
+
+### Check a download
+
+Each release has archives for macOS (arm64, amd64), Linux (arm64, amd64) and Windows (amd64), and `checksums.txt` with the SHA-256 of each. In the folder you downloaded to:
+
+```sh
+sha256sum --ignore-missing -c checksums.txt          # Linux
+shasum -a 256 --ignore-missing -c checksums.txt      # macOS
+```
+
+`checksums.txt` comes from the same release as the archives, so it shows that a download is whole, not who made it. For that, every archive has a build provenance attestation, signed by the release workflow of this repository when it built the archive from a tag. With the [GitHub CLI](https://cli.github.com):
+
+```sh
+gh attestation verify cops_linux_amd64.tar.gz --repo sgnd/cops --signer-workflow sgnd/cops/.github/workflows/release.yml
+```
+
+It passes only for an archive that `.github/workflows/release.yml` of `sgnd/cops` built; the attestation records the tag and the commit it was built from, and `cops version` names them too. The program in the archive is built with `-trimpath` and without a build ID, so the same commit and Go version give the same program.
+
 ## First steps
 
 The first `cops blue check` on a machine without advisory data fails the gate, because cops has no data to look packages up in. Fetch the data once with `cops update --data`, or leave the package check out on purpose with `--skip dependency`; the answer then names it as left out.
@@ -40,7 +73,7 @@ The first `cops blue check` on a machine without advisory data fails the gate, b
 | `cops blue check` | the current folder, or the one you name: leaked secrets, Go, npm, Maven, Python, Composer and Rust packages with known vulnerabilities, Dockerfiles, GitHub Actions workflows, GitLab CI files |
 | `cops update --data` | nothing: it fetches the public data that packages are looked up in |
 | `cops red check HOST` | services of that host that others can reach. Shown to answer without a login: Docker, Redis, the Kong admin API, Prometheus, Kafka, Elasticsearch, MongoDB, the kubelet. Shown to be reachable only, login not tested: etcd, MySQL, PostgreSQL, RabbitMQ, Grafana, Argo CD, Keycloak, Portainer, SonarQube, MinIO |
-| `cops version` | nothing: it prints the version of cops |
+| `cops version` | nothing: it prints the version of cops and the commit it was built from, or says it is a development build |
 | `cops schema` | nothing: it lists the commands that work, with their safety tier |
 
 Both checks take `--only`, `--skip` and `--timeout`; the blue check also takes `--history` and `--advisories`. `--help` after a command names its flags, for example `cops blue check --help`. The answer ends with what was not checked.
@@ -114,7 +147,7 @@ From v1.0.0 on, what this table names changes only by adding: a new command, fla
 | The answer for a program | One JSON object on stdout when stdout is not a terminal, or when `COPS_AGENT=1` is set: `ok`, `command`, `data` or `error` (`code`, `message`, `hint`), and `meta` (`contract`, `version`, `duration_ms`) |
 | The data of a check | The fields with their types are listed in [`check-blue.golden`](internal/cli/testdata/check-blue.golden) and [`check-red.golden`](internal/cli/testdata/check-red.golden). A test holds one fixed run of each team to its list. A place in `locations[]` has `file`, `line`, `commit`, `package`, `version` and `url`, each left out where it does not apply |
 | The data of `cops schema` | `commands[]`, each with `command`, `scope`, `area`, `verb`, `tier` and `built`; `scope` and `area` are left out for a command that has none. The tiers are `read`, `change`, `protected`, `dangerous`, `safety` and `person` |
-| The data of `cops version` | `version` |
+| The data of `cops version` | `version` and `commit`: the tag and the commit a release was built from. A build from source without them has version `dev` and an empty commit |
 | The data of `cops update --data` | `files[]`, each with `name`, `source` and `entries`. When a file is not updated, the answer is the error `DATA` in place of data, and its message says why |
 | Exit codes | 0 passed, 1 error (`NOT_BUILT` too), 2 usage, 3 not found, 6 needs a person, 9 the gate failed. 7 (time out) and 8 (conflict) keep these meanings and are not returned yet |
 | Names in the answer | the kinds that `--only` and `--skip` take; the gate rules `kind-failed`, `kind-incomplete`, `kind-skipped`, `secret-found`, `severity-high`, `severity-unrated` and `known-exploited`; the count names of a kind; the statuses of a kind and of an engine `ok`, `failed` and `skipped`; the severity of a finding `critical`, `high`, `medium`, `low`, `info` and `unrated`; its confidence `high`, `medium` and `low`; its status `new`, `known`, `waived` and `fixed`; the error codes `USAGE`, `NOT_FOUND`, `NOT_BUILT`, `NEEDS_PERSON`, `POLICY`, `HISTORY`, `HOME`, `DATA` and `INTERNAL` |

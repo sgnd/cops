@@ -30,14 +30,14 @@ A person and an AI agent use the same commands. An agent may run a check and rea
 
 ## Works today
 
-There is no release yet. You build cops from source with Go and `make build`; the program is `bin/cops`.
+A tag `vX.Y.Z` of the repository makes a release: the gate runs, then archives for macOS, Linux and Windows are built from the tagged commit, with `checksums.txt` and a build provenance attestation for each archive, and `install.sh` installs them (README, "Install"). There is no release yet; until the first one you build cops from source with Go and `make build`; the program is `bin/cops`.
 
 | Command | What it does today |
 |---|---|
 | `cops blue check` | Checks a folder, the current one unless you name another, for leaked secrets; packages with known vulnerabilities or reported malware, from the lockfiles and manifests of Go, npm, pnpm, Yarn, Maven, pip, Composer and Cargo; Dockerfiles; GitHub Actions workflows; and GitLab CI files. With `--history` it also checks every version of every file in the git history and names the commit that held a secret. |
 | `cops update --data` | Fetches the public advisory data that packages are looked up in: OSV, the list of vulnerabilities known to be exploited (CISA), and exploit scores (EPSS). It downloads whole files, so nobody learns which packages you have. |
 | `cops red check HOST` | Asks the services on a short list of ports of one host what they are, one harmless question each, and a second one over TLS where the first gets no clear answer. It reports the services that should not be reachable, above all those that answer without a login. It tries no login, reads no data and changes nothing. |
-| `cops version` | Prints the version of cops. |
+| `cops version` | Prints the version of cops and the commit it was built from. A build from source without a version says it is a development build. |
 | `cops schema` | Lists the commands that work, with their safety tier. With `--not-built` it lists every command of the table, each marked built or not. |
 
 - For Rust, a `Cargo.toml` is covered by the `Cargo.lock` beside it, or, when it declares no `[workspace]` itself and names no workspace elsewhere, by the lock beside the nearest `Cargo.toml` above it that declares `[workspace]` without `exclude`; any other `Cargo.toml` is not checked and fails the gate.
@@ -83,7 +83,7 @@ Old keys and open services are what attackers try first.
 - Proof on every finding: each one says whether it was proven, only seen, or is likely, and how to repeat it. Only a check of cops, which runs without AI, can mark a finding proven.
 - Reports in the formats other tools read: SARIF, Markdown for a pull request comment, HTML, and a list of your packages (SBOM) as CycloneDX or SPDX.
 - Git hooks and CI: a check of staged files before each commit, a gate on what a change touched before each push, and a recipe to copy for GitHub and GitLab.
-- The first release: one file to download, with no Go and no build.
+- The first release, v1.0.0: one file to download, with no Go and no build. The release path in "Works today" makes it from a tag. Packages for Homebrew, apt and rpm, and winget come after it.
 - A public score at each release: the same deliberately weak applications and repositories every time, with what cops found, what it missed, its false alarms and the time it took. The misses are published too.
 
 ### 3. Servers and signs of a break-in

@@ -22,6 +22,7 @@ type call struct {
 	leaf    Leaf
 	rest    []string
 	version string
+	commit  string
 	agent   bool
 	confirm func(host, question string) bool
 	say     func(string) // a line for who waits, on stderr
@@ -54,8 +55,18 @@ func notBuilt(c call) (Result, *out.Error) {
 		"%s is not built yet", c.leaf.Command())
 }
 
+// devVersion is the version of a build that had none stamped in.
+const devVersion = "dev"
+
 func runVersion(c call) (Result, *out.Error) {
-	return Result{Data: map[string]string{"version": c.version}, Text: "cops " + c.version + "\n"}, nil
+	text := "cops " + c.version
+	switch {
+	case c.version == devVersion:
+		text += ": a development build, not a release"
+	case c.commit != "":
+		text += ", commit " + c.commit
+	}
+	return Result{Data: map[string]string{"version": c.version, "commit": c.commit}, Text: text + "\n"}, nil
 }
 
 type schemaCommand struct {
