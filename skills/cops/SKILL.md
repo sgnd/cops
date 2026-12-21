@@ -93,3 +93,9 @@ human first.
    itself.
 6. **Do not repeat a red check in a row.** A MySQL server counts each look
    as a connection error.
+
+## What this skill does not cover
+
+- The commands that are not built yet: `cops schema --not-built` lists them, and each answers `NOT_BUILT`. Do not plan work around them.
+- Fixing a finding for the person: read the `fix` line and apply it only where the person asked you to change the code.
+- Waivers, policy files and the paid apps and hosted service of cops: none of them is part of the command line today.
