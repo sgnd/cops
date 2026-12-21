@@ -25,7 +25,6 @@ data.kinds[].engines[].reason string
 data.kinds[].engines[].counts object
 data.kinds[].engines[].counts.* number
 data.not_built array
-data.not_built[] string
 data.findings array
 data.notes array
 data.left_out array
