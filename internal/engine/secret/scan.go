@@ -637,6 +637,9 @@ func (e *Engine) add(r *rule, at place, line int, value []byte, reported *int, s
 	}
 	f.Severity = finding.SeverityHigh
 	f.Confidence = finding.ConfidenceMedium
+	if r.generic {
+		f.Confidence = finding.ConfidenceLow
+	}
 	f.Engines = []string{Name}
 	if err := s.set.Add(f); err != nil {
 		return errors.New("secret engine: two findings with one ID do not merge")

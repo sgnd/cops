@@ -52,6 +52,7 @@ type rule struct {
 	allowlists  []*allowlist
 	needLine    bool // an allowlist of the rule reads the line of a match
 	byLine      bool // a match stays in one line, see staysInLine
+	generic     bool // tagged generic: its findings have low confidence
 }
 
 type target int
@@ -198,7 +199,7 @@ func compileRule(rt ruleTOML) (*rule, error) {
 	case rt.SecretGroup < 0:
 		return nil, errors.New("secretGroup is negative")
 	}
-	r := &rule{id: rt.ID, entropy: rt.Entropy, secretGroup: rt.SecretGroup}
+	r := &rule{id: rt.ID, entropy: rt.Entropy, secretGroup: rt.SecretGroup, generic: slices.Contains(rt.Tags, "generic")}
 	var err error
 	if rt.Regex != "" {
 		if r.regex, err = compile(rt.Regex); err != nil {

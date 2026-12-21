@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sgnd/cops/internal/finding"
 )
 
 // Each built-in rule finds its fake value, and only that rule does.
@@ -44,6 +46,70 @@ func TestDefaultRulesSkipNearMisses(t *testing.T) {
 				t.Errorf("found %v, want none", where(fs))
 			}
 		})
+	}
+}
+
+// The generic rule does not report a value that is a name, a path or a word
+// list (letters, each part with at most three digits at its end), nor a
+// value whose name on the left is a file name, as a lockfile holds the hash
+// of a file. Each is counted allowed.
+func TestGenericRuleSkipsNamesAndFileHashes(t *testing.T) {
+	hash := strings.Repeat("0123456789abcdef", 4)
+	cases := map[string]string{
+		"rule name constant":   `ruleSecretVariable = "dockerfile-secret-variable"`,
+		"environment variable": `const authSecret = process.env.AUTH_SECRET_KEY`,
+		"digit in a part":      `secretKey: process.env.AVATARS_S3_SECRET_KEY,`,
+		"dotted field":         `token: "auth.session.refreshToken"`,
+		"camel case":           `accessTokenExpiresAt: _accessTokenExpiresAt,`,
+		"digits in camel case": `token = parse5TokenizerState.dataState2`,
+		"module member":        `token = auth_js_1.InvalidTokenError`,
+		"path":                 `auth = "../packages/auth-core/SignIn.module.css"`,
+		"word list password":   `password: "mighty-jungle-wombat-42"`,
+		"upper case words":     `PASSWORD_PREFIX = HASH_SHA1_PREFIX.toUpperCase`,
+		"hash of a file":       `  "tokens.json": "` + hash + `",`,
+		"hash of a lockfile":   `design-tokens.lock: ` + hash,
+	}
+	for name, text := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := writeTree(t, map[string]string{"a.ts": text + "\n"})
+			fs, sum := scan(t, Config{}, root)
+			if len(fs) != 0 || sum.Allowed == 0 {
+				t.Errorf("found %v, allowed %d; want none found and some allowed", where(fs), sum.Allowed)
+			}
+		})
+	}
+}
+
+// Random values stay, also in hex or in parts, under a name that says
+// secret, and the generic rule reports them with low confidence. A named
+// rule reports with medium confidence.
+func TestGenericRuleKeepsRandomValues(t *testing.T) {
+	hex := strings.Repeat("0123456789abcdef", 4)
+	cases := map[string]string{
+		"mixed case":            `api_key = "` + fakeGeneric() + `"`,
+		"generated hex":         `SECRET_KEY_BASE=` + hex,
+		"hex under a file name": `secret.json_key: ` + hex,
+		"base64":                `aws_secret_access_key = FAKE` + "7q/Xr2Lm9Zt+4Kp8Wn3Yb6Vc1Hd5Js0Gf",
+		"random last part":      `WEBHOOK_SECRET: "whsec-test-` + "f4K9q2Lx7Rz3Wm8N" + `"`,
+		"digits then letters":   `client_secret: "` + "0123456789abcdef" + `"`,
+		"base32 seed":           `TOTP_SECRET = "` + "FAKEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" + `"`,
+		"one small letter each": `AUTH_TOKEN=` + "FakeQxLmTzRwKpVnJd42",
+	}
+	for name, text := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := writeTree(t, map[string]string{"a.txt": text + "\n"})
+			fs, _ := scan(t, Config{}, root)
+			if got := where(fs); !slices.Equal(got, []string{"generic-secret-assignment@a.txt:1"}) {
+				t.Fatalf("found %v, want the generic rule", got)
+			}
+			if fs[0].Confidence != finding.ConfidenceLow {
+				t.Errorf("confidence %v, want low", fs[0].Confidence)
+			}
+		})
+	}
+	root := writeTree(t, map[string]string{"a.txt": "value " + fakeGitHub() + "\n"})
+	if fs, _ := scan(t, Config{}, root); len(fs) != 1 || fs[0].Confidence != finding.ConfidenceMedium {
+		t.Errorf("a named rule: %v, want one finding of medium confidence", where(fs))
 	}
 }
 

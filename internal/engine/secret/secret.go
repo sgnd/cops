@@ -9,7 +9,8 @@
 // (default.toml), written for cops. Supported:
 //
 //   - [[rules]]: id, description, regex, path, keywords, entropy,
-//     secretGroup, tags;
+//     secretGroup, tags (a rule tagged generic reports its findings with
+//     low confidence, every other rule with medium);
 //   - per rule: [rules.allowlist] and [[rules.allowlists]];
 //   - global: [allowlist] and [[allowlists]], with targetRules;
 //   - in an allowlist: description, condition (OR, the default, or AND),
