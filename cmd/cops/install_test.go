@@ -24,6 +24,7 @@ const releases = "https://github.com/sgnd/cops/releases/"
 // fakeCurl answers as curl -o FILE URL does: the file, or exit 22 (what
 // curl -f gives for a 404).
 const fakeCurl = `#!/bin/sh
+echo "$*" >>"$FAKE_ARGS"
 out= url=
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -142,7 +143,7 @@ func runInstall(t *testing.T, site, unameS, unameM string, env ...string) instal
 	cmd.Env = append([]string{
 		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"HOME=" + home, "TMPDIR=" + scratch,
-		"FAKE_SITE=" + site, "FAKE_LOG=" + log, "FAKE_OS=" + unameS, "FAKE_ARCH=" + unameM,
+		"FAKE_SITE=" + site, "FAKE_LOG=" + log, "FAKE_ARGS=" + filepath.Join(tmp, "args"), "FAKE_OS=" + unameS, "FAKE_ARCH=" + unameM,
 	}, env...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -289,5 +290,31 @@ func TestInstallRefuses(t *testing.T) {
 				t.Errorf("fetched %q, want nothing", r.fetched)
 			}
 		})
+	}
+}
+
+// Every download asks curl for HTTPS only, also after a redirect, so no
+// archive or checksum can come over plain HTTP.
+func TestInstallDownloadsOverHTTPSOnly(t *testing.T) {
+	site := t.TempDir()
+	release(t, site, "latest/download", map[string][]byte{"cops_linux_amd64.tar.gz": archive(t, "#!/bin/sh\necho cops\n")}, true)
+	r := runInstall(t, site, "Linux", "x86_64")
+	if r.code != 0 {
+		t.Fatalf("exit %d: %s", r.code, r.stderr)
+	}
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(r.home), "args"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) == 0 {
+		t.Fatal("curl was not called")
+	}
+	for _, l := range lines {
+		for _, want := range []string{"--proto =https", "--proto-redir =https", "--tlsv1.2"} {
+			if !strings.Contains(l, want) {
+				t.Errorf("curl %q lacks %q", l, want)
+			}
+		}
 	}
 }

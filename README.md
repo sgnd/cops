@@ -2,7 +2,7 @@
 
 One local command line for DevSecOps, for people and AI agents.
 
-> **Status: before v1.0.0.** There is no release yet: the install line below works from the first release on, and until then you build cops from source (see "Install"). "What works today" says what runs, and "What v1.0.0 keeps stable" what will not change. Where cops is going is in the [roadmap](docs/plan.md); the planned work is in the [issues](https://github.com/sgnd/cops/issues). This repository was named `oops` until 2026-12-14.
+> **Status: before v1.0.0.** There is no release yet: the install line below installs the newest full release, from the first one on (a prerelease needs `COPS_VERSION`), and until then you build cops from source (see "Install"). "What works today" says what runs, and "What v1.0.0 keeps stable" what will not change. Where cops is going is in the [roadmap](docs/plan.md); the planned work is in the [issues](https://github.com/sgnd/cops/issues). This repository was named `oops` until 2026-12-14.
 
 ## What it will do
 
@@ -37,7 +37,7 @@ On Linux or macOS:
 curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/sgnd/cops/main/install.sh | sh
 ```
 
-The script downloads the archive for your system from the newest release, checks its SHA-256 against the release's `checksums.txt`, refuses it when they differ, and puts `cops` in `~/.local/bin`. `COPS_VERSION=v1.0.0` picks a release, `COPS_INSTALL_DIR=DIR` another folder. To read the script first, download it, read it, then run it with `sh install.sh`.
+The script downloads the archive for your system from the newest full release (set `COPS_VERSION=vX.Y.Z-rc.N` for a prerelease), checks its SHA-256 against the release's `checksums.txt`, refuses it when they differ, and puts `cops` in `~/.local/bin`. `COPS_VERSION=v1.0.0` picks a release, `COPS_INSTALL_DIR=DIR` another folder. To read the script first, download it, read it, then run it with `sh install.sh`.
 
 On Windows, download `cops_windows_amd64.zip` from the [releases](https://github.com/sgnd/cops/releases) and put `cops.exe` in a folder on your `PATH`.
 

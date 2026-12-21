@@ -73,7 +73,7 @@ get() {
   if [ -n "$v" ]; then
     echo "Could not download $1. Is there a cops $v with a file for $os $arch? See https://github.com/$REPO/releases" >&2
   else
-    echo "Could not download $1. Check the internet connection (and HTTPS_PROXY), then run the line again." >&2
+    echo "Could not download $1. There may be no full release yet (for a prerelease set COPS_VERSION=vX.Y.Z-rc.N), or check the internet connection (and HTTPS_PROXY) and run the line again." >&2
   fi
   exit 1
 }

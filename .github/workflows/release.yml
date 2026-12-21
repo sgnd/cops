@@ -27,13 +27,13 @@ jobs:
       # programs and the binaries, so nothing but vX.Y.Z or vX.Y.Z-rc.N goes on
       - name: Check the tag
         run: '[[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "::error::tag must be vX.Y.Z or vX.Y.Z-rc.N"; exit 1; }'
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
-          # no shared cache: a cache is written by pull request runs too
+          # no cache: the release is built from the tagged source alone
           cache: false
       - name: Build the archives and checksums.txt
         run: make dist VERSION="$GITHUB_REF_NAME" COMMIT="$GITHUB_SHA"
