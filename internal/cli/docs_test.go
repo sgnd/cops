@@ -105,7 +105,8 @@ func TestDocsNameOnlyRealCommands(t *testing.T) {
 	}
 	files = append(files, skills...)
 	for _, want := range []string{"../../README.md", "../../AGENTS.md", "../../skills/cops/SKILL.md"} {
-		if !slices.Contains(files, want) {
+		// Glob names files with the separator of the system, \ on Windows
+		if want = filepath.FromSlash(want); !slices.Contains(files, want) {
 			t.Fatalf("%s is not among the files checked: %v", want, files)
 		}
 	}

@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/sgnd/cops/internal/finding"
@@ -154,7 +153,7 @@ func (p probe) once(ctx context.Context, dial dialFunc, host string, a netip.Add
 	if err != nil {
 		var ne net.Error
 		switch {
-		case errors.Is(err, syscall.ECONNREFUSED):
+		case errors.Is(err, connRefused):
 			return closed, p.svc
 		case errors.As(err, &ne) && ne.Timeout():
 			return silent, p.svc
