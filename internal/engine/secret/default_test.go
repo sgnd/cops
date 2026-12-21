@@ -38,6 +38,20 @@ func TestDefaultRulesSkipNearMisses(t *testing.T) {
 		"generic placeholder":   `api_key = "` + "example" + "Q9x2Lr7Vt4Mz8Kp3Wn6Yb1" + `"`,
 		"generic no assignment": "api key " + fakeGeneric(),
 		"generic short":         `password = "` + "Q9x2Lr7Vt4" + `"`,
+		"stripe publishable":    "pk" + "_live_" + fakeOf("stripe-secret-key").body,
+		"stripe too short":      "sk" + "_live_" + "FAKE",
+		"database no password":  "postgres" + "://app@db.internal:5432/app",
+		"database variable":     "postgres" + "://app:${DB_PASSWORD}@db.internal/app",
+		"database word":         "postgres" + "://postgres:postgres@localhost/app",
+		"database placeholder":  "mysql" + "://root:your-password-here@localhost/app",
+		"openai placeholder":    "sk-" + "proj-" + strings.Repeat("x", 48),
+		"npm too short":         "npm" + "_" + "FAKEtestTOKEN",
+		"bearer not a jwt":      "Authorization: Bearer " + "FAKEopaqueTOKENnotREAL",
+		"jwt without header":    "token " + "ey" + "J" + fakeOf("authorization-bearer-jwt").body,
+		"sendgrid short part":   "SG" + "." + "FAKE" + "." + pad("FAKEtestVALUEnotREAL", 43, 'Z'),
+		"twilio upper case":     "A" + "C" + strings.ToUpper(fakeOf("twilio-sid").body[2:]),
+		"twilio low entropy":    "A" + "C" + strings.Repeat("0", 32),
+		"azure short key":       "Account" + "Key=" + pad("FAKE", 40, 'Z') + "==",
 	}
 	for name, text := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -136,7 +150,7 @@ func TestDefaultRulesLoad(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the built-in rules do not load: %v", err)
 	}
-	if rs.Len() != 7 || rs.UnknownKeys() != 0 {
-		t.Errorf("rules = %d, unknown keys = %d, want 7 and 0", rs.Len(), rs.UnknownKeys())
+	if rs.Len() != 15 || rs.UnknownKeys() != 0 {
+		t.Errorf("rules = %d, unknown keys = %d, want 15 and 0", rs.Len(), rs.UnknownKeys())
 	}
 }
