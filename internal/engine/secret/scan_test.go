@@ -100,8 +100,8 @@ func TestUTF16AndByteOrderMarkTextIsScanned(t *testing.T) {
 
 // Without a mark, content is read as UTF-16 only when at least half its
 // code units have a zero byte on one side and at least eight times as
-// many as on the other side. Content that misses either bound has a NUL
-// byte and is binary.
+// many as on the other side, and no unit is zero on both sides. Content
+// that misses a bound, or has such a unit, has a NUL byte and is binary.
 func TestUTF16GuessWithoutAMark(t *testing.T) {
 	rep := strings.Repeat
 	swap := func(s string) string { // the other byte order
@@ -119,6 +119,7 @@ func TestUTF16GuessWithoutAMark(t *testing.T) {
 		{"less than half", rep("a\x00", 10) + rep("ab", 12), false},
 		{"eight times", rep("a\x00", 16) + rep("\x00a", 2), true},
 		{"less than eight times", rep("a\x00", 16) + rep("\x00a", 3), false},
+		{"a unit zero on both sides", rep("a\x00", 16) + "\x00\x00", false},
 	}
 	for _, c := range cases {
 		for order, content := range map[string]string{"little": c.content, "big": swap(c.content)} {
