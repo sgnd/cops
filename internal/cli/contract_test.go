@@ -1,0 +1,159 @@
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sgnd/cops/internal/out"
+)
+
+// shape returns one line per field of a JSON value: its path and its JSON
+// type. A list's elements share the path with [], and the keys of counts
+// share it with *, as their names are pinned on their own.
+func shape(t *testing.T, stdout string) []string {
+	t.Helper()
+	var v any
+	if err := json.Unmarshal([]byte(stdout), &v); err != nil {
+		t.Fatalf("stdout is not JSON: %v: %q", err, stdout)
+	}
+	seen := map[string]bool{}
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		join := func(k string) string {
+			if path == "" {
+				return k
+			}
+			return path + "." + k
+		}
+		switch v := v.(type) {
+		case map[string]any:
+			seen[path+" object"] = true
+			for k, x := range v {
+				if strings.HasSuffix(path, "counts") {
+					k = "*"
+				}
+				walk(join(k), x)
+			}
+		case []any:
+			seen[path+" array"] = true
+			for _, x := range v {
+				walk(path+"[]", x)
+			}
+		case string:
+			seen[path+" string"] = true
+		case float64:
+			seen[path+" number"] = true
+		case bool:
+			seen[path+" bool"] = true
+		case nil:
+			seen[path+" null"] = true
+		}
+	}
+	walk("", v)
+	delete(seen, " object")
+	lines := make([]string, 0, len(seen))
+	for l := range seen {
+		lines = append(lines, l)
+	}
+	slices.Sort(lines)
+	return lines
+}
+
+// golden reads a file of testdata: one path and type per line, # for a
+// comment.
+func golden(t *testing.T, name string) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) < 10 {
+		t.Fatalf("%s has %d lines; it looks cut", name, len(lines))
+	}
+	return lines
+}
+
+// keeps fails for every line of want that got does not have: a field that
+// was renamed, removed or given another type. A field got has and want does
+// not is new, and passes.
+func keeps(t *testing.T, got, want []string) {
+	t.Helper()
+	if m := missing(got, want); len(m) > 0 {
+		t.Errorf("the answer lacks %q; it has:\n%s", m, strings.Join(got, "\n"))
+	}
+}
+
+func missing(got, want []string) []string {
+	var m []string
+	for _, w := range want {
+		if !slices.Contains(got, w) {
+			m = append(m, w)
+		}
+	}
+	return m
+}
+
+// One run of the blue team with a finding of each place it can name: a
+// secret in a file and a package with a version. A git folder checked
+// without --history gives a note, and --skip a kind left out.
+func TestBlueCheckAnswerKeepsItsFields(t *testing.T) {
+	root := tree(t, map[string]string{
+		"conf/app.env": "T=" + fakeSecret() + "\n",
+		"go.mod":       "module m\n\ngo 1.21\n\nrequire example.com/x v0.9.0\n",
+		".git/HEAD":    "ref: refs/heads/main\n",
+	})
+	r := run(t, true, "blue", "check", root, "--skip", "workflow", "--advisories", advisories(t))
+	if r.code != out.ExitGateFailed {
+		t.Fatalf("exit = %d, want %d: %s", r.code, out.ExitGateFailed, r.stdout)
+	}
+	keeps(t, shape(t, r.stdout), golden(t, "check-blue.golden"))
+}
+
+// One run of the red team, at this machine.
+func TestRedCheckAnswerKeepsItsFields(t *testing.T) {
+	r := run(t, true, "red", "check", "127.0.0.1")
+	if r.code != out.ExitOK && r.code != out.ExitGateFailed {
+		t.Fatalf("exit = %d: %s", r.code, r.stdout)
+	}
+	keeps(t, shape(t, r.stdout), golden(t, "check-red.golden"))
+}
+
+// An error answers in the same envelope, with error in place of data.
+func TestErrorAnswerKeepsItsFields(t *testing.T) {
+	r := run(t, true, "nope")
+	keeps(t, shape(t, r.stdout), []string{
+		"ok bool", "command string",
+		"error object", "error.code string", "error.message string", "error.hint string",
+		"meta object", "meta.contract number", "meta.version string", "meta.duration_ms number",
+	})
+}
+
+// The test fails when a field is renamed, removed or retyped, and passes
+// when one is added.
+func TestKeepsFailsOnARenameAndPassesOnAnAddition(t *testing.T) {
+	want := []string{"data.findings[].locations array", "ok bool"}
+	for _, tt := range []struct {
+		name, stdout string
+		fails        bool
+	}{
+		{"same", `{"ok":true,"data":{"findings":[{"locations":[]}]}}`, false},
+		{"added", `{"ok":true,"new":1,"data":{"findings":[{"locations":[],"more":"x"}]}}`, false},
+		{"renamed", `{"ok":true,"data":{"findings":[{"location":[]}]}}`, true},
+		{"removed", `{"data":{"findings":[{"locations":[]}]}}`, true},
+		{"retyped", `{"ok":"yes","data":{"findings":[{"locations":[]}]}}`, true},
+	} {
+		if m := missing(shape(t, tt.stdout), want); (len(m) > 0) != tt.fails {
+			t.Errorf("%s: missing %q, want a failure %v", tt.name, m, tt.fails)
+		}
+	}
+}

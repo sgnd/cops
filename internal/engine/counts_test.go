@@ -152,3 +152,21 @@ func TestCappedPlacesAreCounted(t *testing.T) {
 		t.Errorf("counts = %v, want capped 1", kr.Counts)
 	}
 }
+
+// The count names and the statuses of a kind are part of the output
+// contract: a script reads them in data.kinds. A count is only added; a
+// rename or a removal waits for a new major version.
+func TestCountNamesAndStatusesAreTheContract(t *testing.T) {
+	for _, c := range []Count{
+		"files", "too_large", "binary", "not_regular", "capped", "allowed", "ignored", "ignore_other",
+		"unknown_keys", "packages", "not_registry", "advisories", "unreadable", "unsupported", "unresolved",
+		"requests", "no_answer", "not_seen", "commits", "versions", "missing", "not_found", "out_of_root", "venv_links",
+	} {
+		if !slices.Contains(Counts(), c) {
+			t.Errorf("the count %q is not in the list", c)
+		}
+	}
+	if got := []Status{StatusOK, StatusFailed, StatusSkipped}; !slices.Equal(got, []Status{"ok", "failed", "skipped"}) {
+		t.Errorf("statuses = %q", got)
+	}
+}
