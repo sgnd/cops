@@ -376,33 +376,62 @@ func TestVirtualEnvironmentFilesAreScanned(t *testing.T) {
 	}
 }
 
-// The folders a package manager installed into are passed over, as the
-// dependency engine passes them over: every node_modules folder (.pnpm in
-// it too), and in a vendor-dir Composer filled from the lock beside its
-// composer.json, composer/, bin/ and the folder of each package of that
-// lock. Each folder passed over counts once; anything else in vendor is
-// read.
+// The folders a package manager installed into are passed over: a
+// node_modules folder beside a package.json or an npm, pnpm, Yarn or Bun
+// lockfile (.pnpm in it too), and in a vendor-dir Composer filled from the
+// lock beside its composer.json, composer/, bin/ and the folder of each
+// package of that lock. Each folder passed over counts once; anything else
+// in vendor is read.
 func TestInstalledPackageFoldersAreNotWalked(t *testing.T) {
 	root := writeTree(t, map[string]string{
 		"app.txt":               tok("0001"),
+		"package.json":          `{"name": "app"}`,
 		"node_modules/pkg/a.js": tok("0002"),
 		"node_modules/.pnpm/x@1/node_modules/x/b.js": tok("0003"),
-		"web/node_modules/y/c.js":                    tok("0004"),
-		"composer.json":                              `{"name": "acme/app"}`,
-		"composer.lock":                              `{"packages": [{"name": "acme/lib", "version": "1.0.0"}]}`,
-		"vendor/composer/installed.json":             `{"packages": []}`,
-		"vendor/acme/lib/d.php":                      tok("0005"),
-		"vendor/other/e.php":                         tok("0006"),
-		"vendor/autoload.php":                        tok("0007"),
+		"web/yarn.lock":                  "",
+		"web/node_modules/y/c.js":        tok("0004"),
+		"packages/a/package.json":        `{"name": "a"}`,
+		"packages/a/node_modules/z/i.js": tok("0008"),
+		"composer.json":                  `{"name": "acme/app"}`,
+		"composer.lock":                  `{"packages": [{"name": "acme/lib", "version": "1.0.0"}]}`,
+		"vendor/composer/installed.json": `{"packages": []}`,
+		"vendor/acme/lib/d.php":          tok("0005"),
+		"vendor/other/e.php":             tok("0006"),
+		"vendor/autoload.php":            tok("0007"),
 	})
 	fs, sum := scan(t, testCfg, root)
 	want := []string{"test-token@app.txt:1", "test-token@vendor/autoload.php:1", "test-token@vendor/other/e.php:1"}
 	if got := where(fs); !slices.Equal(got, want) {
 		t.Errorf("found %v, want %v", got, want)
 	}
-	// node_modules, web/node_modules, vendor/composer and vendor/acme/lib.
-	if sum.Installed != 4 || sum.Allowed != 0 {
-		t.Errorf("summary %+v, want 4 installed and none allowed", sum)
+	// node_modules, web/node_modules, packages/a/node_modules,
+	// vendor/composer and vendor/acme/lib.
+	if sum.Installed != 5 || sum.Allowed != 0 {
+		t.Errorf("summary %+v, want 5 installed and none allowed", sum)
+	}
+}
+
+// A node_modules folder with no package.json and no lockfile beside it
+// holds a project's own code, not packages a package manager installed: it
+// is walked, also when the root has a package.json, and also when the
+// package.json beside it is not a regular file.
+func TestNodeModulesWithoutManifestIsWalked(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"package.json":                   `{"name": "app"}`,
+		"package-lock.json":              `{}`,
+		"src/node_modules/app/config.js": tok("0001"),
+		"lib/node_modules/settings.env":  tok("0002"),
+		"odd/package.json/x":             "",
+		"odd/node_modules/q.js":          tok("0003"),
+		"node_modules/pkg/a.js":          tok("0004"),
+	})
+	fs, sum := scan(t, testCfg, root)
+	want := []string{"test-token@lib/node_modules/settings.env:1", "test-token@odd/node_modules/q.js:1", "test-token@src/node_modules/app/config.js:1"}
+	if got := where(fs); !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+	if sum.Installed != 1 {
+		t.Errorf("installed %d, want 1 (node_modules beside package.json)", sum.Installed)
 	}
 }
 

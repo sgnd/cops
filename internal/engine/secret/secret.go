@@ -30,8 +30,9 @@
 //
 // The engine walks the folder without following symbolic links (a scan
 // root that is a link is refused) and skips the .git folder at the root,
-// the folders a package manager installed packages into (every node_modules
-// folder below the root, and what Composer installed in its vendor-dir, as
+// the folders a package manager installed packages into (a node_modules
+// folder below the root with a package.json or an npm, pnpm, Yarn or Bun
+// lockfile beside it, and what Composer installed in its vendor-dir, as
 // dependency.Installed tells; each counted once as installed), files that
 // are not regular, binary files (a NUL byte in the first 8000
 // bytes, whatever their size) and other files over the size limit. A link
@@ -75,11 +76,13 @@
 // repository holds is checked too, with the same rules, limits and caps: a
 // secret taken out of a file is still in the commits before. A finding of
 // the history has the ID the same value has in the file itself, so it is one
-// finding; its place there names the first commit that held it. A file
-// under a node_modules folder is passed over there too, and the folder
-// counted once with the same folder of the scan root; Composer's folders are
-// not known in the history. What package githistory does not read is not
-// seen, the text of commits among it.
+// finding; its place there names the first commit that held it. A
+// node_modules folder is passed over there at a commit that has a
+// package.json or a lockfile beside it, and read at a commit that has
+// none; it is counted once with the same folder of the scan root.
+// Composer's folders are not known in the history, so they are read. What
+// package githistory does not read is not seen, the text of commits among
+// it.
 //
 // # The value
 //

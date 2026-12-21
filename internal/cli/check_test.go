@@ -464,14 +464,16 @@ func TestUTF16TextIsReadAndWhatIsNotReadIsNotAPass(t *testing.T) {
 func TestInstalledPackagesArePassedOver(t *testing.T) {
 	root := tree(t, map[string]string{
 		"app.txt":                 "hello\n",
+		"package.json":            `{"name": "app"}`,
 		"node_modules/pkg/a.js":   "T=" + fakeSecret() + "\n",
+		"web/package-lock.json":   "{}\n",
 		"web/node_modules/b/b.js": "T=" + fakeSecret() + "\n",
 	})
 	code, a, stdout := check(t, "blue", "check", "--only", "secret", root)
 	if code != out.ExitOK || !a.Gate.Passed || !strings.Contains(stdout, `"installed":2`) || !strings.Contains(stdout, "2 folders of installed packages") {
 		t.Errorf("node_modules: exit %d, gate %+v: %s", code, a.Gate, stdout)
 	}
-	root = tree(t, map[string]string{"node_modules/pkg/a.js": "x\n"})
+	root = tree(t, map[string]string{"package.json": "{}\n", "node_modules/pkg/a.js": "x\n"})
 	if _, _, stdout = check(t, "blue", "check", "--only", "secret", root); !strings.Contains(stdout, "1 folder of installed packages") {
 		t.Errorf("one folder: %s", stdout)
 	}

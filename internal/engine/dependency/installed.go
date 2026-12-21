@@ -7,12 +7,14 @@ import (
 )
 
 // Installed knows the folders below a scan root that a package manager
-// filled from a lockfile: every node_modules folder (npm, pnpm, with its
-// .pnpm, and Yarn), and in a vendor-dir Composer filled from the
-// composer.lock beside its composer.json (it holds composer/installed.json),
-// composer/, bin/ and the folder of each package of that lock. The
-// dependency engine reads those packages from the lockfile and does not walk
-// them; the secret engine passes over the same folders.
+// filled from a lockfile: a node_modules folder beside a package.json or an
+// npm, pnpm, Yarn or Bun lockfile (see NodeModulesInstalled), and in a
+// vendor-dir Composer filled from the composer.lock beside its
+// composer.json (it holds composer/installed.json), composer/, bin/ and the
+// folder of each package of that lock. The secret engine passes over these
+// folders. The dependency walk asks it for Composer's folders only: it
+// never walks a node_modules folder, and counts one with no lockfile beside
+// or above it as unsupported.
 type Installed struct {
 	sib        *siblings
 	root       *os.Root          // nil when sib belongs to the dependency walk
@@ -58,10 +60,28 @@ func (in *Installed) Folder(p, rel string) bool {
 		in.note(p, rel)
 		return false
 	}
-	if path.Base(rel) == "node_modules" || in.folders[rel] {
+	if path.Base(rel) == "node_modules" && NodeModulesInstalled(func(name string) bool {
+		return regularFile(filepath.Join(filepath.Dir(p), name))
+	}) || in.folders[rel] {
 		return true
 	}
 	in.note(p, rel)
+	return false
+}
+
+// NodeModulesInstalled says whether a folder named node_modules holds
+// packages a package manager installed: whether the folder that holds it
+// has a package.json or an npm, pnpm, Yarn or Bun lockfile, as beside says
+// for a file name. Another folder of that name holds a project's own code.
+func NodeModulesInstalled(beside func(name string) bool) bool {
+	if beside("package.json") {
+		return true
+	}
+	for name := range npmLockNames {
+		if beside(name) {
+			return true
+		}
+	}
 	return false
 }
 

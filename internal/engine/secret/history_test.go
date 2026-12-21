@@ -97,25 +97,59 @@ func TestHistory(t *testing.T) {
 	}
 }
 
-// A node_modules folder someone committed is passed over in the history as
+// A node_modules folder someone committed is passed over in the history
+// only at a commit where a package.json or a lockfile stands beside it, as
 // in the folder, and a folder seen in both counts once.
 func TestHistoryPassesOverNodeModules(t *testing.T) {
 	dir := t.TempDir()
 	gitIn(t, dir, "init", "-q")
 	commitAll(t, dir, map[string]string{
+		"package.json":                       `{"name": "app"}`,
 		"node_modules/a/x.js":                tok("0001") + "\n",
 		"lib/node_modules/b/y.js":            tok("0002") + "\n",
 		"node_modules_old/z.js":              tok("0003") + "\n",
 		"node_modules/a/node_modules/c/w.js": tok("0004") + "\n",
 	})
 	fs, sum := scan(t, Config{Rules: []byte(testRules), History: true}, dir)
-	// One finding, at its place in the folder and in the commit.
-	if got := where(fs); len(fs) != 1 || !slices.Equal(got, []string{"test-token@node_modules_old/z.js:1", "test-token@node_modules_old/z.js:1"}) {
-		t.Errorf("found %v", got)
+	// Each finding at its place in the folder and in the commit.
+	want := []string{"test-token@lib/node_modules/b/y.js:1", "test-token@lib/node_modules/b/y.js:1", "test-token@node_modules_old/z.js:1", "test-token@node_modules_old/z.js:1"}
+	if got := where(fs); len(fs) != 2 || !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
 	}
-	if sum.Installed != 2 || sum.Versions != 1 || sum.Files != 1 {
-		t.Errorf("summary %+v, want 2 installed, 1 version, 1 file", sum)
+	if sum.Installed != 1 || sum.Versions != 3 || sum.Files != 3 {
+		t.Errorf("summary %+v, want 1 installed, 3 versions, 3 files", sum)
 	}
+}
+
+// What decides is the commit: a node_modules folder is read at a commit
+// with no package.json and no lockfile beside it, before one was added or
+// after it was taken out, though the same folder is passed over at
+// another commit.
+func TestHistoryReadsNodeModulesAtItsCommit(t *testing.T) {
+	file := map[string]string{"node_modules/a/x.js": tok("0001") + "\n"}
+	t.Run("manifest added later", func(t *testing.T) {
+		dir := t.TempDir()
+		gitIn(t, dir, "init", "-q")
+		names := map[string]string{"": "now"}
+		names[commitAll(t, dir, file)] = "one"
+		names[commitAll(t, dir, map[string]string{"package.json": `{"name": "app"}`})] = "two"
+		fs, sum := scan(t, Config{Rules: []byte(testRules), History: true}, dir)
+		if got := places(fs, names); !slices.Equal(got, []string{"test-token@node_modules/a/x.js:1@one"}) || sum.Installed != 1 {
+			t.Errorf("found %v, installed %d", got, sum.Installed)
+		}
+	})
+	t.Run("lockfile taken out", func(t *testing.T) {
+		dir := t.TempDir()
+		gitIn(t, dir, "init", "-q")
+		names := map[string]string{"": "now"}
+		names[commitAll(t, dir, map[string]string{"yarn.lock": "# yarn lockfile v1\n", "node_modules/a/x.js": file["node_modules/a/x.js"]})] = "one"
+		names[commitAll(t, dir, map[string]string{"yarn.lock": ""})] = "two"
+		fs, sum := scan(t, Config{Rules: []byte(testRules), History: true}, dir)
+		want := []string{"test-token@node_modules/a/x.js:1@now", "test-token@node_modules/a/x.js:1@two"}
+		if got := places(fs, names); !slices.Equal(got, want) || sum.Installed != 1 {
+			t.Errorf("found %v, installed %d; want %v and 1", got, sum.Installed, want)
+		}
+	})
 }
 
 // Allowlists and the ignore file can name a commit.

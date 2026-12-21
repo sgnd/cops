@@ -220,7 +220,7 @@ func TestABombInAnObjectIsNotUnpacked(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	if _, err := r.Each(context.Background(), func(v Version) error {
+	if _, err := r.Each(context.Background(), nil, func(v Version) error {
 		b, ok, err := v.Read(1<<40, 5)
 		if ok || len(b) != 5 {
 			t.Errorf("read %d bytes, whole %v", len(b), ok)
@@ -360,7 +360,7 @@ func TestAFalseLargeCopyDoesNotHideAnObject(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = r.Each(context.Background(), func(v Version) error {
+		_, err = r.Each(context.Background(), nil, func(v Version) error {
 			_, _, err := v.Read(1000, 100)
 			return err
 		})
@@ -383,7 +383,7 @@ func TestAFileDoesNotHideAFolder(t *testing.T) {
 	}
 	defer r.Close()
 	var paths []string
-	if _, err := r.Each(context.Background(), func(v Version) error { paths = append(paths, v.Path); return nil }); err != nil || !slices.Equal(paths, []string{"d", "d/in.txt"}) {
+	if _, err := r.Each(context.Background(), nil, func(v Version) error { paths = append(paths, v.Path); return nil }); err != nil || !slices.Equal(paths, []string{"d", "d/in.txt"}) {
 		t.Errorf("%v, %v", paths, err)
 	}
 }
@@ -508,7 +508,7 @@ func TestAnObjectThatIsNoSubmoduleIsNotQuiet(t *testing.T) {
 	}
 	defer r.Close()
 	given := 0
-	st, err := r.Each(context.Background(), func(v Version) error {
+	st, err := r.Each(context.Background(), nil, func(v Version) error {
 		given++
 		_, ok, err := v.Read(100, 10)
 		if ok {
@@ -535,7 +535,7 @@ func TestDeltasInACircleEnd(t *testing.T) {
 	}
 	defer r.Close()
 	within(t, "the circle", func() {
-		_, err := r.Each(context.Background(), func(v Version) error {
+		_, err := r.Each(context.Background(), nil, func(v Version) error {
 			_, ok, err := v.Read(100, 10)
 			if ok {
 				t.Error("read")
@@ -570,7 +570,7 @@ func TestALongChainOfLargeObjectsStops(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	within(t, "the chain", func() {
-		_, err := r.Each(ctx, func(v Version) error {
+		_, err := r.Each(ctx, nil, func(v Version) error {
 			_, _, err := v.Read(100, 10)
 			return err
 		})
@@ -594,7 +594,7 @@ func TestALargeFileInADelta(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	if _, err := r.Each(context.Background(), func(v Version) error {
+	if _, err := r.Each(context.Background(), nil, func(v Version) error {
 		n++
 		b, ok, err := v.Read(100, 10)
 		if ok || len(b) != 0 {
@@ -690,7 +690,7 @@ func TestAChangedByteIsNeverBelieved(t *testing.T) {
 				continue
 			}
 			notRead := 0
-			st, err := r.Each(context.Background(), func(v Version) error {
+			st, err := r.Each(context.Background(), nil, func(v Version) error {
 				b, ok, err := v.Read(1<<20, 0)
 				if err != nil {
 					return err

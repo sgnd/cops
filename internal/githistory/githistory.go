@@ -539,19 +539,28 @@ type walk struct {
 	seed maphash.Seed
 	seen map[entry]bool
 	st   *Stats
+	pass Pass
 	fn   func(Version) error
 	held int // bytes of the folders from the top to the one that is read
 }
 
+// Pass says whether a folder of a commit is not read: dir is its path,
+// relative to the top of the repository with forward slashes, and beside
+// says whether the folder that holds it has a regular file of that name in
+// the same commit.
+type Pass func(dir string, beside func(name string) bool) bool
+
 // Each calls fn for every version of every file, older commits first. A
-// version that stays at its path through many commits is given once.
-func (r *Repo) Each(ctx context.Context, fn func(Version) error) (Stats, error) {
+// version that stays at its path through many commits is given once. A
+// folder pass says yes to is not read at that commit, but is read at
+// another commit where pass says no to it; pass may be nil.
+func (r *Repo) Each(ctx context.Context, pass Pass, fn func(Version) error) (Stats, error) {
 	var st Stats
 	list, err := r.commits(ctx, &st)
 	if err != nil {
 		return st, err
 	}
-	w := &walk{ctx: ctx, repo: r, seed: maphash.MakeSeed(), seen: map[entry]bool{}, st: &st, fn: fn}
+	w := &walk{ctx: ctx, repo: r, seed: maphash.MakeSeed(), seen: map[entry]bool{}, st: &st, pass: pass, fn: fn}
 	for _, c := range list {
 		if c.file {
 			if err := w.file(entry{id: c.id, as: kindBlob}, TaggedFile, hex.EncodeToString(c.id[:])); err != nil {
@@ -606,6 +615,7 @@ func (w *walk) tree(e entry, dir, commit string, depth int) error {
 		return ErrTooLarge
 	}
 	defer func(n int) { w.held -= n }(len(data))
+	beside := regularFiles(data)
 	for len(data) > 0 {
 		if err := w.ctx.Err(); err != nil {
 			return err
@@ -622,6 +632,11 @@ func (w *walk) tree(e entry, dir, commit string, depth int) error {
 		data = rest[20:]
 		switch string(mode) {
 		case "40000", "040000":
+			// Asked before the folder is marked seen, so the same folder
+			// is read at a commit where pass says no.
+			if w.pass != nil && w.pass(dir+string(name), beside) {
+				continue
+			}
 			child.as = kindTree
 			if err := w.tree(child, dir+string(name)+"/", commit, depth+1); err != nil {
 				return err
@@ -654,6 +669,30 @@ func (w *walk) tree(e entry, dir, commit string, depth int) error {
 		}
 	}
 	return nil
+}
+
+// regularFiles says, for the entries of a folder, whether one is a regular
+// file of that name. It reads the entries the first time it is asked; an
+// entry it cannot read ends the list, and the walk fails on it anyway.
+func regularFiles(data []byte) func(name string) bool {
+	var files map[string]bool
+	return func(name string) bool {
+		if files == nil {
+			files = map[string]bool{}
+			for rest := data; len(rest) > 0; {
+				mode, after, ok1 := bytes.Cut(rest, []byte(" "))
+				n, after, ok2 := bytes.Cut(after, []byte{0})
+				if !ok1 || !ok2 || len(after) < len(hash{}) {
+					break
+				}
+				if bytes.HasPrefix(mode, []byte("100")) {
+					files[string(n)] = true
+				}
+				rest = after[len(hash{}):]
+			}
+		}
+		return files[name]
+	}
 }
 
 func (w *walk) file(e entry, path, commit string) error {

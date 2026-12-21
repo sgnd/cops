@@ -264,20 +264,6 @@ func (s *tally) passOver(dir string) {
 	}
 }
 
-// nodeModulesOf returns the first node_modules folder on the path of a file
-// of the history, a slash path. Composer's folders are not known there: they
-// depend on files of the same commit.
-func nodeModulesOf(file string) (string, bool) {
-	dir := path.Dir(file)
-	parts := strings.Split(dir, "/")
-	for i, part := range parts {
-		if part == "node_modules" {
-			return strings.Join(parts[:i+1], "/"), true
-		}
-	}
-	return "", false
-}
-
 // place is where a text is: a path, and the commit for one from the history.
 type place struct {
 	file, commit string
@@ -293,11 +279,18 @@ func (e *Engine) scanHistory(ctx context.Context, root string, s *tally) error {
 	}
 	defer repo.Close()
 	s.past = map[string]bool{}
-	st, err := repo.Each(ctx, func(v githistory.Version) error {
-		if dir, ok := nodeModulesOf(v.Path); ok {
+	// A node_modules folder is passed over at a commit where it is a folder
+	// of installed packages. Composer's folders are not known there: they
+	// depend on what Composer wrote into its vendor-dir, which a commit
+	// rarely holds, so they are read.
+	pass := func(dir string, beside func(string) bool) bool {
+		if path.Base(dir) == "node_modules" && dependency.NodeModulesInstalled(beside) {
 			s.passOver(dir)
-			return nil
+			return true
 		}
+		return false
+	}
+	st, err := repo.Each(ctx, pass, func(v githistory.Version) error {
 		if e.rules.skipsFile(v.Path) {
 			s.sum.Allowed++
 			return nil
