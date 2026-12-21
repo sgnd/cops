@@ -1,7 +1,9 @@
 package secret
 
 import (
+	"fmt"
 	"hash/crc32"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -124,6 +126,36 @@ func TestGenericRuleKeepsRandomValues(t *testing.T) {
 	root := writeTree(t, map[string]string{"a.txt": "value " + fakeGitHub() + "\n"})
 	if fs, _ := scan(t, Config{}, root); len(fs) != 1 || fs[0].Confidence != finding.ConfidenceMedium {
 		t.Errorf("a named rule: %v, want one finding of medium confidence", where(fs))
+	}
+	// A run of small letters is one word of at most 15 letters, so a random
+	// one of 16 or more is no name: every value the entropy keeps is found,
+	// as it was before the names were let through.
+	for _, c := range []struct {
+		name, left string
+		n          int
+	}{
+		{"24 small letters", "API_TOKEN=", 24},
+		{"16 small letters", "SMTP_PASSWORD=", 16},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := rand.New(rand.NewPCG(uint64(c.n), 7))
+			files := map[string]string{}
+			kept := 0
+			for i := range 200 {
+				v := make([]byte, c.n)
+				for j := range v {
+					v[j] = byte('a' + r.IntN(26))
+				}
+				if entropy(v) > 3.5 {
+					kept++
+				}
+				files[fmt.Sprintf("f%03d.env", i)] = c.left + string(v) + "\n"
+			}
+			fs, sum := scan(t, Config{}, writeTree(t, files))
+			if len(fs) != kept || sum.Allowed != 0 || kept < 50 {
+				t.Errorf("found %d of the %d values the entropy keeps, allowed %d; want all found and none allowed", len(fs), kept, sum.Allowed)
+			}
+		})
 	}
 }
 
