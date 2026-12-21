@@ -7,7 +7,7 @@ import (
 )
 
 func TestSeverityOrder(t *testing.T) {
-	order := []Severity{SeverityInfo, SeverityLow, SeverityMedium, SeverityHigh, SeverityCritical}
+	order := []Severity{SeverityUnrated, SeverityInfo, SeverityLow, SeverityMedium, SeverityHigh, SeverityCritical}
 	for i := 1; i < len(order); i++ {
 		if !(order[i] > order[i-1]) {
 			t.Errorf("%v is not above %v", order[i], order[i-1])
@@ -33,7 +33,8 @@ func TestParseSeverity(t *testing.T) {
 		{"INFO", SeverityInfo},
 		{"informational", SeverityInfo},
 		{"none", SeverityInfo},
-		{"unknown", SeverityMedium}, // not rated is not low risk
+		{"unknown", SeverityUnrated}, // not rated is not medium, nor low risk
+		{"Unrated", SeverityUnrated},
 		{"9.8", SeverityCritical},
 		{"9.0", SeverityCritical},
 		{"8.9", SeverityHigh},
@@ -69,10 +70,10 @@ func TestParseSeverityRejects(t *testing.T) {
 	}
 }
 
-func TestSeverityJSONIsTheFiveWords(t *testing.T) {
+func TestSeverityJSONIsTheSixWords(t *testing.T) {
 	for s, word := range map[Severity]string{
 		SeverityCritical: "critical", SeverityHigh: "high", SeverityMedium: "medium",
-		SeverityLow: "low", SeverityInfo: "info",
+		SeverityLow: "low", SeverityInfo: "info", SeverityUnrated: "unrated",
 	} {
 		b, err := json.Marshal(s)
 		if err != nil || string(b) != `"`+word+`"` {
@@ -89,7 +90,7 @@ func TestSeverityJSONIsTheFiveWords(t *testing.T) {
 	}
 	var s Severity
 	if err := json.Unmarshal([]byte(`"moderate"`), &s); err == nil {
-		t.Error("stored JSON took a foreign word; only the five words are stored")
+		t.Error("stored JSON took a foreign word; only the six words are stored")
 	}
 }
 

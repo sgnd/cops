@@ -13,16 +13,19 @@ import (
 // and is refused when a finding is written, so a mapper cannot forget it.
 type Severity uint8
 
-// The five levels, lowest first.
+// The levels, lowest first. Unrated is below info so that any severity
+// someone gave beats it when two reports merge; it is no level of risk, and
+// a gate reads it apart.
 const (
-	SeverityInfo Severity = iota + 1
+	SeverityUnrated Severity = iota + 1
+	SeverityInfo
 	SeverityLow
 	SeverityMedium
 	SeverityHigh
 	SeverityCritical
 )
 
-var severityWords = [...]string{"", "info", "low", "medium", "high", "critical"}
+var severityWords = [...]string{"", "unrated", "info", "low", "medium", "high", "critical"}
 
 func (s Severity) String() string {
 	if int(s) < len(severityWords) && s != 0 {
@@ -32,19 +35,19 @@ func (s Severity) String() string {
 }
 
 // ParseSeverity maps the word or score another tool gives to one of the
-// five levels. Case and outer spaces are ignored.
+// levels. Case and outer spaces are ignored.
 //
 //	critical                              -> critical
 //	high, error (semgrep, SARIF)          -> high
 //	medium, moderate, warning, warn       -> medium
 //	low, note (SARIF)                     -> low
 //	info, informational, none             -> info
-//	unknown, unrated                      -> medium
+//	unknown, unrated                      -> unrated
 //	a CVSS score 0.0 to 10.0              -> its band (SeverityFromCVSS)
 //
-// "unknown" maps to medium, not info: a tool that did not rate a problem has
-// not shown it is harmless, and medium keeps it in view. Any other word is an
-// error, so a new word from a tool is seen instead of guessed.
+// "unknown" is unrated, not a level of risk: a tool that did not rate a
+// problem has not shown it is harmless, nor that it is medium. Any other word
+// is an error, so a new word from a tool is seen instead of guessed.
 func ParseSeverity(s string) (Severity, error) {
 	w := strings.ToLower(strings.TrimSpace(s))
 	switch w {
@@ -52,8 +55,10 @@ func ParseSeverity(s string) (Severity, error) {
 		return SeverityCritical, nil
 	case "high", "error":
 		return SeverityHigh, nil
-	case "medium", "moderate", "warning", "warn", "unknown", "unrated":
+	case "medium", "moderate", "warning", "warn":
 		return SeverityMedium, nil
+	case "unknown", "unrated":
+		return SeverityUnrated, nil
 	case "low", "note":
 		return SeverityLow, nil
 	case "info", "informational", "none":
@@ -84,24 +89,24 @@ func SeverityFromCVSS(score float64) (Severity, error) {
 	return SeverityInfo, nil
 }
 
-// MarshalText writes one of the five words; an unset level is an error.
+// MarshalText writes one of the six words; an unset level is an error.
 func (s Severity) MarshalText() ([]byte, error) {
-	if s < SeverityInfo || s > SeverityCritical {
+	if s < SeverityUnrated || s > SeverityCritical {
 		return nil, errors.New("severity is not set")
 	}
 	return []byte(severityWords[s]), nil
 }
 
-// UnmarshalText takes only the five words. Stored findings are already
+// UnmarshalText takes only the six words. Stored findings are already
 // mapped; ParseSeverity is for other tools' output.
 func (s *Severity) UnmarshalText(b []byte) error {
-	for i := SeverityInfo; i <= SeverityCritical; i++ {
+	for i := SeverityUnrated; i <= SeverityCritical; i++ {
 		if severityWords[i] == string(b) {
 			*s = i
 			return nil
 		}
 	}
-	return errors.New("severity is not critical, high, medium, low or info")
+	return errors.New("severity is not critical, high, medium, low, info or unrated")
 }
 
 // Confidence is how sure the engines are that a finding is real. Ordered

@@ -145,12 +145,12 @@ func TestAdvisorySeverityFallbacks(t *testing.T) {
 	}{
 		{`"database_specific": {"severity": "MODERATE"}`, finding.SeverityMedium},
 		{`"database_specific": {"severity": "HIGH"}, "severity": [{"type": "CVSS_V3", "score": "not a vector"}]`, finding.SeverityHigh},
-		{`"database_specific": {"severity": 7}`, finding.SeverityMedium},
-		{`"database_specific": {"severity": "a fake word"}`, finding.SeverityMedium},
-		{`"database_specific": ["odd"]`, finding.SeverityMedium},
+		{`"database_specific": {"severity": 7}`, finding.SeverityUnrated},
+		{`"database_specific": {"severity": "a fake word"}`, finding.SeverityUnrated},
+		{`"database_specific": ["odd"]`, finding.SeverityUnrated},
 		{`"severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"}]`, finding.SeverityInfo},
 		{`"severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}]`, finding.SeverityHigh},
-		{`"aliases": []`, finding.SeverityMedium},
+		{`"aliases": []`, finding.SeverityUnrated},
 	} {
 		src := `{"id": "GHSA-fake-fake-fake", ` + c.extra + `, "affected": []}`
 		if got := mustAdvisory(t, src).severity; got != c.want {

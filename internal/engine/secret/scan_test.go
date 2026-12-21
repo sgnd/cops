@@ -2,10 +2,12 @@ package secret
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -72,6 +74,364 @@ func TestWalkSkips(t *testing.T) {
 	_, sum = scan(t, Config{Rules: []byte(testRules), MaxFileSize: 100}, root)
 	if sum.TooLarge != 2 { // big.txt and late-nul.txt
 		t.Errorf("too large = %d, want 2", sum.TooLarge)
+	}
+}
+
+// Text in UTF-16, with or without a byte-order mark, and UTF-8 with a
+// byte-order mark is read as text, with its own line numbers.
+func TestUTF16AndByteOrderMarkTextIsScanned(t *testing.T) {
+	text := "one\n" + tok("0001") + "\n"
+	root := writeTree(t, map[string]string{
+		"le-mark.txt":   "\xff\xfe" + utf16Of(text, false),
+		"be-mark.txt":   "\xfe\xff" + utf16Of(text, true),
+		"le.txt":        utf16Of(text, false),
+		"be.txt":        utf16Of(text, true),
+		"utf8-mark.txt": "\xef\xbb\xbf" + text,
+	})
+	fs, sum := scan(t, testCfg, root)
+	want := []string{"test-token@be-mark.txt:2", "test-token@be.txt:2", "test-token@le-mark.txt:2", "test-token@le.txt:2", "test-token@utf8-mark.txt:2"}
+	if got := where(fs); !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+	if want := (Summary{Files: 5}); sum != want {
+		t.Errorf("summary %+v, want %+v", sum, want)
+	}
+}
+
+// Without a mark, content is read as UTF-16 only when at least half its
+// code units have a zero byte on one side and at least eight times as
+// many as on the other side, and no unit is zero on both sides. Content
+// that misses a bound, or has such a unit, has a NUL byte and is binary.
+func TestUTF16GuessWithoutAMark(t *testing.T) {
+	rep := strings.Repeat
+	swap := func(s string) string { // the other byte order
+		b := []byte(s)
+		for i := 0; i+1 < len(b); i += 2 {
+			b[i], b[i+1] = b[i+1], b[i]
+		}
+		return string(b)
+	}
+	cases := []struct {
+		name, content string
+		read          bool
+	}{
+		{"half", rep("a\x00", 10) + rep("ab", 10), true},
+		{"less than half", rep("a\x00", 10) + rep("ab", 12), false},
+		{"eight times", rep("a\x00", 16) + rep("\x00a", 2), true},
+		{"less than eight times", rep("a\x00", 16) + rep("\x00a", 3), false},
+		{"a unit zero on both sides", rep("a\x00", 16) + "\x00\x00", false},
+	}
+	for _, c := range cases {
+		for order, content := range map[string]string{"little": c.content, "big": swap(c.content)} {
+			t.Run(c.name+"/"+order, func(t *testing.T) {
+				_, sum := scan(t, testCfg, writeTree(t, map[string]string{"a.dat": content}))
+				want := Summary{Binary: 1}
+				if c.read {
+					want = Summary{Files: 1}
+				}
+				if sum != want {
+					t.Errorf("summary %+v, want %+v", sum, want)
+				}
+			})
+		}
+	}
+}
+
+// A surrogate pair decodes to one character, and a lone high surrogate at
+// the end, before an odd last byte, decodes to U+FFFD.
+func TestUTF16SurrogatePairs(t *testing.T) {
+	rules := "[[rules]]\nid = \"pair\"\nregex = '''\\x{1F600}(tok_[a-z0-9]{12,})'''\n"
+	root := writeTree(t, map[string]string{
+		"pair.txt": "\xff\xfe" + utf16Of("x \U0001F600"+tok("0001")+"\n", false),
+		"end.txt":  "\xff\xfe" + utf16Of("\U0001F600"+tok("0002")+"\n", false) + "\x3d\xd8" + "z",
+	})
+	fs, sum := scan(t, Config{Rules: []byte(rules)}, root)
+	if got, want := where(fs), []string{"pair@end.txt:1", "pair@pair.txt:1"}; !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+	if sum.Files != 2 {
+		t.Errorf("summary %+v, want two files read", sum)
+	}
+}
+
+// The byte-order mark of UTF-8 is not part of the text, so a rule that
+// anchors at the start of the text matches after it.
+func TestUTF8MarkIsNotText(t *testing.T) {
+	rules := "[[rules]]\nid = \"start\"\nregex = '''\\A(tok_[a-z0-9]{12,})'''\n"
+	fs, _ := scan(t, Config{Rules: []byte(rules)}, writeTree(t, map[string]string{"a.txt": "\xef\xbb\xbf" + tok("0001") + "\n"}))
+	if got, want := where(fs), []string{"start@a.txt:1"}; !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+}
+
+// A file read as UTF-16 is checked as it is on disk too, so plain text
+// among the UTF-16 is not lost to the decoding.
+func TestPlainTextInAUTF16FileIsScanned(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"mark.txt":    "\xff\xfe" + "x " + tok("0002") + "\n",
+		"no-mark.txt": utf16Of(strings.Repeat("padding\n", 20), false) + tok("0003") + "\n",
+	})
+	fs, sum := scan(t, testCfg, root)
+	want := []string{"test-token@mark.txt:1", "test-token@no-mark.txt:21"}
+	if got := where(fs); !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+	if sum.Files != 2 || sum.Binary != 0 {
+		t.Errorf("summary %+v, want two files read", sum)
+	}
+}
+
+// Names of key and credential files, in any case, and a PEM header in the
+// first 8000 bytes say a file holds text, so a NUL byte in it is
+// unreadable, not binary. A certificate name is binary only for DER, whose
+// first byte is 0x30. Over the size limit, a file that says text is too
+// large, not binary.
+func TestNamesAndContentThatSayText(t *testing.T) {
+	nul := "abc\x00" + tok("0001")
+	pem := "-----BEGIN " + "CERTIFICATE-----\n"
+	der := "\x30\x82\x01\x00" + tok("0002")
+	cases := []struct {
+		name, content string
+		text          bool
+	}{
+		{"id_rsa", nul, true}, {"id_dsa", nul, true}, {"id_ecdsa", nul, true},
+		{"id_ed25519", nul, true}, {"ID_RSA", nul, true}, {"credentials", nul, true},
+		{".envrc", nul, true}, {".pypirc", nul, true}, {".git-credentials", nul, true},
+		{".netrc", nul, true}, {".npmrc", nul, true}, {".dockercfg", nul, true},
+		{"kubeconfig", nul, true}, {"Dockerfile", nul, true}, {"DOCKERFILE", nul, true},
+		{"prod.tfstate", nul, true}, {"prod.tfvars", nul, true}, {"key.ppk", nul, true},
+		{"vpn.ovpn", nul, true}, {"nb.ipynb", nul, true}, {"app.LOG", nul, true},
+		{".ENV", nul, true}, {".Env.Local", nul, true},
+		{"blob.bin", "x\x00" + pem, true},
+		{"late.bin", "x\x00" + strings.Repeat("a", binaryWindow) + pem, false},
+		{"cert.crt", nul, true}, {"cert.CER", nul, true}, {"cert.der", nul, true},
+		{"cert.crt", der, false}, {"cert.cer", der, false}, {"cert.DER", der, false},
+		{"photo.png", nul, false}, {"data", nul, false}, {"id_rsa.old", nul, false},
+		{".envy", nul, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name+"/"+strconv.Quote(c.content[:2]), func(t *testing.T) {
+			root := writeTree(t, map[string]string{c.name: c.content})
+			fs, sum := scan(t, testCfg, root)
+			want, over := Summary{Binary: 1}, Summary{Binary: 1}
+			if c.text {
+				want, over = Summary{Unreadable: 1}, Summary{TooLarge: 1}
+			}
+			if len(fs) != 0 || sum != want {
+				t.Errorf("found %v, summary %+v, want none and %+v", where(fs), sum, want)
+			}
+			if _, sum = scan(t, Config{Rules: []byte(testRules), MaxFileSize: 10}, root); sum != over {
+				t.Errorf("over the limit: summary %+v, want %+v", sum, over)
+			}
+		})
+	}
+}
+
+// A file that starts with the byte-order mark of UTF-32 is not read and is
+// counted unsupported, whatever its name. Text read as UTF-16 that holds
+// U+0000 in its first 8000 bytes is not read and is counted unreadable,
+// with a mark or without, whatever its name.
+func TestUTF32AndNULInUTF16TextAreNotRead(t *testing.T) {
+	text := "one\n" + tok("0001") + "\n"
+	root := writeTree(t, map[string]string{
+		"le32.txt":     "\xff\xfe\x00\x00" + utf32Of(text, false),
+		"be32":         "\x00\x00\xfe\xff" + utf32Of(text, true),
+		"le16-nul":     "\xff\xfe" + utf16Of("a\x00"+text, false),
+		"be16-nul.txt": "\xfe\xff" + utf16Of("a\x00"+text, true),
+		// No mark: the first 8000 bytes have no zero unit, so the guess
+		// takes it for UTF-16; its decoded text has U+0000 at byte 4500.
+		"no-mark-nul": utf16Of(strings.Repeat("a", 4500)+"\x00"+text, false),
+	})
+	fs, sum := scan(t, testCfg, root)
+	if len(fs) != 0 {
+		t.Errorf("found %v, want none", where(fs))
+	}
+	if want := (Summary{Unsupported: 2, Unreadable: 3}); sum != want {
+		t.Errorf("summary %+v, want %+v", sum, want)
+	}
+	// Over the size limit UTF-32 is still unsupported; the rest is too large.
+	_, sum = scan(t, Config{Rules: []byte(testRules), MaxFileSize: 10}, root)
+	if want := (Summary{Unsupported: 2, TooLarge: 3}); sum != want {
+		t.Errorf("over the limit: summary %+v, want %+v", sum, want)
+	}
+}
+
+// A NUL byte in a file whose name says it holds text does not make it
+// binary: it is not read, and counted unreadable, which a gate sees. A file
+// with no such name stays binary.
+func TestNULInATextNamedFileIsUnreadable(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"app.js":            "abc\x00" + tok("0001"),
+		".env":              "\x00" + tok("0002"),
+		"config/.env.local": "\x00" + tok("0003"),
+		"keys/deploy.PEM":   "-----\x00" + tok("0004"),
+		"photo.png":         "abc\x00" + tok("0005"),
+		"data":              "abc\x00" + tok("0006"),
+	})
+	fs, sum := scan(t, testCfg, root)
+	if len(fs) != 0 {
+		t.Errorf("found %v, want none", where(fs))
+	}
+	if want := (Summary{Unreadable: 4, Binary: 2}); sum != want {
+		t.Errorf("summary %+v, want %+v", sum, want)
+	}
+	// Over the size limit such a file is too large, not binary.
+	_, sum = scan(t, Config{Rules: []byte(testRules), MaxFileSize: 10}, root)
+	if want := (Summary{TooLarge: 4, Binary: 2}); sum != want {
+		t.Errorf("over the limit: summary %+v, want %+v", sum, want)
+	}
+}
+
+// A link whose target is out of the scan root is not followed and is
+// counted apart from the other links, as a part that was not checked.
+func TestLinkOutOfTheRootIsCounted(t *testing.T) {
+	outside := writeTree(t, map[string]string{"secret.txt": tok("0001")})
+	root := writeTree(t, map[string]string{"in.txt": "clean\n", "sub/x.txt": "clean\n"})
+	for target, link := range map[string]string{
+		filepath.Join(outside, "secret.txt"): "file-out",
+		outside:                              "dir-out",
+		filepath.Join("..", "..", "nowhere"): "sub/dangling-out",
+		filepath.Dir(root):                   "parent-out",
+		filepath.Join(root, "in.txt"):        "file-in",
+		"x.txt":                              "sub/rel-in",
+		filepath.Join(root, "sub"):           "dir-in",
+		"missing.txt":                        "dangling-in",
+	} {
+		if err := os.Symlink(target, filepath.Join(root, filepath.FromSlash(link))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fs, sum := scan(t, testCfg, root)
+	if len(fs) != 0 {
+		t.Errorf("found %v, want none", where(fs))
+	}
+	if want := (Summary{Files: 2, OutOfRoot: 4, NotRegular: 4}); sum != want {
+		t.Errorf("summary %+v, want %+v", sum, want)
+	}
+}
+
+// A link that a global path allowlist skips is counted allowed, as a file
+// there is, wherever it points. A link out of the root that no allowlist
+// skips is still counted out of the root.
+func TestSkippedLinkIsAllowed(t *testing.T) {
+	outside := writeTree(t, map[string]string{"python": "x\n"})
+	root := writeTree(t, map[string]string{".venv/lib/a.txt": "clean\n", "a.txt": "clean\n"})
+	for target, link := range map[string]string{
+		filepath.Join(outside, "python"): ".venv/bin/python",
+		outside:                          ".venv/lib/home",
+		"a.txt":                          ".venv/lib/in",
+		filepath.Join(outside, "x"):      "out",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, link)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(root, filepath.FromSlash(link))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rules := "[allowlist]\npaths = ['''^\\.venv/''']\n" + testRules
+	_, sum := scan(t, Config{Rules: []byte(rules)}, root)
+	if want := (Summary{Files: 1, Allowed: 4, OutOfRoot: 1}); sum != want {
+		t.Errorf("summary %+v, want %+v", sum, want)
+	}
+}
+
+// venvMarker is the pyvenv.cfg that python -m venv writes.
+const venvMarker = "home = /usr/bin\ninclude-system-site-packages = false\nversion = 3.12.1\n"
+
+// linkOut makes each link (slash path under root) point to a file of the
+// same name in a new folder out of root.
+func linkOut(t *testing.T, root string, links ...string) {
+	t.Helper()
+	outside := t.TempDir()
+	for _, link := range links {
+		p := filepath.Join(root, filepath.FromSlash(link))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(outside, filepath.Base(p)), p); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Every file of a Python virtual environment is scanned, its activation
+// scripts and installed packages too. Only the links to its interpreter
+// that point out of the scan root are let through, and counted apart.
+func TestVirtualEnvironmentFilesAreScanned(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"app.py":             "print(1)\n",
+		".venv/pyvenv.cfg":   venvMarker,
+		".venv/bin/activate": "export X=1\n" + tok("0001") + "\n",
+		".venv/lib/python3.12/site-packages/pkg/conf.py": "x = 1\n" + tok("0002") + "\n",
+	})
+	linkOut(t, root, ".venv/bin/python", ".venv/bin/python3", ".venv/bin/python3.12", ".venv/bin/pypy3")
+	fs, sum := scan(t, testCfg, root)
+	want := []string{"test-token@.venv/bin/activate:2", "test-token@.venv/lib/python3.12/site-packages/pkg/conf.py:2"}
+	if got := where(fs); !slices.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+	if want := (Summary{Files: 4, VenvLinks: 4}); sum != want {
+		t.Errorf("summary %+v, want %+v", sum, want)
+	}
+}
+
+// A pyvenv.cfg helps only when it is a regular file of at most 4 KiB with a
+// home line, in a folder below the scan root, and then only for a link out
+// of the root that is directly under bin/ or Scripts/ and named as an
+// interpreter. Every other link out of the root is counted out_of_root, and
+// every file is scanned whatever the marker.
+func TestVirtualEnvironmentMarkerIsChecked(t *testing.T) {
+	cases := []struct {
+		name   string
+		files  map[string]string
+		links  []string
+		marker string // a pyvenv.cfg that is a link to this file of the tree
+		sub    string // the scan root, below the tree
+		want   Summary
+	}{
+		{name: "an empty marker", files: map[string]string{"env/pyvenv.cfg": ""}, links: []string{"env/bin/python"}, want: Summary{Files: 2, OutOfRoot: 1}},
+		{name: "a marker without home", files: map[string]string{"env/pyvenv.cfg": "version = 3.12.1\n"}, links: []string{"env/bin/python"}, want: Summary{Files: 2, OutOfRoot: 1}},
+		{name: "a home without a value", files: map[string]string{"env/pyvenv.cfg": "home =\n"}, links: []string{"env/bin/python"}, want: Summary{Files: 2, OutOfRoot: 1}},
+		{name: "a marker over 4 KiB", files: map[string]string{"env/pyvenv.cfg": venvMarker + strings.Repeat("#\n", 2048)}, links: []string{"env/bin/python"}, want: Summary{Files: 2, OutOfRoot: 1}},
+		{name: "a marker of 4 KiB", files: map[string]string{"env/pyvenv.cfg": venvMarker + strings.Repeat("#", 4096-len(venvMarker))}, links: []string{"env/bin/python"}, want: Summary{Files: 2, VenvLinks: 1}},
+		{name: "a marker that is a link", files: map[string]string{"real.cfg": venvMarker}, marker: "real.cfg", links: []string{"env/bin/python"}, want: Summary{Files: 2, OutOfRoot: 1, NotRegular: 1}},
+		{name: "a marker that is a folder", files: map[string]string{"env/pyvenv.cfg/x": "x = 1\n"}, links: []string{"env/bin/python"}, want: Summary{Files: 2, OutOfRoot: 1}},
+		{name: "a marker at the scan root", files: map[string]string{"env/pyvenv.cfg": venvMarker}, links: []string{"env/bin/python"}, sub: "env", want: Summary{Files: 2, OutOfRoot: 1}},
+		{name: "a marker above the scan root", files: map[string]string{"env/pyvenv.cfg": venvMarker}, links: []string{"env/bin/python"}, sub: "env/bin", want: Summary{OutOfRoot: 1}},
+		{name: "another name under bin", files: map[string]string{"env/pyvenv.cfg": venvMarker}, links: []string{"env/bin/python", "env/bin/node", "env/bin/python2", "env/bin/python3.x", "env/bin/pythonw", "env/bin/python.exe"}, want: Summary{Files: 2, VenvLinks: 1, OutOfRoot: 5}},
+		{name: "an interpreter name elsewhere", files: map[string]string{"env/pyvenv.cfg": venvMarker}, links: []string{"env/lib/python", "env/bin/sub/python", "env/python", "env/Scripts/python"}, want: Summary{Files: 2, OutOfRoot: 4}},
+		{name: "the Windows layout", files: map[string]string{"env/pyvenv.cfg": venvMarker}, links: []string{"env/Scripts/python.exe", "env/Scripts/pythonw.exe", "env/Scripts/pip.exe"}, want: Summary{Files: 2, VenvLinks: 2, OutOfRoot: 1}},
+		{name: "a bin folder without a marker", files: map[string]string{"env/x.py": "x = 1\n"}, links: []string{"env/bin/python"}, want: Summary{Files: 2, OutOfRoot: 1}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// A token in the folder beside the marker is found whatever the
+			// marker says.
+			files := map[string]string{"env/lib/a.py": tok("0001") + "\n"}
+			maps.Copy(files, c.files)
+			root := writeTree(t, files)
+			if c.marker != "" {
+				if err := os.Symlink(filepath.Join(root, c.marker), filepath.Join(root, "env", "pyvenv.cfg")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			linkOut(t, root, c.links...)
+			found := []string{"test-token@env/lib/a.py:1"}
+			switch c.sub {
+			case "env":
+				found = []string{"test-token@lib/a.py:1"}
+			case "env/bin":
+				found = nil
+			}
+			fs, sum := scan(t, testCfg, filepath.Join(root, filepath.FromSlash(c.sub)))
+			if got := where(fs); !slices.Equal(got, found) {
+				t.Errorf("found %v, want %v", got, found)
+			}
+			if sum != c.want {
+				t.Errorf("summary %+v, want %+v", sum, c.want)
+			}
+		})
 	}
 }
 

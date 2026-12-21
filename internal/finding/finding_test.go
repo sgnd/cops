@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -43,7 +44,7 @@ func TestFindingJSONFields(t *testing.T) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"id", "kind", "rule", "severity", "confidence", "engines", "cve", "cwe", "location", "title", "fix", "reachable", "epss", "kev", "status", "first_seen", "last_seen", "owasp"}
+	want := []string{"id", "kind", "rule", "severity", "confidence", "engines", "cve", "cwe", "location", "title", "fix", "reachable", "epss", "kev", "status", "first_seen", "last_seen", "owasp", "more_locations"}
 	var got []string
 	for k := range m {
 		got = append(got, k)
@@ -167,11 +168,11 @@ func TestMerge(t *testing.T) {
 	}
 }
 
-// Merge gives the same finding whichever report comes first.
+// Merge gives the same finding whichever report comes first, but for the
+// text two reports give apart (TestMergeKeepsTheFirstText).
 func TestMergeIsSymmetric(t *testing.T) {
 	a, b := sample(t, "x"), sample(t, "y")
-	a.Title, b.Title = "title one", "title two"
-	a.CWE, b.CWE = "CWE-89", "CWE-79"
+	a.Title, b.Title, b.CWE = "title one", "", "CWE-79" // each fills what the other leaves empty
 	a.Status, b.Status = StatusKnown, StatusFixed
 	a.Locations = []Location{{File: "b.lock"}}
 	ab, err := Merge(a, b)
@@ -223,6 +224,21 @@ func TestMergeKeepsTheLowerSeverityOut(t *testing.T) {
 	}
 }
 
+// A severity someone gave beats unrated, whichever report comes first.
+func TestMergeRatedBeatsUnrated(t *testing.T) {
+	for _, order := range [][2]Severity{{SeverityUnrated, SeverityLow}, {SeverityLow, SeverityUnrated}} {
+		a, b := sample(t, "x"), sample(t, "y")
+		a.Severity, b.Severity = order[0], order[1]
+		got, err := Merge(a, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Severity != SeverityLow {
+			t.Errorf("Merge(%v, %v).Severity = %v, want low", order[0], order[1], got.Severity)
+		}
+	}
+}
+
 func TestMergeZeroTimesDoNotWin(t *testing.T) {
 	a, b := sample(t, "x"), sample(t, "y")
 	b.FirstSeen, b.LastSeen = time.Time{}, time.Time{}
@@ -236,20 +252,46 @@ func TestMergeZeroTimesDoNotWin(t *testing.T) {
 	}
 }
 
+// Reachable takes the answer that keeps the finding in view: yes beats
+// both, and no never beats unknown, whichever report comes first.
 func TestMergeReachable(t *testing.T) {
 	tests := []struct{ a, b, want Reachable }{
-		{ReachableUnknown, ReachableNo, ReachableNo},
+		{ReachableUnknown, ReachableNo, ReachableUnknown},
+		{"", ReachableNo, ReachableUnknown},
 		{ReachableNo, ReachableYes, ReachableYes},
 		{ReachableYes, ReachableUnknown, ReachableYes},
 		{ReachableUnknown, ReachableUnknown, ReachableUnknown},
+		{ReachableNo, ReachableNo, ReachableNo},
 	}
 	for _, tt := range tests {
-		a, b := sample(t, "x"), sample(t, "y")
-		a.Reachable, b.Reachable = tt.a, tt.b
-		got, _ := Merge(a, b)
-		if got.Reachable != tt.want {
-			t.Errorf("Merge(%s, %s).Reachable = %s, want %s", tt.a, tt.b, got.Reachable, tt.want)
+		for _, order := range [][2]Reachable{{tt.a, tt.b}, {tt.b, tt.a}} {
+			a, b := sample(t, "x"), sample(t, "y")
+			a.Reachable, b.Reachable = order[0], order[1]
+			got, _ := Merge(a, b)
+			if got.Reachable != tt.want {
+				t.Errorf("Merge(%q, %q).Reachable = %s, want %s", order[0], order[1], got.Reachable, tt.want)
+			}
 		}
+	}
+}
+
+// Text two reports give apart is the first report's: a later report never
+// replaces it, whatever its byte order. A text the first leaves empty is
+// taken from the later one.
+func TestMergeKeepsTheFirstText(t *testing.T) {
+	first, later := sample(t, "x"), sample(t, "y")
+	first.Title, first.Fix, first.CVE, first.CWE, first.OWASP = "zz title", "zz fix", "CVE-2099-9999", "CWE-99", "A99:2021"
+	later.Title, later.Fix, later.CVE, later.CWE, later.OWASP = "aa title", "aa fix", "CVE-2099-0001", "CWE-11", "A01:2021"
+	got, err := Merge(first, later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != first.Title || got.Fix != first.Fix || got.CVE != first.CVE || got.CWE != first.CWE || got.OWASP != first.OWASP {
+		t.Errorf("text = %q %q %q %q %q, want the first report's", got.Title, got.Fix, got.CVE, got.CWE, got.OWASP)
+	}
+	first.Fix, first.CVE = "", ""
+	if got, _ := Merge(first, later); got.Fix != later.Fix || got.CVE != later.CVE || got.Title != first.Title {
+		t.Errorf("fix, cve, title = %q %q %q, want the later fix and CVE beside the first title", got.Fix, got.CVE, got.Title)
 	}
 }
 
@@ -299,6 +341,98 @@ func TestSet(t *testing.T) {
 	}
 	if err := s.Add(Finding{}); err == nil {
 		t.Error("Add took a finding without an ID")
+	}
+}
+
+// placed is sample with n places, by line from first on.
+func placed(t *testing.T, engine string, first, n int) Finding {
+	t.Helper()
+	f := sample(t, engine)
+	f.Locations = nil
+	for i := range n {
+		f.Locations = append(f.Locations, Location{File: "go.sum", Line: first + i})
+	}
+	return f
+}
+
+// Merge lists at most MaxLocations places, the first in order, and counts
+// the rest, whichever report comes first.
+func TestMergeCapsThePlaces(t *testing.T) {
+	a, b := placed(t, "x", 1, 600), placed(t, "y", 601, 600)
+	got, err := Merge(a, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Locations) != MaxLocations || got.Locations[MaxLocations-1].Line != MaxLocations || got.MoreLocations != 1200-MaxLocations {
+		t.Errorf("%d places to line %d, %d more; want %d, %d more", len(got.Locations), got.Locations[len(got.Locations)-1].Line, got.MoreLocations, MaxLocations, 1200-MaxLocations)
+	}
+	if back, _ := Merge(b, a); !reflect.DeepEqual(back, got) {
+		t.Error("Merge(b, a) differs from Merge(a, b)")
+	}
+	if err := got.Validate(); err != nil {
+		t.Errorf("a capped finding is not valid: %v", err)
+	}
+	// The places each report did not list are counted on.
+	c := placed(t, "z", 5000, 1)
+	c.Locations = append(c.Locations, got.Locations[:MaxLocations-1]...)
+	c.MoreLocations = 7
+	more, err := Merge(got, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(more.Locations) != MaxLocations || more.MoreLocations != got.MoreLocations+7+1 {
+		t.Errorf("%d places, %d more; want %d, %d more", len(more.Locations), more.MoreLocations, MaxLocations, got.MoreLocations+8)
+	}
+}
+
+// A set keeps at most MaxLocations places of a finding, the first in order,
+// however the places come, and counts the rest.
+func TestSetCapsThePlaces(t *testing.T) {
+	var s Set
+	for line := MaxLocations + 5; line >= 1; line-- {
+		if err := s.Add(placed(t, "x", line, 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Add(placed(t, "x", 3, 1)); err != nil { // a place it has
+		t.Fatal(err)
+	}
+	got, _ := s.Get(sample(t, "x").ID)
+	if len(got.Locations) != MaxLocations || got.Locations[0].Line != 1 || got.Locations[MaxLocations-1].Line != MaxLocations || got.MoreLocations != 5 {
+		t.Errorf("%d places, %d more; want lines 1 to %d, 5 more", len(got.Locations), got.MoreLocations, MaxLocations)
+	}
+	// One report with more places than the cap is cut on its own.
+	var one Set
+	if err := one.Add(placed(t, "x", 1, MaxLocations+3)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := one.Get(sample(t, "x").ID); len(got.Locations) != MaxLocations || got.MoreLocations != 3 {
+		t.Errorf("one report: %d places, %d more", len(got.Locations), got.MoreLocations)
+	}
+}
+
+// Adding a place to a finding at the cap costs the same however many
+// places came before: the bytes it allocates do not grow with them.
+func TestSetAddPastTheCapDoesNotGrow(t *testing.T) {
+	var s Set
+	if err := s.Add(placed(t, "x", 1_000_000, MaxLocations)); err != nil {
+		t.Fatal(err)
+	}
+	const adds = 2000
+	adding := make([]Finding, adds)
+	for i := range adding {
+		adding[i] = placed(t, "x", 1_000_000-1-i, 1) // each sorts first
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for _, f := range adding {
+		if err := s.Add(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runtime.ReadMemStats(&after)
+	if per := (after.TotalAlloc - before.TotalAlloc) / adds; per > 16<<10 {
+		t.Errorf("one Add past the cap allocates %d bytes, want at most 16 KiB", per)
 	}
 }
 

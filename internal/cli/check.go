@@ -176,8 +176,17 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, pl
 		if n := k.Counts[engine.CountUnresolved]; k.Kind == finding.KindDependency && n > 0 {
 			d.Notes = append(d.Notes, unresolvedNote(n))
 		}
+		if k.Kind == finding.KindSecret && k.Counts[engine.CountUnreadable] > 0 {
+			d.Notes = append(d.Notes, "secret: some text files have a NUL byte, so they were not checked")
+		}
 		if k.Kind == finding.KindSecret && k.Counts[engine.CountUnsupported] > 0 {
-			d.Notes = append(d.Notes, "secret: text files in UTF-16 are not read yet; save them as UTF-8 to check them")
+			d.Notes = append(d.Notes, "secret: text files in UTF-32 are not read; save them as UTF-8 to check them")
+		}
+		if n := k.Counts[engine.CountVenvLinks]; k.Kind == finding.KindSecret && n > 0 {
+			d.Notes = append(d.Notes, venvNote(n))
+		}
+		if k.Kind == finding.KindSecret && k.Counts[engine.CountOutOfRoot] > 0 {
+			d.Notes = append(d.Notes, "secret: some links point out of the folder; cops does not follow them, so what they point to was not checked")
 		}
 		if k.Kind == finding.KindSecret && history && k.Status == engine.StatusOK && k.Counts[engine.CountCommits] == 0 {
 			d.Notes = append(d.Notes, "secret: no commit was read; the git history has none, or this folder does not have it")
@@ -213,6 +222,9 @@ func (d checkData) text() string {
 		fmt.Fprintf(&b, "\n%-8s %s  %s\n", f.Severity, f.Kind, clean(f.Title))
 		for _, l := range f.Locations {
 			fmt.Fprintf(&b, "         at %s\n", clean(place(l)))
+		}
+		if f.MoreLocations > 0 {
+			fmt.Fprintf(&b, "         and %d more places, not listed\n", f.MoreLocations)
 		}
 		if f.Fix != "" {
 			fmt.Fprintf(&b, "         fix: %s\n", clean(f.Fix))
@@ -263,6 +275,14 @@ func unresolvedNote(n int) string {
 	}
 	return "dependency: " + who + " no version cops can tell, so " + was +
 		" not checked: a requirement that is not pinned with ==, a version range, a branch, a property that is not defined, or a file that a requirements file or a pom names and that is not in this folder; pin the version to check it"
+}
+
+func venvNote(n int) string {
+	what, them := "1 link to the Python interpreter of a virtual environment", "points out of the folder; cops let it through and did not follow it"
+	if n != 1 {
+		what, them = fmt.Sprintf("%d links to the Python interpreter of virtual environments", n), "point out of the folder; cops let them through and did not follow them"
+	}
+	return "secret: " + what + " (a folder with a pyvenv.cfg that names its home) " + them
 }
 
 func place(l finding.Location) string {

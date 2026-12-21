@@ -229,7 +229,7 @@ func parseEvents(eco string, in []map[string]string) ([]event, error) {
 
 // severityOf is the highest base score of the CVSS 3 vectors of the
 // advisory and its entries, or else the severity word in the advisory's
-// database_specific, or else unknown, which finding maps to medium.
+// database_specific, or else unrated.
 func severityOf(f osvFile) finding.Severity {
 	best, found := 0.0, false
 	all := slices.Clone(f.Severity)

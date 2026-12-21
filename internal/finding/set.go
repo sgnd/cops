@@ -14,7 +14,10 @@ type Set struct {
 	byID map[string]Finding
 }
 
-// Add puts f in the set, or merges it into the finding with the same ID.
+// Add puts f in the set, or merges it into the finding with the same ID,
+// as Merge does. The places are added to the set's own list in place (see
+// addPlaces), so many reports of one finding cost time in proportion to
+// their number.
 func (s *Set) Add(f Finding) error {
 	if f.ID == "" {
 		return errors.New("a finding has no ID")
@@ -22,14 +25,20 @@ func (s *Set) Add(f Finding) error {
 	if s.byID == nil {
 		s.byID = map[string]Finding{}
 	}
+	places, more := f.Locations, f.MoreLocations
+	f.Locations, f.MoreLocations = nil, 0
 	if old, ok := s.byID[f.ID]; ok {
+		have, had := old.Locations, old.MoreLocations
+		old.Locations, old.MoreLocations = nil, 0
 		m, err := Merge(old, f)
 		if err != nil {
 			return err
 		}
+		m.Locations, m.MoreLocations = addPlaces(have, had+more, places)
 		f = m
 	} else {
-		f = clone(f)
+		f.Engines = slices.Clone(f.Engines)
+		f.Locations, f.MoreLocations = addPlaces(nil, more, places)
 	}
 	s.byID[f.ID] = f
 	return nil

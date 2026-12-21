@@ -38,7 +38,15 @@ type Finding struct {
 	FirstSeen  time.Time  `json:"first_seen"`
 	LastSeen   time.Time  `json:"last_seen"`
 	OWASP      string     `json:"owasp"`
+	// MoreLocations counts the places past MaxLocations that are not
+	// listed; zero when every place is listed.
+	MoreLocations int `json:"more_locations"`
 }
+
+// MaxLocations is the most places a finding lists. One problem reported in
+// more places than a person reads would make every merge of the finding
+// copy and sort them all; past the cap, places are counted, not listed.
+const MaxLocations = 1000
 
 // CWEMalware is the weakness of a package that is malware itself.
 const CWEMalware = "CWE-506"

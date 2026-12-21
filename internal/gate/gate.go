@@ -12,12 +12,13 @@ import (
 // The rules of the default policy. The names are part of the output
 // contract.
 const (
-	RuleFailed     = "kind-failed"     // a kind failed, or nothing was checked
-	RuleIncomplete = "kind-incomplete" // a kind left out files, ports or findings
-	RuleSkipped    = "kind-skipped"    // a kind the run asked for was skipped
-	RuleSecret     = "secret-found"    // any new secret, whatever its severity
-	RuleSeverity   = "severity-high"   // a new finding of severity high or critical
-	RuleExploited  = "known-exploited" // a vulnerability that is being exploited
+	RuleFailed     = "kind-failed"      // a kind failed, or nothing was checked
+	RuleIncomplete = "kind-incomplete"  // a kind left out files, ports or findings
+	RuleSkipped    = "kind-skipped"     // a kind the run asked for was skipped
+	RuleSecret     = "secret-found"     // any new secret, whatever its severity
+	RuleSeverity   = "severity-high"    // a new finding of severity high or critical
+	RuleUnrated    = "severity-unrated" // a new finding that no one rated
+	RuleExploited  = "known-exploited"  // a vulnerability that is being exploited
 )
 
 // Verdict is the gate's answer. Passed is true only when FailedRules is
@@ -48,6 +49,7 @@ func Default(r engine.Report) Verdict {
 	fail(RuleSkipped, len(r.AskedSkipped()) > 0)
 	fail(RuleSecret, found(func(f finding.Finding) bool { return f.Kind == finding.KindSecret }))
 	fail(RuleSeverity, found(func(f finding.Finding) bool { return f.Severity >= finding.SeverityHigh }))
+	fail(RuleUnrated, found(func(f finding.Finding) bool { return f.Severity == finding.SeverityUnrated }))
 	fail(RuleExploited, found(func(f finding.Finding) bool { return f.KEV }))
 	v.Passed = len(v.FailedRules) == 0
 	return v

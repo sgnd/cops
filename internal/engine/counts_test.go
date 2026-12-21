@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -104,5 +105,50 @@ func TestConfigCountsAreInTheList(t *testing.T) {
 	kr := kindOf(t, rep, finding.KindIaC)
 	if kr.Status != StatusOK || !maps.Equal(kr.Counts, e.counts) {
 		t.Errorf("iac = %s %q %v, want ok with %v", kr.Status, kr.Reason, kr.Counts, e.counts)
+	}
+}
+
+// manyPlaces is a valid finding of the engine called name, with n places
+// from line first on; every call gives the same ID.
+func manyPlaces(t *testing.T, name string, first, n int) finding.Finding {
+	t.Helper()
+	id, err := finding.ID(finding.KindDependency, "GHSA-fake-fake-fake", "go.sum", "fake")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := finding.Finding{ID: id, Kind: finding.KindDependency, Rule: "GHSA-fake-fake-fake", Severity: finding.SeverityLow,
+		Confidence: finding.ConfidenceHigh, Engines: []string{name}, Status: finding.StatusNew}
+	for i := range n {
+		f.Locations = append(f.Locations, finding.Location{File: "go.sum", Line: first + i})
+	}
+	return f
+}
+
+// A finding whose places were cut at the cap is counted capped for every
+// engine that reported it, so the kind is incomplete: the places it does
+// not list were not shown to anyone.
+func TestCappedPlacesAreCounted(t *testing.T) {
+	a := newFake("a", finding.KindDependency)
+	a.findings = []finding.Finding{manyPlaces(t, "a", 1, 600)}
+	b := newFake("b", finding.KindDependency)
+	b.findings = []finding.Finding{manyPlaces(t, "b", 601, 600)}
+	rep := run(t, mustNew(t, 2, a, b), only(finding.KindDependency))
+	kr := kindOf(t, rep, finding.KindDependency)
+	if kr.Status != StatusOK || kr.Counts[CountCapped] != 2 || kr.Engines[0].Counts[CountCapped] != 1 || kr.Engines[1].Counts[CountCapped] != 1 {
+		t.Errorf("dependency = %s %q %v, want ok with each engine capped once", kr.Status, kr.Reason, kr.Counts)
+	}
+	if len(rep.Findings) != 1 || len(rep.Findings[0].Locations) != finding.MaxLocations || rep.Findings[0].MoreLocations != 1200-finding.MaxLocations {
+		t.Errorf("findings = %d", len(rep.Findings))
+	}
+	if !slices.Contains(rep.Incomplete(), finding.KindDependency) {
+		t.Error("a kind with capped places is not incomplete")
+	}
+	// One engine that cut the places itself is counted too.
+	c := newFake("c", finding.KindDependency)
+	c.findings = []finding.Finding{manyPlaces(t, "c", 1, finding.MaxLocations)}
+	c.findings[0].MoreLocations = 4
+	rep = run(t, mustNew(t, 1, c), only(finding.KindDependency))
+	if kr := kindOf(t, rep, finding.KindDependency); kr.Counts[CountCapped] != 1 {
+		t.Errorf("counts = %v, want capped 1", kr.Counts)
 	}
 }

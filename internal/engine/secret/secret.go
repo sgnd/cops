@@ -29,10 +29,28 @@
 //
 // The engine walks the folder without following symbolic links (a scan
 // root that is a link is refused) and skips the .git folder at the root,
-// files that are not regular, UTF-16 text (counted as unsupported), binary files (a NUL byte in the first 8000
-// bytes, whatever their size) and other files over the size limit. For every rule a file goes
-// through the keywords (case-insensitive, any one), then the path and the
-// regex, then the entropy, then the allowlists. Line numbers start at 1; a
+// files that are not regular, binary files (a NUL byte in the first 8000
+// bytes, whatever their size) and other files over the size limit. A link
+// whose target is out of the scan root is counted apart (out_of_root), as
+// what it points to is checked nowhere. One kind of such link is counted
+// on its own (venv_links): the interpreter of a Python virtual environment
+// below the root, a link directly under bin/ named python, python3,
+// python3.N or pypy*, or directly under Scripts/ named python*.exe, in a
+// folder that holds a regular file pyvenv.cfg of at most 4 KiB with a
+// home line. Every file of a virtual environment is scanned as any other.
+// A global path allowlist is asked first: a file or a link it skips is
+// counted allowed. A file whose name says it holds text (source,
+// configuration, environment files, keys and credentials, in any case), or
+// whose first 8000 bytes hold a PEM header, is never binary: a NUL byte in
+// it is counted unreadable. A certificate name is binary only for DER,
+// whose first byte is 0x30. Text in UTF-16,
+// with or without a byte-order mark, is checked twice, decoded and as it
+// is, unless the decoded text has U+0000 in its first 8000 bytes: then it
+// is counted unreadable. A file that starts with the byte-order mark of
+// UTF-32 is counted unsupported. UTF-8 loses its byte-order mark. For
+// every rule a file goes through the keywords (case-insensitive, any one),
+// then the path and the regex, then the entropy, then the allowlists.
+// Line numbers start at 1; a
 // rule with only a path reports line 1. The findings of one rule in one
 // file are capped after those filters, so dropped matches cannot use up
 // the cap; a file with more than 100,000 matches of one rule fails the
@@ -174,9 +192,12 @@ type Summary struct {
 	TooLarge    int `json:"too_large"`    // files over the size limit, not read
 	Binary      int `json:"binary"`       // binary files, not checked
 	NotRegular  int `json:"not_regular"`  // symbolic links, devices and the like
-	Unsupported int `json:"unsupported"`  // UTF-16 text, not checked yet
+	Unreadable  int `json:"unreadable"`   // text files with a NUL byte, not checked
+	Unsupported int `json:"unsupported"`  // text in UTF-32, not checked
+	OutOfRoot   int `json:"out_of_root"`  // links whose target is out of the scan root, not followed
+	VenvLinks   int `json:"venv_links"`   // links to the interpreter of a Python virtual environment, out of the scan root, not followed
 	Capped      int `json:"capped"`       // findings over the cap of a rule in a file
-	Allowed     int `json:"allowed"`      // matches, and files by path, an allowlist let through
+	Allowed     int `json:"allowed"`      // matches, and files and links by path, an allowlist let through
 	Ignored     int `json:"ignored"`      // findings .gitleaksignore dropped
 	IgnoreOther int `json:"ignore_other"` // .gitleaksignore lines for history or not understood
 	UnknownKeys int `json:"unknown_keys"` // keys of the rule file that were ignored
@@ -192,8 +213,8 @@ func (s Summary) counts() map[engine.Count]int {
 		engine.CountBinary: s.Binary, engine.CountNotRegular: s.NotRegular,
 		engine.CountCapped: s.Capped, engine.CountAllowed: s.Allowed,
 		engine.CountIgnored: s.Ignored, engine.CountIgnoreOther: s.IgnoreOther,
-		engine.CountUnknownKeys: s.UnknownKeys, engine.CountUnsupported: s.Unsupported,
-		engine.CountCommits: s.Commits, engine.CountVersions: s.Versions, engine.CountMissing: s.Missing,
+		engine.CountUnknownKeys: s.UnknownKeys, engine.CountUnreadable: s.Unreadable, engine.CountUnsupported: s.Unsupported, engine.CountOutOfRoot: s.OutOfRoot,
+		engine.CountVenvLinks: s.VenvLinks, engine.CountCommits: s.Commits, engine.CountVersions: s.Versions, engine.CountMissing: s.Missing,
 	}
 	out := map[engine.Count]int{}
 	for c, n := range all {

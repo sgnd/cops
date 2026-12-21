@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -92,6 +93,19 @@ func TestBlueCheckPassesACleanFolder(t *testing.T) {
 	}
 }
 
+// An advisory with no severity gives an unrated finding, which fails the
+// gate under its own rule and is never called medium.
+func TestUnratedAdvisoryFailsTheGate(t *testing.T) {
+	root := tree(t, map[string]string{"go.mod": "module m\n\ngo 1.21\n\nrequire example.com/x v0.9.0\n"})
+	code, a, stdout := check(t, "blue", "check", root, "--only", "dependency", "--advisories", advisories(t))
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"severity-unrated"}) || len(a.Findings) != 1 || !strings.Contains(stdout, `"severity":"unrated"`) {
+		t.Errorf("exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+	if text := run(t, false, "blue", "check", root, "--only", "dependency", "--advisories", advisories(t)).stdout; !strings.Contains(text, "unrated") || strings.Contains(text, "medium") {
+		t.Errorf("the text answer does not say unrated:\n%s", text)
+	}
+}
+
 func TestBlueCheckFailsOnASecretAndNeverPrintsIt(t *testing.T) {
 	root := tree(t, map[string]string{"conf/app.env": "T=" + fakeSecret() + "\n"})
 	code, a, stdout := check(t, "blue", "check", root)
@@ -156,6 +170,18 @@ func TestCheckUsageErrors(t *testing.T) {
 	r := run(t, true, "blue", "check", filepath.Join(t.TempDir(), typed))
 	if r.code != out.ExitNotFound || strings.Contains(r.stdout, typed) {
 		t.Errorf("missing folder: %+v", r)
+	}
+}
+
+// A finding whose places were cut at the cap says how many it does not list.
+func TestTextSaysHowManyPlacesAreNotListed(t *testing.T) {
+	d := checkData{Findings: []finding.Finding{{Title: "t", Locations: []finding.Location{{File: "a"}}, MoreLocations: 7}}}
+	if !strings.Contains(d.text(), "and 7 more places, not listed") {
+		t.Errorf("the text does not say what it left out:\n%s", d.text())
+	}
+	d.Findings[0].MoreLocations = 0
+	if strings.Contains(d.text(), "more places") {
+		t.Errorf("the text names places it did leave out:\n%s", d.text())
 	}
 }
 
@@ -404,10 +430,92 @@ func TestTheNoteOffersSkipOnlyWhereItWorks(t *testing.T) {
 	}
 }
 
-// Text in UTF-16 is not read yet, and that is not a pass.
-func TestUTF16TextIsNotAPass(t *testing.T) {
-	code, a, stdout := check(t, "blue", "check", "--only", "secret", tree(t, map[string]string{"a.txt": "\xff\xfeT\x00=\x00"}))
-	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || !strings.Contains(stdout, "UTF-16") {
+// A secret in UTF-16 text is found. A file whose name says it is text but
+// that holds a NUL byte, and a link out of the folder, are not a pass.
+func TestUTF16TextIsReadAndWhatIsNotReadIsNotAPass(t *testing.T) {
+	var u16 []byte
+	for _, r := range "T=" + fakeSecret() + "\n" {
+		u16 = append(u16, byte(r), 0)
+	}
+	code, a, stdout := check(t, "blue", "check", "--only", "secret", tree(t, map[string]string{"a.txt": "\xff\xfe" + string(u16)}))
+	if code != out.ExitGateFailed || !slices.Contains(a.Gate.FailedRules, "secret-found") || len(a.Findings) != 1 {
+		t.Errorf("UTF-16: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+	code, a, stdout = check(t, "blue", "check", "--only", "secret", tree(t, map[string]string{"app.js": "x = 1;\x00 y = 2;\n"}))
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || !strings.Contains(stdout, "NUL byte") {
+		t.Errorf("NUL byte: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+	code, a, stdout = check(t, "blue", "check", "--only", "secret", tree(t, map[string]string{"a.txt": "\xff\xfe\x00\x00" + "T\x00\x00\x00"}))
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || !strings.Contains(stdout, "UTF-32") {
+		t.Errorf("UTF-32: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+	root := tree(t, map[string]string{"ok.txt": "clean\n"})
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, "out")); err != nil {
+		t.Fatal(err)
+	}
+	code, a, stdout = check(t, "blue", "check", "--only", "secret", root)
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || !strings.Contains(stdout, "out of the folder") {
+		t.Errorf("link out: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+}
+
+// A Python virtual environment passes the gate: its interpreter links out
+// of the folder are let through, counted and named in a note. Its files are
+// scanned as any other, and a pyvenv.cfg with no home line gives no help.
+func TestVirtualEnvironmentPassesTheGate(t *testing.T) {
+	// links makes each link, a slash path under root, point out of root.
+	links := func(root string, names ...string) string {
+		for _, name := range names {
+			p := filepath.Join(root, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(t.TempDir(), path.Base(name)), p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return root
+	}
+	venv := func(files map[string]string) string {
+		return links(tree(t, files), "venv/bin/python", "venv/bin/python3")
+	}
+	const marker = "home = /usr/bin\n"
+	note := "links to the Python interpreter of virtual environments"
+	code, a, stdout := check(t, "blue", "check", "--only", "secret", venv(map[string]string{"app.py": "print(1)\n", "venv/pyvenv.cfg": marker}))
+	if code != out.ExitOK || !a.Gate.Passed || !strings.Contains(stdout, `"venv_links":2`) || !strings.Contains(stdout, "2 "+note) {
+		t.Errorf("a virtual environment: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+	win := links(tree(t, map[string]string{"env/pyvenv.cfg": marker}), "env/Scripts/python.exe")
+	code, a, stdout = check(t, "blue", "check", "--only", "secret", win)
+	if code != out.ExitOK || !a.Gate.Passed || !strings.Contains(stdout, `"venv_links":1`) || !strings.Contains(stdout, "1 link to the Python interpreter of a virtual environment ") {
+		t.Errorf("the Windows layout: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+	other := links(tree(t, map[string]string{"venv/pyvenv.cfg": marker}), "venv/bin/node")
+	code, a, stdout = check(t, "blue", "check", "--only", "secret", other)
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || strings.Contains(stdout, note) {
+		t.Errorf("another link under bin: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+	for name, files := range map[string]map[string]string{
+		"in site-packages":           {"venv/pyvenv.cfg": marker, "venv/lib/python3.12/site-packages/x/conf.env": "T=" + fakeSecret() + "\n"},
+		"in bin/activate":            {"venv/pyvenv.cfg": marker, "venv/bin/activate": "export T=" + fakeSecret() + "\n"},
+		"beside an empty pyvenv.cfg": {"venv/pyvenv.cfg": "", "venv/lib/conf.env": "T=" + fakeSecret() + "\n"},
+	} {
+		code, a, stdout := check(t, "blue", "check", "--only", "secret", venv(files))
+		if code != out.ExitGateFailed || !slices.Contains(a.Gate.FailedRules, "secret-found") || len(a.Findings) != 1 {
+			t.Errorf("a token %s: exit %d, gate %+v: %s", name, code, a.Gate, stdout)
+		}
+	}
+	code, a, stdout = check(t, "blue", "check", "--only", "secret", venv(map[string]string{"venv/pyvenv.cfg": "version = 3.12.1\n"}))
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || strings.Contains(stdout, note) {
+		t.Errorf("pyvenv.cfg without home: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+}
+
+// A placeholder value that the stopwords drop is counted allowed, and says
+// nothing about virtual environments.
+func TestAllowedValueGivesNoVirtualEnvironmentNote(t *testing.T) {
+	code, a, stdout := check(t, "blue", "check", "--only", "secret", tree(t, map[string]string{"conf.py": "password = \"placeholder-Qz7Rk2Wm9Lp4\"\n"}))
+	if code != out.ExitOK || !a.Gate.Passed || !strings.Contains(stdout, `"allowed":1`) || strings.Contains(stdout, "virtual environment") {
 		t.Errorf("exit %d, gate %+v: %s", code, a.Gate, stdout)
 	}
 }
