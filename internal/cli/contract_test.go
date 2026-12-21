@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sgnd/cops/internal/advisory"
+	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/finding"
 	"github.com/sgnd/cops/internal/out"
 )
@@ -284,4 +285,41 @@ func TestUpdateAnswerKeepsItsFields(t *testing.T) {
 		t.Errorf("a file that was not updated = %s", b)
 	}
 	readmeNames(t, "files[]", "name", "source", "entries", "error")
+}
+
+// The words a script filters on are the output contract, and the README
+// names each: the severity and the confidence of a finding, the status of a
+// finding, and the status of a kind and of an engine. The names of the
+// engines are not: the README says they may change.
+func TestWordsAScriptFiltersOnAreTheContract(t *testing.T) {
+	words := func(ms ...interface{ MarshalText() ([]byte, error) }) []string {
+		t.Helper()
+		var ws []string
+		for _, m := range ms {
+			b, err := m.MarshalText()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ws = append(ws, string(b))
+		}
+		return ws
+	}
+	for _, tt := range []struct {
+		name      string
+		got, want []string
+	}{
+		{"severity", words(finding.SeverityCritical, finding.SeverityHigh, finding.SeverityMedium, finding.SeverityLow, finding.SeverityInfo, finding.SeverityUnrated),
+			[]string{"critical", "high", "medium", "low", "info", "unrated"}},
+		{"confidence", words(finding.ConfidenceHigh, finding.ConfidenceMedium, finding.ConfidenceLow),
+			[]string{"high", "medium", "low"}},
+		{"status of a finding", words(finding.StatusNew, finding.StatusKnown, finding.StatusWaived, finding.StatusFixed),
+			[]string{"new", "known", "waived", "fixed"}},
+		{"status of a kind", []string{string(engine.StatusOK), string(engine.StatusFailed), string(engine.StatusSkipped)},
+			[]string{"ok", "failed", "skipped"}},
+	} {
+		if !slices.Equal(tt.got, tt.want) {
+			t.Errorf("%s words = %q, want %q", tt.name, tt.got, tt.want)
+		}
+		readmeNames(t, tt.want...)
+	}
 }

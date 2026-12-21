@@ -117,12 +117,13 @@ From v1.0.0 on, what this table names changes only by adding: a new command, fla
 | The data of `cops version` | `version` |
 | The data of `cops update --data` | `files[]`, each with `name`, `source`, `entries` and `error`. `error` says why a file was not updated; while a file is not updated, the answer is the error `DATA` in place of data |
 | Exit codes | 0 passed, 1 error (`NOT_BUILT` too), 2 usage, 3 not found, 6 needs a person, 9 the gate failed. 7 (time out) and 8 (conflict) keep these meanings and are not returned yet |
-| Names in the answer | the kinds that `--only` and `--skip` take; the gate rules `kind-failed`, `kind-incomplete`, `kind-skipped`, `secret-found`, `severity-high`, `severity-unrated` and `known-exploited`; the count names of a kind; the statuses of a kind `ok`, `failed` and `skipped`; the error codes `USAGE`, `NOT_FOUND`, `NOT_BUILT`, `NEEDS_PERSON`, `POLICY`, `HISTORY`, `HOME`, `DATA` and `INTERNAL` |
+| Names in the answer | the kinds that `--only` and `--skip` take; the gate rules `kind-failed`, `kind-incomplete`, `kind-skipped`, `secret-found`, `severity-high`, `severity-unrated` and `known-exploited`; the count names of a kind; the statuses of a kind and of an engine `ok`, `failed` and `skipped`; the severity of a finding `critical`, `high`, `medium`, `low`, `info` and `unrated`; its confidence `high`, `medium` and `low`; its status `new`, `known`, `waived` and `fixed`; the error codes `USAGE`, `NOT_FOUND`, `NOT_BUILT`, `NEEDS_PERSON`, `POLICY`, `HISTORY`, `HOME`, `DATA` and `INTERNAL` |
 | Files | the cops folder `~/.cops` (or the folder `COPS_HOME` names) and the advisory data that `cops update --data` writes in it |
 
 Experimental, and may change in any release:
 
 - every command that answers `NOT_BUILT`;
+- the names of the engines, in `engines[]` of a kind and of a finding: an engine may be renamed, split or replaced;
 - text for people: the text answer at a terminal, help, and in the JSON the `message` and `hint` of an error, the `notes`, the `reason` of a kind, and the `title` and `fix` of a finding. A program reads the codes and names above, not these texts;
 - the values of the fields of a finding that no check fills yet: `reachable` (`unknown`, or `yes` for a red finding), `first_seen` and `last_seen`.
 
