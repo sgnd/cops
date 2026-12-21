@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"runtime"
@@ -67,6 +68,28 @@ func TestFindingJSONFields(t *testing.T) {
 	f.Reachable = ReachableUnknown // empty is written as unknown
 	if !reflect.DeepEqual(back, f) {
 		t.Errorf("round trip = %+v, want %+v", back, f)
+	}
+}
+
+// The six fields of a place are the output contract too. A red finding has
+// only url, a finding in the git history a commit, so no one run of a check
+// shows them all: each is set here, and a field left empty is left out.
+func TestLocationJSONFields(t *testing.T) {
+	b, err := json.Marshal(Location{File: "go.sum", Line: 3, Commit: "abc123", Package: "golang.org/x/net", Version: "0.1.0", URL: "https://example.com/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	got := slices.Sorted(maps.Keys(m))
+	want := []string{"commit", "file", "line", "package", "url", "version"}
+	if !slices.Equal(got, want) {
+		t.Errorf("fields = %v, want %v", got, want)
+	}
+	if b, _ := json.Marshal(Location{URL: "https://example.com/"}); string(b) != `{"url":"https://example.com/"}` {
+		t.Errorf("a place with only url = %s", b)
 	}
 }
 

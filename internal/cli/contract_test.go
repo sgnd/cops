@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sgnd/cops/internal/advisory"
+	"github.com/sgnd/cops/internal/finding"
 	"github.com/sgnd/cops/internal/out"
 )
 
@@ -206,4 +208,37 @@ func TestErrorCodesAreTheContract(t *testing.T) {
 			t.Errorf("README.md does not name %s", w)
 		}
 	}
+}
+
+// readmeNames fails for every name that the section of the README on what
+// v1.0.0 keeps stable does not give as a code span.
+func readmeNames(t *testing.T, names ...string) {
+	t.Helper()
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, ok := strings.Cut(string(b), "\n## What v1.0.0 keeps stable\n")
+	if !ok {
+		t.Fatal("README.md has no section on what v1.0.0 keeps stable")
+	}
+	section, _, _ = strings.Cut(section, "\n## ")
+	for _, n := range names {
+		if !strings.Contains(section, "`"+n+"`") {
+			t.Errorf("README.md does not name %s as stable", n)
+		}
+	}
+}
+
+// The README names every field of a place, the ones the code writes.
+func TestReadmeNamesTheFieldsOfAPlace(t *testing.T) {
+	b, err := json.Marshal(finding.Location{File: "f", Line: 1, Commit: "c", Package: "p", Version: "v", URL: "u"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	readmeNames(t, slices.Sorted(maps.Keys(m))...)
 }
