@@ -365,7 +365,7 @@ func TestSkipNamesTheKindsLeftOut(t *testing.T) {
 		{"left out by --only", []string{"--only", "secret"}, nil},
 		{"--skip of a kind --only did not name", []string{"--only", "secret", "--skip", "dependency"}, nil},
 		// A kind that is not built could not have been checked: it is under
-		// "not built yet" and never here.
+		// "not checked (coming soon)" and never here.
 		{"--skip of a kind that is not built", []string{"--only", "secret,code", "--skip", "code"}, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -390,7 +390,7 @@ func TestSkipNamesTheKindsLeftOut(t *testing.T) {
 	if code != out.ExitOK || !a.Gate.Passed {
 		t.Errorf("exit %d, gate %+v", code, a.Gate)
 	}
-	// A kind that is not built is named once, under "not built yet".
+	// A kind that is not built is named once, under "not checked (coming soon)".
 	_, a, stdout := check(t, "red", "check", "127.0.0.1", "--only", "service,web", "--skip", "web")
 	if len(a.LeftOut) != 0 || !slices.Contains(a.NotBuilt, "web") {
 		t.Errorf("red: left_out = %v, not_built = %v", a.LeftOut, a.NotBuilt)
@@ -637,4 +637,12 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 		t.Fatalf("git %v: %v", args, err)
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// The kinds that are not built are named as coming soon, in the words the release keeps.
+func TestTextNamesKindsComingSoon(t *testing.T) {
+	d := checkData{NotBuilt: []finding.Kind{finding.KindCode, finding.KindPackage, finding.KindLicense}}
+	if want := "not checked (coming soon): code, package, license\n"; !strings.Contains(d.text(), want) {
+		t.Errorf("text = %q, want the line %q", d.text(), want)
+	}
 }
