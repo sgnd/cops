@@ -72,7 +72,7 @@ func (f *checkFlags) parse(rest []string) (string, *out.Error) {
 // default named) and --skip took out, in the order of the team's kinds. A
 // kind of the team that is not built may be named: it then fails the run, as
 // it was asked for and not checked; --skip takes it out, and it is then
-// named under "not built yet" only.
+// named under "not checked (coming soon)" only.
 func (f *checkFlags) kinds(built, planned []finding.Kind) (ks, leftOut []finding.Kind, _ *out.Error) {
 	has := func(ks []finding.Kind, k finding.Kind) bool {
 		for _, x := range ks {
@@ -115,7 +115,7 @@ func (f *checkFlags) kinds(built, planned []finding.Kind) (ks, leftOut []finding
 		}
 	}
 	// A kind that is not built could not have been checked, so it is not
-	// left out: the answer names it under "not built yet".
+	// left out: the answer names it under "not checked (coming soon)".
 	leftOut = []finding.Kind{}
 	for _, k := range built {
 		if has(only, k) && has(skip, k) {
@@ -253,7 +253,7 @@ func (d checkData) text() string {
 		fmt.Fprintf(&b, "not checked, left out with --skip: %s\n", join(d.LeftOut))
 	}
 	if len(d.NotBuilt) > 0 {
-		fmt.Fprintf(&b, "not checked, not built yet: %s\n", join(d.NotBuilt))
+		fmt.Fprintf(&b, "not checked (coming soon): %s\n", join(d.NotBuilt))
 	}
 	return b.String()
 }
