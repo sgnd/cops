@@ -40,7 +40,7 @@ func runUpdate(c call) (Result, *out.Error) {
 		return Result{}, out.Usage("update takes --data and --timeout, such as 30m")
 	}
 	if !f.data {
-		return Result{}, out.Errf(out.ExitError, "NOT_BUILT", "cops update --data fetches the advisory data", "update of cops itself is not built yet")
+		return Result{}, out.Errf(out.ExitError, "COMING_SOON", "cops update --data fetches the advisory data", "update of cops itself is coming soon")
 	}
 	dir, err := home.Dir()
 	if err != nil {

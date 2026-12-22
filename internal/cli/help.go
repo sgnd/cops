@@ -31,7 +31,7 @@ func isHelp(args []string) bool {
 }
 
 // helpData is what help says, for an agent's envelope. Built is false for
-// a command, or a group of commands, that answers NOT_BUILT: help then lists
+// a command, or a group of commands, that answers COMING_SOON: help then lists
 // nothing under it.
 type helpData struct {
 	Usage    string     `json:"usage"`
@@ -92,7 +92,7 @@ func (d helpData) text(top bool) string {
 		fmt.Fprintf(&b, "tier: %s\n", d.Tier)
 	}
 	if !d.Built {
-		b.WriteString("not built yet\n")
+		b.WriteString("coming soon\n")
 		return b.String()
 	}
 	if len(d.Commands) > 0 {
@@ -109,13 +109,13 @@ func (d helpData) text(top bool) string {
 		}
 	}
 	if top {
-		b.WriteString("\nCommands that are not built yet are left out; cops schema --not-built lists them.\n")
+		b.WriteString("\nCommands that are coming soon are left out; cops schema --coming-soon lists them.\n")
 	}
 	return b.String()
 }
 
 // built says whether code stands behind the leaf. Every other leaf answers
-// NOT_BUILT.
+// COMING_SOON.
 func (r router) built(l Leaf) bool {
 	_, ok := r.handlers[l.Key]
 	return ok

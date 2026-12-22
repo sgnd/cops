@@ -66,8 +66,8 @@ func TestRunVersionFlag(t *testing.T) {
 func TestHelpFlagAsAValueIsNotHelp(t *testing.T) {
 	for _, args := range [][]string{{"policy", "check", "--file", "-h"}, {"policy", "check", "--", "-h"}, {"policy", "check", "--", "--help"}} {
 		e := decode(t, run(t, true, args...).stdout)
-		if e.Error == nil || e.Error.Code != "NOT_BUILT" || e.Command != "policy check" {
-			t.Errorf("%v: envelope = %+v, want the command to run (NOT_BUILT)", args, e)
+		if e.Error == nil || e.Error.Code != "COMING_SOON" || e.Command != "policy check" {
+			t.Errorf("%v: envelope = %+v, want the command to run (COMING_SOON)", args, e)
 		}
 	}
 	// The positive case: help as its own flag is help.
@@ -76,9 +76,9 @@ func TestHelpFlagAsAValueIsNotHelp(t *testing.T) {
 	}
 }
 
-// Every leaf the table has but no code behind answers NOT_BUILT, exit 1,
+// Every leaf the table has but no code behind answers COMING_SOON, exit 1,
 // with the envelope of the command the caller typed.
-func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
+func TestEveryLeafWithoutCodeAnswersComingSoon(t *testing.T) {
 	built := map[string]bool{"version": true, "schema": true, "blue check": true, "red check": true, "update": true}
 	n := 0
 	for _, l := range Leaves() {
@@ -91,31 +91,31 @@ func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
 			t.Errorf("%q exit = %d, want 1", l.Command(), r.code)
 		}
 		e := decode(t, r.stdout)
-		if e.OK || e.Error == nil || e.Error.Code != "NOT_BUILT" {
-			t.Errorf("%q envelope = %+v, want error NOT_BUILT", l.Command(), e)
+		if e.OK || e.Error == nil || e.Error.Code != "COMING_SOON" {
+			t.Errorf("%q envelope = %+v, want error COMING_SOON", l.Command(), e)
 			continue
 		}
 		if e.Command != l.Command() {
 			t.Errorf("%q command = %q", l.Command(), e.Command)
 		}
-		if !strings.Contains(e.Error.Hint, "not built yet") {
-			t.Errorf("%q hint = %q, want it to say the command is not built yet", l.Command(), e.Error.Hint)
+		if !strings.Contains(e.Error.Hint, "coming soon") {
+			t.Errorf("%q hint = %q, want it to say the command is coming soon", l.Command(), e.Error.Hint)
 		}
 		if e.Meta.Contract != 1 || e.Meta.Version != "9.9.9" {
 			t.Errorf("%q meta = %+v", l.Command(), e.Meta)
 		}
 	}
 	if n < 100 {
-		t.Fatalf("only %d unbuilt leaves ran; the table looks too small", n)
+		t.Fatalf("only %d coming-soon leaves ran; the table looks too small", n)
 	}
 }
 
-func TestNotBuiltForAPerson(t *testing.T) {
+func TestComingSoonForAPerson(t *testing.T) {
 	r := run(t, false, "blue", "project", "git", "check")
 	if r.code != 1 || r.stdout != "" {
 		t.Fatalf("got %+v", r)
 	}
-	for _, want := range []string{"NOT_BUILT", "not built yet"} {
+	for _, want := range []string{"COMING_SOON", "coming soon"} {
 		if !strings.Contains(r.stderr, want) {
 			t.Errorf("stderr %q does not contain %q", r.stderr, want)
 		}
@@ -172,7 +172,7 @@ func TestVersionNamesTheBuild(t *testing.T) {
 }
 
 // builtCommands are the commands that work: the ones help and the default
-// schema show. Every other command of the table answers NOT_BUILT.
+// schema show. Every other command of the table answers COMING_SOON.
 var builtCommands = []string{"update", "version", "schema", "blue check", "red check"}
 
 type schemaEntry struct {
@@ -197,7 +197,7 @@ func schema(t *testing.T, args ...string) []schemaEntry {
 }
 
 // The default schema lists the commands that work, each with its tier, and
-// nothing that answers NOT_BUILT.
+// nothing that answers COMING_SOON.
 func TestSchemaListsTheBuiltCommands(t *testing.T) {
 	var got []string
 	for _, c := range schema(t) {
@@ -218,11 +218,11 @@ func TestSchemaListsTheBuiltCommands(t *testing.T) {
 	}
 }
 
-// With --not-built it lists every command of the table, each marked built
+// With --coming-soon it lists every command of the table, each marked built
 // or not, with its tier.
-func TestSchemaNotBuiltListsEveryCommand(t *testing.T) {
+func TestSchemaComingSoonListsEveryCommand(t *testing.T) {
 	got := map[string]schemaEntry{}
-	for _, c := range schema(t, "--not-built") {
+	for _, c := range schema(t, "--coming-soon") {
 		got[c.Command] = c
 	}
 	if len(got) != len(Leaves()) {
@@ -237,12 +237,12 @@ func TestSchemaNotBuiltListsEveryCommand(t *testing.T) {
 			t.Errorf("%q: built = %v, want %v", l.Command(), c.Built, want)
 		}
 	}
-	text := run(t, false, "schema", "--not-built").stdout
-	if !strings.Contains(text, "credential token add") || !strings.Contains(text, "not built") {
-		t.Errorf("the text does not mark what is not built:\n%s", text)
+	text := run(t, false, "schema", "--coming-soon").stdout
+	if !strings.Contains(text, "credential token add") || !strings.Contains(text, "coming soon") {
+		t.Errorf("the text does not mark what is coming soon:\n%s", text)
 	}
-	if text := run(t, false, "schema").stdout; strings.Contains(text, "credential") || strings.Contains(text, "not built") {
-		t.Errorf("the default text lists what is not built:\n%s", text)
+	if text := run(t, false, "schema").stdout; strings.Contains(text, "credential") || strings.Contains(text, "coming soon") {
+		t.Errorf("the default text lists what is coming soon:\n%s", text)
 	}
 }
 
@@ -296,29 +296,29 @@ func TestHelpShowsOnlyWhatIsBuilt(t *testing.T) {
 			t.Errorf("%v: commands %q built %v, want %q and built", tt.args, h.Commands, h.Built, tt.want)
 		}
 	}
-	if text := run(t, false, "--help").stdout; strings.Contains(text, "credential") || !strings.Contains(text, "cops schema --not-built") {
+	if text := run(t, false, "--help").stdout; strings.Contains(text, "credential") || !strings.Contains(text, "cops schema --coming-soon") {
 		t.Errorf("person's help:\n%s", text)
 	}
 }
 
-// Help of a command, or of a group, that is not built says so and lists
+// Help of a command, or of a group, that is coming soon says so and lists
 // nothing under it.
-func TestHelpOfWhatIsNotBuiltSaysSo(t *testing.T) {
+func TestHelpOfWhatIsComingSoonSaysSo(t *testing.T) {
 	for _, args := range [][]string{
 		{"credential", "--help"}, {"blue", "project", "--help"}, {"blue", "project", "git", "-h"},
 		{"credential", "token", "add", "--help"}, {"blue", "project", "git", "check", "api", "--help"},
 	} {
 		h := help(t, args...)
 		if h.Built == nil || *h.Built || len(h.Commands) != 0 || len(h.Flags) != 0 {
-			t.Errorf("%v: %+v, want not built and nothing listed", args, h)
+			t.Errorf("%v: %+v, want coming soon and nothing listed", args, h)
 		}
 		r := run(t, false, args...)
-		if r.code != 0 || !strings.Contains(r.stdout, "not built yet") || strings.Contains(r.stdout, "commands:") {
+		if r.code != 0 || !strings.Contains(r.stdout, "coming soon") || strings.Contains(r.stdout, "commands:") {
 			t.Errorf("person %v: %+v", args, r)
 		}
 	}
 	if h := help(t, "credential", "token", "add", "--help"); h.Usage != "cops credential token add [NAME] [flags]" || h.Tier != "change" {
-		t.Errorf("leaf that is not built: %+v", h)
+		t.Errorf("leaf that is coming soon: %+v", h)
 	}
 }
 
@@ -332,8 +332,8 @@ func TestUsageErrorsNameOnlyBuiltWords(t *testing.T) {
 		{[]string{"nope"}, "choose one of update, version, schema, blue, red", "credential"},
 		{[]string{"blue", "nope"}, "choose one of check", "project"},
 		{[]string{"blue"}, "choose one of check", "project"},
-		{[]string{"credential"}, "not built yet", "password"},
-		{[]string{"blue", "project", "nope"}, "not built yet", "git"},
+		{[]string{"credential"}, "coming soon", "password"},
+		{[]string{"blue", "project", "nope"}, "coming soon", "git"},
 	} {
 		r := run(t, true, tt.args...)
 		e := decode(t, r.stdout)
@@ -347,7 +347,7 @@ func TestUsageErrorsNameOnlyBuiltWords(t *testing.T) {
 }
 
 // A command that is built says in help how it is called; a row for one
-// that is not built would be shown nowhere.
+// that is coming soon would be shown nowhere.
 func TestEveryBuiltCommandHasAUsage(t *testing.T) {
 	for k := range handlers {
 		if _, ok := usages[k]; !ok {
@@ -356,7 +356,7 @@ func TestEveryBuiltCommandHasAUsage(t *testing.T) {
 	}
 	for k := range usages {
 		if handlers[k] == nil {
-			t.Errorf("%+v has a usage row and is not built", k)
+			t.Errorf("%+v has a usage row and is coming soon", k)
 		}
 	}
 }
@@ -371,7 +371,7 @@ func TestHelpOfABuiltCommandNamesItsArgumentAndFlags(t *testing.T) {
 		{"blue check", "cops blue check [FOLDER] [flags]", []string{"--advisories", "--history", "--only", "--skip", "--timeout"}},
 		{"red check", "cops red check HOST [flags]", []string{"--only", "--skip", "--timeout"}},
 		{"update", "cops update [flags]", []string{"--data", "--timeout"}},
-		{"schema", "cops schema [flags]", []string{"--not-built"}},
+		{"schema", "cops schema [flags]", []string{"--coming-soon"}},
 		{"version", "cops version", nil},
 	} {
 		h := help(t, append(strings.Fields(tt.command), "--help")...)

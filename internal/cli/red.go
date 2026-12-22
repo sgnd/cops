@@ -13,8 +13,8 @@ import (
 
 // What a red check of a host covers, and what it will.
 var (
-	redKinds   = []finding.Kind{finding.KindService}
-	redPlanned = []finding.Kind{finding.KindWeb, finding.KindTLS}
+	redKinds      = []finding.Kind{finding.KindService}
+	redComingSoon = []finding.Kind{finding.KindWeb, finding.KindTLS}
 )
 
 // runRedCheck looks at one host from the outside. This machine itself may
@@ -26,7 +26,7 @@ func runRedCheck(c call) (Result, *out.Error) {
 	if uerr != nil {
 		return Result{}, uerr
 	}
-	kinds, leftOut, uerr := f.kinds(redKinds, redPlanned)
+	kinds, leftOut, uerr := f.kinds(redKinds, redComingSoon)
 	if uerr != nil {
 		return Result{}, uerr
 	}
@@ -46,7 +46,7 @@ func runRedCheck(c call) (Result, *out.Error) {
 			return Result{}, out.NeedsPerson("not confirmed, so nothing was sent")
 		}
 	}
-	return runCheck(TeamRed, host, false, f, kinds, leftOut, redPlanned, nil,
+	return runCheck(TeamRed, host, false, f, kinds, leftOut, redComingSoon, nil,
 		newExposure(exposure.Config{OnlyLoopback: own}))
 }
 

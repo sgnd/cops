@@ -32,7 +32,7 @@ type call struct {
 type handler func(c call) (Result, *out.Error)
 
 // handlers are the commands that are built. Every other leaf answers
-// NOT_BUILT until its row lands.
+// COMING_SOON until its row lands.
 var handlers = map[Key]handler{
 	{Verb: "version"}: runVersion,
 	{Verb: "schema"}:  runSchema,
@@ -49,10 +49,10 @@ var asksItself = map[Key]bool{
 	{Verb: "update"}:                true, // fetches data only; see runUpdate
 }
 
-func notBuilt(c call) (Result, *out.Error) {
-	return Result{}, out.Errf(out.ExitError, "NOT_BUILT",
-		"the command exists but is not built yet",
-		"%s is not built yet", c.leaf.Command())
+func comingSoon(c call) (Result, *out.Error) {
+	return Result{}, out.Errf(out.ExitError, "COMING_SOON",
+		"the command exists and is coming soon",
+		"%s is coming soon", c.leaf.Command())
 }
 
 // devVersion is the version of a build that had none stamped in.
@@ -80,36 +80,36 @@ type schemaCommand struct {
 
 // schemaFlags are the flags of schema.
 type schemaFlags struct {
-	set      *flag.FlagSet
-	notBuilt bool
+	set        *flag.FlagSet
+	comingSoon bool
 }
 
 func newSchemaFlags() *schemaFlags {
 	f := &schemaFlags{set: flag.NewFlagSet("schema", flag.ContinueOnError)}
 	f.set.SetOutput(io.Discard) // its messages repeat what was typed
-	f.set.BoolVar(&f.notBuilt, "not-built", false, "list the commands that are not built yet as well")
+	f.set.BoolVar(&f.comingSoon, "coming-soon", false, "list the commands that are coming soon as well")
 	return f
 }
 
-// runSchema lists the built commands with their tier, and with --not-built
+// runSchema lists the built commands with their tier, and with --coming-soon
 // every command of the table.
 func runSchema(c call) (Result, *out.Error) {
 	f := newSchemaFlags()
 	if err := f.set.Parse(c.rest); err != nil || f.set.NArg() > 0 {
-		return Result{}, out.Usage("schema takes --not-built")
+		return Result{}, out.Usage("schema takes --coming-soon")
 	}
 	cmds := []schemaCommand{}
 	var text strings.Builder
 	for _, l := range Leaves() {
 		built := c.built(l)
-		if !built && !f.notBuilt {
+		if !built && !f.comingSoon {
 			continue
 		}
 		tier := tierName(l.Key)
 		cmds = append(cmds, schemaCommand{l.Command(), l.Key.Scope, l.Key.Area, l.Key.Verb, tier, built})
 		mark := ""
 		if !built {
-			mark = "  (not built)"
+			mark = "  (coming soon)"
 		}
 		fmt.Fprintf(&text, "%-10s %s%s\n", tier, l.Command(), mark)
 	}

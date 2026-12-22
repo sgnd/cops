@@ -159,7 +159,7 @@ func TestReadmeCommandsSectionMatchesTheTable(t *testing.T) {
 
 // The roadmap lists every other top-level name of the table, the ones
 // under which nothing is built yet.
-func TestPlanListsTheCommandsNotBuilt(t *testing.T) {
+func TestPlanListsTheCommandsComingSoon(t *testing.T) {
 	var want []string
 	for _, w := range TopLevel() {
 		if !slices.Contains(tableRouter.shown(root), w) {
@@ -167,8 +167,8 @@ func TestPlanListsTheCommandsNotBuilt(t *testing.T) {
 		}
 	}
 	slices.Sort(want)
-	if got := sectionNames(t, "../../docs/plan.md", "Commands not built yet"); !slices.Equal(got, want) {
-		t.Errorf("docs/plan.md names %v, the table has %v not built", got, want)
+	if got := sectionNames(t, "../../docs/plan.md", "Commands coming soon"); !slices.Equal(got, want) {
+		t.Errorf("docs/plan.md names %v, the table has %v coming soon", got, want)
 	}
 }
 

@@ -56,10 +56,10 @@ type checkAnswer struct {
 		Policy      string
 		FailedRules []string `json:"failed_rules"`
 	}
-	Kinds    []struct{ Kind, Status, Reason string }
-	NotBuilt []string `json:"not_built"`
-	LeftOut  []string `json:"left_out"`
-	Findings []struct{ ID, Kind, Rule string }
+	Kinds      []struct{ Kind, Status, Reason string }
+	ComingSoon []string `json:"coming_soon"`
+	LeftOut    []string `json:"left_out"`
+	Findings   []struct{ ID, Kind, Rule string }
 }
 
 func check(t *testing.T, args ...string) (int, checkAnswer, string) {
@@ -89,8 +89,8 @@ func TestBlueCheckPassesACleanFolder(t *testing.T) {
 		t.Errorf("exit %d, answer %+v", code, a)
 	}
 	// What was not checked is said, not left out.
-	if !slices.Equal(a.NotBuilt, []string{"code", "package", "license"}) {
-		t.Errorf("not built = %v", a.NotBuilt)
+	if !slices.Equal(a.ComingSoon, []string{"code", "package", "license"}) {
+		t.Errorf("coming soon = %v", a.ComingSoon)
 	}
 }
 
@@ -143,8 +143,8 @@ func TestBlueCheckFailsWhenItLeftSomethingOut(t *testing.T) {
 	}
 }
 
-// A kind that is asked for and not built fails; it is not left out quietly.
-func TestAskingForAnUnbuiltKindFails(t *testing.T) {
+// A kind that is asked for and coming soon fails; it is not left out quietly.
+func TestAskingForAComingSoonKindFails(t *testing.T) {
 	code, a, _ := check(t, "blue", "check", "--only=code", tree(t, nil))
 	if code != out.ExitGateFailed || !slices.Contains(a.Gate.FailedRules, "kind-failed") {
 		t.Errorf("exit %d, gate %+v", code, a.Gate)
@@ -348,7 +348,7 @@ func TestASkippedKindFailsTheGate(t *testing.T) {
 // text and in the JSON, in the order of the team's kinds, each once. The
 // gate does not read it: a kind left out on purpose never fails it. A kind
 // that --only did not name is not named: the person said what to check. A
-// kind that is not built is not named either: it could not have been checked.
+// kind that is coming soon is not named either: it could not have been checked.
 func TestSkipNamesTheKindsLeftOut(t *testing.T) {
 	root := tree(t, map[string]string{"package-lock.json": `{"lockfileVersion":3,"packages":{"":{"name":"m"}}}` + "\n"})
 	for _, tt := range []struct {
@@ -364,9 +364,9 @@ func TestSkipNamesTheKindsLeftOut(t *testing.T) {
 		{"a kind named twice is named once", []string{"--only", "dependency,dependency,secret", "--skip", "dependency,dependency"}, []string{"dependency"}},
 		{"left out by --only", []string{"--only", "secret"}, nil},
 		{"--skip of a kind --only did not name", []string{"--only", "secret", "--skip", "dependency"}, nil},
-		// A kind that is not built could not have been checked: it is under
+		// A kind that is coming soon could not have been checked: it is under
 		// "not checked (coming soon)" and never here.
-		{"--skip of a kind that is not built", []string{"--only", "secret,code", "--skip", "code"}, nil},
+		{"--skip of a kind that is coming soon", []string{"--only", "secret,code", "--skip", "code"}, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			args := append([]string{"blue", "check", root}, tt.args...)
@@ -390,10 +390,10 @@ func TestSkipNamesTheKindsLeftOut(t *testing.T) {
 	if code != out.ExitOK || !a.Gate.Passed {
 		t.Errorf("exit %d, gate %+v", code, a.Gate)
 	}
-	// A kind that is not built is named once, under "not checked (coming soon)".
+	// A kind that is coming soon is named once, under "not checked (coming soon)".
 	_, a, stdout := check(t, "red", "check", "127.0.0.1", "--only", "service,web", "--skip", "web")
-	if len(a.LeftOut) != 0 || !slices.Contains(a.NotBuilt, "web") {
-		t.Errorf("red: left_out = %v, not_built = %v", a.LeftOut, a.NotBuilt)
+	if len(a.LeftOut) != 0 || !slices.Contains(a.ComingSoon, "web") {
+		t.Errorf("red: left_out = %v, coming_soon = %v", a.LeftOut, a.ComingSoon)
 	}
 	if !strings.Contains(stdout, `"left_out":[]`) {
 		t.Errorf("red: an empty left_out is not []: %s", stdout)
@@ -639,9 +639,9 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(b))
 }
 
-// The kinds that are not built are named as coming soon, in the words the release keeps.
+// The kinds that are coming soon are named so, in the words the release keeps.
 func TestTextNamesKindsComingSoon(t *testing.T) {
-	d := checkData{NotBuilt: []finding.Kind{finding.KindCode, finding.KindPackage, finding.KindLicense}}
+	d := checkData{ComingSoon: []finding.Kind{finding.KindCode, finding.KindPackage, finding.KindLicense}}
 	if want := "not checked (coming soon): code, package, license\n"; !strings.Contains(d.text(), want) {
 		t.Errorf("text = %q, want the line %q", d.text(), want)
 	}

@@ -91,7 +91,7 @@ func (r router) stopped(n *node, next, words []string) *out.Error {
 	unknown := len(next) > 0 && !strings.HasPrefix(next[0], "-")
 	choices := "choose one of " + strings.Join(r.shown(n), ", ")
 	if len(r.shown(n)) == 0 {
-		choices = "the commands under it are not built yet"
+		choices = "the commands under it are coming soon"
 	}
 	if unknown {
 		return out.Usage("unknown command: no such word after %q; %s", at, choices)

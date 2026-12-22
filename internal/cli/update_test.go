@@ -45,7 +45,7 @@ func TestUpdate(t *testing.T) {
 		t.Error("fetched")
 		return nil, nil
 	}
-	if e := decode(t, run(t, true, "update").stdout); e.Error == nil || e.Error.Code != "NOT_BUILT" {
+	if e := decode(t, run(t, true, "update").stdout); e.Error == nil || e.Error.Code != "COMING_SOON" {
 		t.Errorf("update = %+v", e)
 	}
 	for _, args := range [][]string{{"--data", "hunter2"}, {"--hunter2"}, {"--data", "--timeout", "0s"}} {
