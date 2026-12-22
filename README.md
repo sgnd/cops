@@ -2,7 +2,7 @@
 
 One local command line for DevSecOps, for people and AI agents.
 
-> **Status: before v1.0.0.** There is no release yet: the install line below installs the newest full release, from the first one on (a prerelease needs `COPS_VERSION`), and until then you build cops from source (see "Install"). "What works today" says what runs, and "What v1.0.0 keeps stable" what will not change. Where cops is going is in the [roadmap](docs/plan.md); the planned work is in the [issues](https://github.com/sgnd/cops/issues). This repository was named `oops` until 2026-12-14.
+> **Status: v1.0.0 is released.** The install line below installs the newest full release (a prerelease needs `COPS_VERSION`); you can still build cops from source (see "Install"). "What works today" says what runs, and "What v1.0.0 keeps stable" what will not change. Where cops is going is in the [roadmap](docs/plan.md); the planned work is in the [issues](https://github.com/sgnd/cops/issues). This repository was named `oops` until 2026-12-14.
 
 ## What it will do
 

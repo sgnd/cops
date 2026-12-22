@@ -20,7 +20,7 @@ You will be credited in the advisory unless you ask not to be.
 
 ## Supported versions
 
-Until 1.0.0, only the latest release is supported.
+From 1.0.0, the latest minor release of 1.x gets fixes.
 
 ## Scope
 
