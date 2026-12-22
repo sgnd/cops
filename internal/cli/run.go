@@ -58,7 +58,7 @@ func (r router) run(args []string, env Env) int {
 	h, ok := r.handlers[leaf.Key]
 	switch {
 	case !ok:
-		h = notBuilt
+		h = comingSoon
 	case tier > TierChange && !asksItself[leaf.Key]:
 		return emit(env, leaf.Command(), Result{}, out.NeedsPerson("%s needs a person, and cannot ask for one yet", leaf.Command()), start)
 	}

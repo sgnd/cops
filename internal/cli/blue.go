@@ -20,8 +20,8 @@ import (
 
 // What a blue check of a folder covers, and what it will.
 var (
-	blueKinds   = []finding.Kind{finding.KindSecret, finding.KindDependency, finding.KindIaC, finding.KindWorkflow}
-	bluePlanned = []finding.Kind{finding.KindCode, finding.KindPackage, finding.KindLicense}
+	blueKinds      = []finding.Kind{finding.KindSecret, finding.KindDependency, finding.KindIaC, finding.KindWorkflow}
+	blueComingSoon = []finding.Kind{finding.KindCode, finding.KindPackage, finding.KindLicense}
 )
 
 // blueFlags are the flags of every check, and two of the blue check's own.
@@ -46,7 +46,7 @@ func runBlueCheck(c call) (Result, *out.Error) {
 	if uerr != nil {
 		return Result{}, uerr
 	}
-	kinds, leftOut, uerr := f.kinds(blueKinds, bluePlanned)
+	kinds, leftOut, uerr := f.kinds(blueKinds, blueComingSoon)
 	if uerr != nil {
 		return Result{}, uerr
 	}
@@ -97,7 +97,7 @@ func runBlueCheck(c call) (Result, *out.Error) {
 			notes = append(notes, "dependency: a part of the advisory data is missing; run cops update --data")
 		}
 	}
-	return runCheck(TeamBlue, root, true, f.checkFlags, kinds, leftOut, bluePlanned, notes,
+	return runCheck(TeamBlue, root, true, f.checkFlags, kinds, leftOut, blueComingSoon, notes,
 		secret.New(secret.Config{Key: key, History: f.history}),
 		dependency.New(dep),
 		config.NewIaC(config.Config{}),

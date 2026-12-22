@@ -180,7 +180,7 @@ func TestErrorCodesAreTheContract(t *testing.T) {
 	got := map[string]string{
 		"USAGE":        code("nope"),
 		"NOT_FOUND":    code("blue", "check", filepath.Join(t.TempDir(), "missing")),
-		"NOT_BUILT":    code("credential", "list"),
+		"COMING_SOON":  code("credential", "list"),
 		"NEEDS_PERSON": code("red", "check", "example.com"),
 		"POLICY":       noTier(Leaf{Path: []string{"fake"}}).Code,
 		"HISTORY":      code("blue", "check", "--history", t.TempDir()),
@@ -194,7 +194,7 @@ func TestErrorCodesAreTheContract(t *testing.T) {
 	t.Setenv("COPS_HOME", "relative")
 	got["HOME"] = code("blue", "check", t.TempDir())
 
-	want := []string{"USAGE", "NOT_FOUND", "NOT_BUILT", "NEEDS_PERSON", "POLICY", "HISTORY", "HOME", "DATA", "INTERNAL"}
+	want := []string{"USAGE", "NOT_FOUND", "COMING_SOON", "NEEDS_PERSON", "POLICY", "HISTORY", "HOME", "DATA", "INTERNAL"}
 	for _, w := range want {
 		if got[w] != w {
 			t.Errorf("the case of %s gives %q", w, got[w])
@@ -265,7 +265,7 @@ func TestReadmeNamesTheFieldsOfAPlace(t *testing.T) {
 // The answer of schema keeps its fields. scope and area are left out for a
 // command that has none, so the run lists every command, and some have both.
 func TestSchemaAnswerKeepsItsFields(t *testing.T) {
-	keeps(t, shape(t, run(t, true, "schema", "--not-built").stdout), []string{
+	keeps(t, shape(t, run(t, true, "schema", "--coming-soon").stdout), []string{
 		"data.commands array", "data.commands[] object",
 		"data.commands[].command string", "data.commands[].scope string", "data.commands[].area string",
 		"data.commands[].verb string", "data.commands[].tier string", "data.commands[].built bool",

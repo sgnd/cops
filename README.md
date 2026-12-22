@@ -2,7 +2,7 @@
 
 One local command line for DevSecOps, for people and AI agents.
 
-> **Status: before v1.0.0.** There is no release yet: the install line below installs the newest full release, from the first one on (a prerelease needs `COPS_VERSION`), and until then you build cops from source (see "Install"). "What works today" says what runs, and "What v1.0.0 keeps stable" what will not change. Where cops is going is in the [roadmap](docs/plan.md); the planned work is in the [issues](https://github.com/sgnd/cops/issues). This repository was named `oops` until 2026-12-14.
+> **Status: before v1.0.0.** There is no release yet: the install line below installs the newest full release, from the first one on (a prerelease needs `COPS_VERSION`), and until then you build cops from source (see "Install"). "What works today" says what runs, and "What v1.0.0 keeps stable" what will not change. Where cops is going is in the [roadmap](docs/plan.md); the work that comes next is in the [issues](https://github.com/sgnd/cops/issues). This repository was named `oops` until 2026-12-14.
 
 ## What it will do
 
@@ -18,7 +18,7 @@ Every check belongs to one of two teams. The team is the first word of the comma
 | Touches someone's system | no: it reads files and settings | yes: it sends requests, so it needs permission for that target |
 | Who may start it | you or your AI agent | you. An agent may only check a target you gave permission for |
 
-| Team | Area | Finds | Formats and data it is planned to read |
+| Team | Area | Finds | Formats and data it reads, today or coming soon |
 |---|---|---|---|
 | Blue | Code and secrets | leaked credentials, insecure code, vulnerable or malicious packages | Gitleaks rule files, Semgrep rule syntax, OSV advisories |
 | Blue | Infrastructure, from the inside | CVEs in servers, images and clusters, weak server settings, misconfiguration | OSV and distribution advisories, Rego checks |
@@ -84,7 +84,7 @@ Both checks take `--only`, `--skip` and `--timeout`; the blue check also takes `
 - **Secrets in the git history** are checked with `--history`: every version of every file that a branch, a remote branch, a tag, the stash or a worktree still reaches. A secret taken out of a file is still in the commits before, and anyone with a clone can read it. The answer names the first commit that held it. cops reads the `.git` folder itself and does not run git, so nothing in the repository's settings runs. A part of the history that is not there, as in a shallow clone, fails the gate. So does a repository in a form cops does not read: SHA-256 names, refs kept in another form or folder, grafts, a submodule checked by itself, a bare or separate git folder. Not seen: commits that only the reflog knows, the text of commits and tags, submodules, and where links point. Without `--history` the answer of a check says that the history was not checked.
 - **GitLab CI** is read from `.gitlab-ci.yml` with the files of the repository it includes. Reported are a secret or all variables printed to the job log, a secret written in the file, `CI_DEBUG_TRACE`, the Docker socket, privileged containers, Docker in Docker, a download piped into a shell, images without a fixed version or digest, a deploy job that runs on any branch, and includes from a web address. Not seen, because they are not in the file: whether a runner is privileged, and whether a branch or a variable is protected. Not read: files of another project, components, files from a web address and files another job makes. Each of those has a finding, and a pipeline that holds nothing else fails the gate. So does an include of the repository that cannot be found. Templates of GitLab itself are not read and not mentioned.
 - **Red** opens one connection to each of a short list of ports and asks one harmless question; a port that gives no clear answer may get a second connection with the same question over TLS. It tries no login, reads no stored data and changes nothing. It looks at the usual port of each service, so a console behind a web server on port 443 is not found. A MySQL server counts each look as a connection error, so do not repeat it many times in a row. Your own machine needs no permission. For any other host a person types its name at the terminal to say the test is allowed; an AI agent gets `NEEDS_PERSON`. That stops an agent that runs cops as a program; it does not stop one that opens a terminal of its own and types the name.
-- Exit code 0 means the gate passed, 9 that it failed. It fails on any secret, on a finding of severity high or critical, on a finding no one rated, on a vulnerability known to be exploited, on a check that failed, on a check that had to leave something out (a lockfile it cannot read, a host that does not answer, a text file that has a NUL byte, text in UTF-32, a link out of the folder), and on a kind the run asked for and skipped. A kind left out with `--skip` or by `--only` was not asked for and does not fail it; the answer names a built kind left out with `--skip` (`left_out` in the JSON). A kind that is not built could not have been checked, so it is named under "not checked (coming soon)" only. A vulnerability whose advisory gives no severity is shown as `unrated`, never as medium, and fails the gate under its own rule, `severity-unrated`; malware is always critical.
+- Exit code 0 means the gate passed, 9 that it failed. It fails on any secret, on a finding of severity high or critical, on a finding no one rated, on a vulnerability known to be exploited, on a check that failed, on a check that had to leave something out (a lockfile it cannot read, a host that does not answer, a text file that has a NUL byte, text in UTF-32, a link out of the folder), and on a kind the run asked for and skipped. A kind left out with `--skip` or by `--only` was not asked for and does not fail it; the answer names a built kind left out with `--skip` (`left_out` in the JSON). A kind that is coming soon could not have been checked, so it is named under "not checked (coming soon)" only. A vulnerability whose advisory gives no severity is shown as `unrated`, never as medium, and fails the gate under its own rule, `severity-unrated`; malware is always critical.
 - cops keeps the key for the fingerprints of found secrets and the advisory data in `~/.cops` (or the folder `COPS_HOME` names).
 
 ## What cops reads beside the manifest, and when it says unresolved
@@ -135,7 +135,7 @@ A new file is used only when it arrived whole, can be read, and of every kind at
 | Teams | `blue` `red` |
 | Built-in | `update` `version` `schema` |
 
-The command table holds more commands, planned and not built yet. Each answers `NOT_BUILT` (exit 1), and help and `cops schema` leave it out; `cops schema --not-built` lists them all, and the [roadmap](docs/plan.md#commands-not-built-yet) names them. Plain synonym: `scan` for `check`.
+The command table holds more commands, coming soon. Each answers `COMING_SOON` (exit 1), and help and `cops schema` leave it out; `cops schema --coming-soon` lists them all, and the [roadmap](docs/plan.md#commands-coming-soon) names them. Plain synonym: `scan` for `check`.
 
 ## What v1.0.0 keeps stable
 
@@ -143,19 +143,19 @@ From v1.0.0 on, what this table names changes only by adding: a new command, fla
 
 | Part | What stays |
 |---|---|
-| Commands | `cops blue check [FOLDER]` with `--only`, `--skip`, `--history`, `--timeout` and `--advisories`; `cops red check HOST` with `--only`, `--skip` and `--timeout`; `cops update --data` with `--timeout`; `cops version`; `cops schema` with `--not-built`; `--help`, `-h` and `--version`; the synonym `scan` for `check`, so `cops blue scan` runs `cops blue check` |
+| Commands | `cops blue check [FOLDER]` with `--only`, `--skip`, `--history`, `--timeout` and `--advisories`; `cops red check HOST` with `--only`, `--skip` and `--timeout`; `cops update --data` with `--timeout`; `cops version`; `cops schema` with `--coming-soon`; `--help`, `-h` and `--version`; the synonym `scan` for `check`, so `cops blue scan` runs `cops blue check` |
 | The answer for a program | One JSON object on stdout when stdout is not a terminal, or when `COPS_AGENT=1` is set: `ok`, `command`, `data` or `error` (`code`, `message`, `hint`), and `meta` (`contract`, `version`, `duration_ms`) |
 | The data of a check | The fields with their types are listed in [`check-blue.golden`](internal/cli/testdata/check-blue.golden) and [`check-red.golden`](internal/cli/testdata/check-red.golden). A test holds one fixed run of each team to its list. A place in `locations[]` has `file`, `line`, `commit`, `package`, `version` and `url`, each left out where it does not apply |
 | The data of `cops schema` | `commands[]`, each with `command`, `scope`, `area`, `verb`, `tier` and `built`; `scope` and `area` are left out for a command that has none. The tiers are `read`, `change`, `protected`, `dangerous`, `safety` and `person` |
 | The data of `cops version` | `version` and `commit`: the tag and the commit a release was built from. A build from source without them has version `dev` and an empty commit |
 | The data of `cops update --data` | `files[]`, each with `name`, `source` and `entries`. When a file is not updated, the answer is the error `DATA` in place of data, and its message says why |
-| Exit codes | 0 passed, 1 error (`NOT_BUILT` too), 2 usage, 3 not found, 6 needs a person, 9 the gate failed. 7 (time out) and 8 (conflict) keep these meanings and are not returned yet |
-| Names in the answer | the kinds that `--only` and `--skip` take; the gate rules `kind-failed`, `kind-incomplete`, `kind-skipped`, `secret-found`, `severity-high`, `severity-unrated` and `known-exploited`; the count names of a kind; the statuses of a kind and of an engine `ok`, `failed` and `skipped`; the severity of a finding `critical`, `high`, `medium`, `low`, `info` and `unrated`; its confidence `high`, `medium` and `low`; its status `new`, `known`, `waived` and `fixed`; the error codes `USAGE`, `NOT_FOUND`, `NOT_BUILT`, `NEEDS_PERSON`, `POLICY`, `HISTORY`, `HOME`, `DATA` and `INTERNAL` |
+| Exit codes | 0 passed, 1 error (`COMING_SOON` too), 2 usage, 3 not found, 6 needs a person, 9 the gate failed. 7 (time out) and 8 (conflict) keep these meanings and are not returned yet |
+| Names in the answer | the kinds that `--only` and `--skip` take; the gate rules `kind-failed`, `kind-incomplete`, `kind-skipped`, `secret-found`, `severity-high`, `severity-unrated` and `known-exploited`; the count names of a kind; the statuses of a kind and of an engine `ok`, `failed` and `skipped`; the severity of a finding `critical`, `high`, `medium`, `low`, `info` and `unrated`; its confidence `high`, `medium` and `low`; its status `new`, `known`, `waived` and `fixed`; the error codes `USAGE`, `NOT_FOUND`, `COMING_SOON`, `NEEDS_PERSON`, `POLICY`, `HISTORY`, `HOME`, `DATA` and `INTERNAL` |
 | Files | the cops folder `~/.cops` (or the folder `COPS_HOME` names) and the advisory data that `cops update --data` writes in it |
 
 Experimental, and may change in any release:
 
-- every command that answers `NOT_BUILT`;
+- every command that answers `COMING_SOON`;
 - the names of the engines, in `engines[]` of a kind and of a finding: an engine may be renamed, split or replaced;
 - text for people: the text answer at a terminal, help, and in the JSON the `message` and `hint` of an error, the `notes`, the `reason` of a kind, and the `title` and `fix` of a finding. A program reads the codes and names above, not these texts;
 - the values of the fields of a finding that no check fills yet: `reachable` (`unknown`, or `yes` for a red finding), `first_seen`, `last_seen` and `owasp` (empty);

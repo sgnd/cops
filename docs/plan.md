@@ -1,6 +1,6 @@
 # Roadmap
 
-Where cops is going, what works today, and what comes next. The command line in this repository is free and open source. Each part below says whether it works today or is planned. There are no dates: a step is done when it works. The work is tracked in the [issues](https://github.com/sgnd/cops/issues).
+Where cops is going, what works today, and what comes next. The command line in this repository is free and open source. Each part below says whether it works today or is coming soon. There are no dates: a step is done when it works. The work is tracked in the [issues](https://github.com/sgnd/cops/issues).
 
 ## Goal
 
@@ -8,7 +8,7 @@ cops is one command line for the security of what you build and run. It is for d
 
 Many break-ins start with an old mistake: a key left in code or in the git history, a package with a known hole, a CI job with more power than it needs, an admin console that anyone on the internet can reach. cops looks for those mistakes before someone else does. The goal is one list of findings, one report and one pass or fail for all of it.
 
-cops is one scanner, written from scratch. It does not wrap or run other scanners. It is built to read the rule formats and data that security teams already use, so their rules and data keep working with it. Today it reads the public advisory data in the OSV format; reading the rule files of other tools is planned.
+cops is one scanner, written from scratch. It does not wrap or run other scanners. It is built to read the rule formats and data that security teams already use, so their rules and data keep working with it. Today it reads the public advisory data in the OSV format; reading the rule files of other tools is coming soon.
 
 Every check belongs to one of two teams:
 
@@ -23,10 +23,10 @@ A person and an AI agent use the same commands. An agent may run a check and rea
 |---|---|
 | Open source, for transparency | The command line is AGPL-3.0. Every check is code you can read. |
 | Self-hosted, for ownership | cops runs on your machine and keeps its data in `~/.cops`. |
-| Private, for protection | A blue check makes no network call. Your code and your findings stay on your machine unless you turn on AI (planned), and then only what you allow is sent. |
+| Private, for protection | A blue check makes no network call. Your code and your findings stay on your machine unless you turn on AI (coming soon), and then only what you allow is sent. |
 | Secure, for trust | A found secret's value is never printed or stored. A check that could not finish fails the gate. |
-| Cloud, for convenience | Planned: the paid plan runs checks on a schedule and keeps the history. It is optional. |
-| Commercial, for sustainability | A commercial licence for the command line is available on request. The paid plan (planned) is meant to pay for the work. |
+| Cloud, for convenience | Coming soon: the paid plan runs checks on a schedule and keeps the history. It is optional. |
+| Commercial, for sustainability | A commercial licence for the command line is available on request. The paid plan (coming soon) is meant to pay for the work. |
 
 ## Works today
 
@@ -38,24 +38,24 @@ A tag `vX.Y.Z` of a commit on main makes a release: the gate runs, then archives
 | `cops update --data` | Fetches the public advisory data that packages are looked up in: OSV, the list of vulnerabilities known to be exploited (CISA), and exploit scores (EPSS). It downloads whole files, so nobody learns which packages you have. |
 | `cops red check HOST` | Asks the services on a short list of ports of one host what they are, one harmless question each, and a second one over TLS where the first gets no clear answer. It reports the services that should not be reachable, above all those that answer without a login. It tries no login, reads no data and changes nothing. |
 | `cops version` | Prints the version of cops and the commit it was built from. A build from source without a version says it is a development build. |
-| `cops schema` | Lists the commands that work, with their safety tier. With `--not-built` it lists every command of the table, each marked built or not. |
+| `cops schema` | Lists the commands that work, with their safety tier. With `--coming-soon` it lists every command of the table, each marked built or not. |
 
 - For Rust, a `Cargo.toml` is covered by the `Cargo.lock` beside it, or, when it declares no `[workspace]` itself and names no workspace elsewhere, by the lock beside the nearest `Cargo.toml` above it that declares `[workspace]` without `exclude`; any other `Cargo.toml` is not checked and fails the gate.
 - In a `Cargo.lock`, a crate counts as one of crates.io only by the two sources Cargo writes for it; any other source that names the crates.io index, and a source of a kind Cargo does not write, fails the gate.
 - A blue check makes no network call. Without advisory data on the machine it fetches none: the package check is skipped, and the gate fails and says how to get the data.
 - A red check of your own machine runs at once. For any other host, a person types the host name at the terminal to say the test is allowed. A program that runs cops gets `NEEDS_PERSON`, and nothing is sent.
 - The answer is one pass or fail: exit code 0 means passed, 9 failed. The gate fails on any secret, on a finding of severity high or critical, on a finding no one rated, on a vulnerability known to be exploited, and on a kind that was asked for and could not be checked in full. A check that did not finish is never reported as clean.
-- A person at a terminal gets text; a program gets one JSON answer. The answer lists each kind it was asked to check, with how it went, the kinds left out with `--skip`, and the kinds that are not built yet.
+- A person at a terminal gets text; a program gets one JSON answer. The answer lists each kind it was asked to check, with how it went, the kinds left out with `--skip`, and the kinds that are coming soon.
 - The value of a found secret is never printed or stored. The finding holds its kind, its place and a keyed fingerprint.
 - A finding comes with a fix in words, such as the version to upgrade to. When the advisory lists no fixed version, the finding says so.
-- Every other command of the command table already has its safety tier, and answers `NOT_BUILT` until it is built (see "Commands not built yet"). The tier says what an agent may do: writing a waiver, for example, is for a person only.
+- Every other command of the command table already has its safety tier, and answers `COMING_SOON` until it is built (see "Commands coming soon"). The tier says what an agent may do: writing a waiver, for example, is for a person only.
 - What v1.0.0 will keep stable, and what is experimental, is in the [README](../README.md#what-v100-keeps-stable).
 
 What each check reads, and when it says it could not tell, is in the [README](../README.md#what-works-today).
 
-## Commands not built yet
+## Commands coming soon
 
-The command table holds more commands than work today. Each has its safety tier, answers `NOT_BUILT` (exit 1) until it is built, is left out of help and of `cops schema`, and is not part of what v1.0.0 keeps stable. `cops schema --not-built` lists them all.
+The command table holds more commands than work today. Each has its safety tier, answers `COMING_SOON` (exit 1) until it is built, is left out of help and of `cops schema`, and is not part of what v1.0.0 keeps stable. `cops schema --coming-soon` lists them all.
 
 | Group | Names |
 |---|---|
@@ -64,7 +64,7 @@ The command table holds more commands than work today. Each has its safety tier,
 | Across teams | `export` `import` `status` |
 | About cops | `agent` `audit` `doctor` |
 
-Under the two teams, only `check` is built. The blue team also has the types project, image, cloud and cluster, and the red team has site; their commands answer `NOT_BUILT` too. Plain synonyms: `ls` for `list`, `rm` for `remove`.
+Under the two teams, only `check` is built. The blue team also has the types project, image, cloud and cluster, and the red team has site; their commands answer `COMING_SOON` too. Plain synonyms: `ls` for `list`, `rm` for `remove`.
 
 ## Comes next
 
@@ -141,7 +141,7 @@ It never tests a system without permission.
 
 ## Paid plan
 
-The command line stays open source and complete on its own: no check needs an account or the paid plan. The paid plan adds what needs a server or a phone. It is planned, not built, and lives in separate, private repositories.
+The command line stays open source and complete on its own: no check needs an account or the paid plan. The paid plan adds what needs a server or a phone. It is coming soon, and lives in separate, private repositories.
 
 | What it adds | Where |
 |---|---|

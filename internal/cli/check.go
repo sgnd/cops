@@ -70,10 +70,10 @@ func (f *checkFlags) parse(rest []string) (string, *out.Error) {
 // kinds are the kinds to check out of those the team has, after --only and
 // --skip, each once. leftOut are the built kinds that --only named (or the
 // default named) and --skip took out, in the order of the team's kinds. A
-// kind of the team that is not built may be named: it then fails the run, as
+// kind of the team that is coming soon may be named: it then fails the run, as
 // it was asked for and not checked; --skip takes it out, and it is then
 // named under "not checked (coming soon)" only.
-func (f *checkFlags) kinds(built, planned []finding.Kind) (ks, leftOut []finding.Kind, _ *out.Error) {
+func (f *checkFlags) kinds(built, comingSoon []finding.Kind) (ks, leftOut []finding.Kind, _ *out.Error) {
 	has := func(ks []finding.Kind, k finding.Kind) bool {
 		for _, x := range ks {
 			if x == k {
@@ -89,8 +89,8 @@ func (f *checkFlags) kinds(built, planned []finding.Kind) (ks, leftOut []finding
 		}
 		for _, w := range strings.Split(list, ",") {
 			k, err := finding.ParseKind(strings.TrimSpace(w))
-			if err != nil || !has(built, k) && !has(planned, k) {
-				return nil, out.Usage("%s names a kind this team does not check; the kinds are %s", flagName, join(append(append([]finding.Kind{}, built...), planned...)))
+			if err != nil || !has(built, k) && !has(comingSoon, k) {
+				return nil, out.Usage("%s names a kind this team does not check; the kinds are %s", flagName, join(append(append([]finding.Kind{}, built...), comingSoon...)))
 			}
 			if !has(ks, k) {
 				ks = append(ks, k)
@@ -114,7 +114,7 @@ func (f *checkFlags) kinds(built, planned []finding.Kind) (ks, leftOut []finding
 			ks = append(ks, k)
 		}
 	}
-	// A kind that is not built could not have been checked, so it is not
+	// A kind that is coming soon could not have been checked, so it is not
 	// left out: the answer names it under "not checked (coming soon)".
 	leftOut = []finding.Kind{}
 	for _, k := range built {
@@ -139,19 +139,19 @@ func join(ks []finding.Kind) string {
 // checkData is what a check answers. Its JSON is part of the output
 // contract; fields are only added.
 type checkData struct {
-	Team     string              `json:"team"`
-	Gate     gate.Verdict        `json:"gate"`
-	Kinds    []engine.KindReport `json:"kinds"`     // the kinds that were asked for
-	NotBuilt []finding.Kind      `json:"not_built"` // kinds of the team cops cannot check yet
-	Findings []finding.Finding   `json:"findings"`
-	Notes    []string            `json:"notes"`    // what to do about what was not checked
-	LeftOut  []finding.Kind      `json:"left_out"` // kinds the person left out with --skip; the gate does not read them
+	Team       string              `json:"team"`
+	Gate       gate.Verdict        `json:"gate"`
+	Kinds      []engine.KindReport `json:"kinds"`       // the kinds that were asked for
+	ComingSoon []finding.Kind      `json:"coming_soon"` // kinds of the team cops cannot check yet
+	Findings   []finding.Finding   `json:"findings"`
+	Notes      []string            `json:"notes"`    // what to do about what was not checked
+	LeftOut    []finding.Kind      `json:"left_out"` // kinds the person left out with --skip; the gate does not read them
 }
 
 // runCheck runs the engines over root and judges the report. kinds are the
-// kinds to check, leftOut the kinds --skip took out, planned the kinds the
+// kinds to check, leftOut the kinds --skip took out, comingSoon the kinds the
 // team will check.
-func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, planned []finding.Kind, notes []string, engines ...engine.Engine) (Result, *out.Error) {
+func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, comingSoon []finding.Kind, notes []string, engines ...engine.Engine) (Result, *out.Error) {
 	r, err := engine.New(0, engines...)
 	if err != nil {
 		return Result{}, internalErr(err)
@@ -160,7 +160,7 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, pl
 	if err != nil {
 		return Result{}, internalErr(err)
 	}
-	d := checkData{Team: team, NotBuilt: planned, Findings: rep.Findings, Notes: append([]string{}, notes...), LeftOut: leftOut}
+	d := checkData{Team: team, ComingSoon: comingSoon, Findings: rep.Findings, Notes: append([]string{}, notes...), LeftOut: leftOut}
 	history := f.set.Lookup("history") != nil && f.set.Lookup("history").Value.String() == "true"
 	d.Gate = gate.Default(rep)
 	for _, k := range rep.Kinds {
@@ -252,8 +252,8 @@ func (d checkData) text() string {
 	if len(d.LeftOut) > 0 {
 		fmt.Fprintf(&b, "not checked, left out with --skip: %s\n", join(d.LeftOut))
 	}
-	if len(d.NotBuilt) > 0 {
-		fmt.Fprintf(&b, "not checked (coming soon): %s\n", join(d.NotBuilt))
+	if len(d.ComingSoon) > 0 {
+		fmt.Fprintf(&b, "not checked (coming soon): %s\n", join(d.ComingSoon))
 	}
 	return b.String()
 }
