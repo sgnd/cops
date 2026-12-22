@@ -1,5 +1,5 @@
 # The test gate. CI runs exactly this target.
-.PHONY: gate fmt-check vet test build notices notices-check dist
+.PHONY: gate fmt-check vet test build notices notices-check dist budget
 
 gate: fmt-check vet test build notices-check
 
@@ -49,3 +49,10 @@ dist:
 	  else tar -czf dist/$$name.tar.gz -C dist/$$name .; fi && rm -rf dist/$$name || exit 1; \
 	done
 	cd dist && { sha256sum cops_* 2>/dev/null || shasum -a 256 cops_*; } > checksums.txt
+
+# The size budget of the release archives (cmd/cops/budget_test.go): the
+# archives of every system are built, then held to the bound. The builds are
+# slow, so it is not part of make gate; CI runs it on every pull request.
+budget:
+	$(MAKE) dist VERSION=v0.0.0
+	COPS_DIST="$(CURDIR)/dist" go test -count=1 -run '^TestReleaseArchivesStayUnderBudget$$' ./cmd/cops

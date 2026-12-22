@@ -14,6 +14,8 @@ make gate
 
 The gate runs gofmt, `go vet`, the tests with the race detector, the build, and the notices and licence check. CI runs the same target, and the tests with the race detector on Linux, macOS and Windows.
 
+Two tests hold budgets, in `cmd/cops/budget_test.go`. `cops version` must start within a bound; it runs with the other tests, and `go test -short` skips it. Each release archive must stay under a size bound; that test needs the archives, so it runs only with `make budget`, which builds them with `make dist` and sets `COPS_DIST` to their folder. CI runs `make budget` too. A change that breaks a budget moves the bound in the same pull request, with the new measurement and the reason.
+
 ## Rules
 
 - Write the test first. A change without a test that fails before it and passes after it will be asked for one.

@@ -22,6 +22,8 @@ jobs:
           go-version-file: go.mod
       - name: Gate (gofmt, vet, test, build, notices and licence check)
         run: make gate
+      - name: Budget (size of each release archive)
+        run: make budget
 
   # The unit and integration tests on each system cops is released for, so
   # paths, line ends and file modes of macOS and Windows are tested too.

@@ -249,10 +249,15 @@ func TestRedCheckOfThisMachine(t *testing.T) {
 }
 
 func TestParseHost(t *testing.T) {
+	// A name is at most 253 characters, without the dot at its end.
+	label := strings.Repeat("a", 63)
+	name253 := label + "." + label + "." + label + "." + strings.Repeat("b", 61)
+	name254 := name253 + "b"
 	for _, tt := range []struct {
 		in, host string
 		own, ok  bool
 	}{
+		{name253, name253, false, true}, {name253 + ".", name253, false, true}, {name254, "", false, false},
 		{"localhost", "localhost", true, true}, {"127.0.0.1", "127.0.0.1", true, true},
 		{"::1", "::1", true, true}, {"::ffff:127.0.0.1", "127.0.0.1", true, true},
 		{"App.Example.com.", "app.example.com", false, true}, {"203.0.113.7", "203.0.113.7", false, true},

@@ -68,14 +68,7 @@ func TestStampedBuildNamesItsVersionAndCommit(t *testing.T) {
 		t.Skip("builds cops")
 	}
 	const sha = "0123456789abcdef0123456789abcdef01234567"
-	bin := filepath.Join(t.TempDir(), "cops")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
-	build := exec.Command("go", "build", "-trimpath", "-ldflags", "-X main.version=v9.8.7 -X main.commit="+sha, "-o", bin, ".")
-	if b, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, b)
-	}
+	bin := buildCops(t, "-X main.version=v9.8.7 -X main.commit="+sha)
 	got, err := exec.Command(bin, "version").Output()
 	if err != nil {
 		t.Fatalf("cops version: %v", err)
@@ -86,4 +79,19 @@ func TestStampedBuildNamesItsVersionAndCommit(t *testing.T) {
 	if err := json.Unmarshal(got, &e); err != nil || e.Data.Version != "v9.8.7" || e.Data.Commit != sha {
 		t.Fatalf("cops version = %q, want version v9.8.7 and commit %s", got, sha)
 	}
+}
+
+// buildCops builds cops into a temporary folder with the given -ldflags, as
+// the release workflow builds it, and returns the path of the binary.
+func buildCops(t *testing.T, ldflags string) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "cops")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	build := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", bin, ".")
+	if b, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, b)
+	}
+	return bin
 }

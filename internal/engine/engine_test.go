@@ -473,6 +473,26 @@ func TestMergeErrorFailsBothEngines(t *testing.T) {
 	}
 }
 
+// Which of two clashing findings of one engine stays does not hang on the
+// order the engine gave them in: they are merged by ID and rule.
+func TestAClashInOneEngineKeepsTheSameFinding(t *testing.T) {
+	fa := secretOf(t, "a", "a.env")
+	fb := fa
+	fb.Rule = "gh-token" // same ID, another rule: Merge refuses it
+	fb.Title = "secret found by rule gh-token"
+	for _, order := range [][]finding.Finding{{fa, fb}, {fb, fa}} {
+		a := newFake("a", finding.KindSecret)
+		a.findings = order
+		rep := run(t, mustNew(t, 1, a), only(finding.KindSecret))
+		if kr := kindOf(t, rep, finding.KindSecret); kr.Status != StatusFailed || kr.Reason != ReasonMerge {
+			t.Errorf("rules %s, %s: secret = %s %q, want failed merge", order[0].Rule, order[1].Rule, kr.Status, kr.Reason)
+		}
+		if len(rep.Findings) != 1 || rep.Findings[0].Rule != fa.Rule {
+			t.Errorf("rules %s, %s: findings = %v, want the %s one", order[0].Rule, order[1].Rule, rep.Findings, fa.Rule)
+		}
+	}
+}
+
 func findingByID(rep Report, id string) (finding.Finding, bool) {
 	for _, f := range rep.Findings {
 		if f.ID == id {
