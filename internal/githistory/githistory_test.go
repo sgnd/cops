@@ -683,3 +683,191 @@ func within(t *testing.T, name string, fn func()) {
 		t.Errorf("%s took %v", name, d)
 	}
 }
+
+// A .git folder that cannot be opened is no place to read.
+func TestAGitFolderThatCannotBeOpenedIsRefused(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("a folder mode stops neither Windows nor root")
+	}
+	dir := newRepo(t)
+	dotgit := filepath.Join(dir, ".git")
+	if err := os.Chmod(dotgit, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dotgit, 0o755) })
+	if _, err := Open(dir); !errors.Is(err, ErrPlace) {
+		t.Errorf("%v, want ErrPlace", err)
+	}
+}
+
+// worktree adds a worktree to a new repository and returns its folder and
+// the folder in .git/worktrees that holds its HEAD.
+func worktree(t *testing.T) (dir, own string) {
+	t.Helper()
+	repo := newRepo(t)
+	write(t, repo, "f", "x")
+	save(t, repo, "one")
+	dir = filepath.Join(t.TempDir(), "other")
+	git(t, repo, "worktree", "add", "-q", "--detach", dir)
+	return dir, git(t, dir, "rev-parse", "--absolute-git-dir")
+}
+
+// padded is the line s with blanks after it, n bytes in all. The blanks are
+// trimmed off where the line is read.
+func padded(s string, n int) string {
+	return s + strings.Repeat(" ", n-len(s)-1) + "\n"
+}
+
+func opens(t *testing.T, dir string) error {
+	t.Helper()
+	r, err := Open(dir)
+	if err == nil {
+		r.Close()
+	}
+	return err
+}
+
+// The .git file of a worktree and the gitdir file it leads to are read up
+// to 4096 bytes; one byte more is refused, also when it is only blanks.
+func TestWorktreeFilesAreReadUpToTheirBound(t *testing.T) {
+	for _, n := range []int{4096, 4097} {
+		dir, own := worktree(t)
+		write(t, dir, ".git", padded("gitdir: "+own, n))
+		if err := opens(t, dir); (n == 4096) != (err == nil) || err != nil && !errors.Is(err, ErrPlace) {
+			t.Errorf(".git of %d bytes: %v", n, err)
+		}
+		dir, own = worktree(t)
+		write(t, own, "gitdir", padded(filepath.Join(dir, ".git"), n))
+		if err := opens(t, dir); (n == 4096) != (err == nil) || err != nil && !errors.Is(err, ErrPlace) {
+			t.Errorf("gitdir of %d bytes: %v", n, err)
+		}
+	}
+}
+
+// Each folder a worktree names must be there.
+func TestAWorktreeFolderThatIsNotThereIsRefused(t *testing.T) {
+	gone := t.TempDir()
+	write(t, gone, ".git", "gitdir: no-such-folder\n")
+	if err := opens(t, gone); !errors.Is(err, ErrPlace) {
+		t.Errorf("its own folder: %v, want ErrPlace", err)
+	}
+	dir, own := worktree(t)
+	write(t, own, "commondir", "no-such-folder\n")
+	if err := opens(t, dir); !errors.Is(err, ErrPlace) {
+		t.Errorf("the shared folder: %v, want ErrPlace", err)
+	}
+}
+
+// A worktree folder without commondir is refused, also when a link makes
+// it list itself as a worktree of its own.
+func TestAWorktreeWithoutCommondirIsRefused(t *testing.T) {
+	dir, own := worktree(t)
+	if err := os.Remove(filepath.Join(own, "commondir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(own, "worktrees"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("..", filepath.Join(own, "worktrees", filepath.Base(own))); err != nil {
+		t.Skip("no links here:", err)
+	}
+	if err := opens(t, dir); !errors.Is(err, ErrPlace) {
+		t.Errorf("%v, want ErrPlace", err)
+	}
+}
+
+// HEAD and the settings are read only as plain files: a link is damage,
+// even to a good HEAD beside it.
+func TestALinkedHeadIsRefused(t *testing.T) {
+	dir := newRepo(t)
+	head := filepath.Join(dir, ".git", "HEAD")
+	if err := os.Rename(head, head+"2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("HEAD2", head); err != nil {
+		t.Skip("no links here:", err)
+	}
+	if err := opens(t, dir); !errors.Is(err, ErrDamaged) {
+		t.Errorf("%v, want ErrDamaged", err)
+	}
+}
+
+// A settings file of exactly the bound is read to its last byte: zeros,
+// then the word that refuses the repository.
+func TestASettingsFileOfTheBoundIsReadWhole(t *testing.T) {
+	dir := newRepo(t)
+	const word = "refstorage"
+	config := filepath.Join(dir, ".git", "config")
+	if err := os.Truncate(config, maxSmall-int64(len(word))); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(config, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(word); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := opens(t, dir); !errors.Is(err, ErrFormat) {
+		t.Errorf("%v, want ErrFormat from the word at the end", err)
+	}
+}
+
+// A HEAD past the bound is too large, not damaged. Truncate makes the file
+// without writing its bytes.
+func TestAHeadPastTheBoundIsTooLarge(t *testing.T) {
+	dir := newRepo(t)
+	if err := os.Truncate(filepath.Join(dir, ".git", "HEAD"), maxSmall+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("%v, want ErrTooLarge", err)
+	}
+}
+
+// A refused repository leaves no file open: cops may open many in a run.
+func TestARefusedRepositoryLeavesNoFileOpen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("open files are counted in /dev/fd")
+	}
+	for name, build := range map[string]func(dir string){
+		"a worktree without its files": func(dir string) {
+			write(t, dir, ".git", "gitdir: x\n")
+			write(t, dir, "x/HEAD", "ref: refs/heads/main\n")
+		},
+		"commondir": func(dir string) {
+			write(t, dir, ".git/HEAD", "ref: refs/heads/main\n")
+			write(t, dir, ".git/commondir", "..\n")
+		},
+		"a bad HEAD": func(dir string) { write(t, dir, ".git/HEAD", "main\n") },
+		"refs kept elsewhere": func(dir string) {
+			write(t, dir, ".git/HEAD", "ref: refs/heads/main\n")
+			write(t, dir, ".git/config", "[extensions]\n\trefStorage = reftable\n")
+		},
+	} {
+		dir := t.TempDir()
+		build(dir)
+		before := openFiles(t)
+		for range 20 {
+			if r, err := Open(dir); err == nil {
+				r.Close()
+				t.Fatalf("%s: opened", name)
+			}
+		}
+		if after := openFiles(t); after > before {
+			t.Errorf("%s: %d files open after 20 refusals, %d before", name, after, before)
+		}
+	}
+}
+
+func openFiles(t *testing.T) int {
+	t.Helper()
+	fds, err := os.ReadDir("/dev/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(fds)
+}

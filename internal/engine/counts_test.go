@@ -223,6 +223,35 @@ func TestCappedPlacesAreCounted(t *testing.T) {
 	}
 }
 
+// Only the engines that reported a capped finding count it capped, also
+// when findings without a cap come first in the list and when another
+// engine of the kind reported other findings.
+func TestCappedCountsOnlyTheEnginesThatReportedIt(t *testing.T) {
+	id, err := finding.ID(finding.KindDependency, "GHSA-high-fake-fake", "go.sum", "fake")
+	if err != nil {
+		t.Fatal(err)
+	}
+	high := func(name string) finding.Finding {
+		return finding.Finding{ID: id, Kind: finding.KindDependency, Rule: "GHSA-high-fake-fake", Severity: finding.SeverityHigh,
+			Confidence: finding.ConfidenceHigh, Engines: []string{name}, Status: finding.StatusNew,
+			Locations: []finding.Location{{File: "go.sum", Line: 1}}}
+	}
+	a := newFake("a", finding.KindDependency)
+	capped := manyPlaces(t, "a", 1, finding.MaxLocations)
+	capped.MoreLocations = 1
+	a.findings = []finding.Finding{high("a"), capped}
+	b := newFake("b", finding.KindDependency)
+	b.findings = []finding.Finding{high("b")}
+	rep := run(t, mustNew(t, 2, a, b), only(finding.KindDependency))
+	kr := kindOf(t, rep, finding.KindDependency)
+	if len(rep.Findings) != 2 || rep.Findings[0].ID != id || rep.Findings[1].MoreLocations != 1 {
+		t.Fatalf("findings = %v, want the high one first, then the capped one", rep.Findings)
+	}
+	if kr.Counts[CountCapped] != 1 || kr.Engines[0].Counts[CountCapped] != 1 || kr.Engines[1].Counts[CountCapped] != 0 {
+		t.Errorf("capped: kind %d, a %d, b %d; want 1, 1, 0", kr.Counts[CountCapped], kr.Engines[0].Counts[CountCapped], kr.Engines[1].Counts[CountCapped])
+	}
+}
+
 // The count names and the statuses of a kind are part of the output
 // contract: a script reads them in data.kinds. A count is only added; a
 // rename or a removal waits for a new major version.
