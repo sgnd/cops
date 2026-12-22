@@ -30,7 +30,7 @@ A person and an AI agent use the same commands. An agent may run a check and rea
 
 ## Works today
 
-A tag `vX.Y.Z` of a commit on main makes a release: the gate runs, then archives for macOS, Linux and Windows are built from the tagged commit and each is run on its own system, with `checksums.txt` and a build provenance attestation for each archive, and `install.sh` installs them (README, "Install"). There is no release yet; until the first one you build cops from source with Go and `make build`; the program is `bin/cops`.
+A tag `vX.Y.Z` of a commit on main makes a release: the gate runs, then archives for macOS, Linux and Windows are built from the tagged commit and each is run on its own system, with `checksums.txt` and a build provenance attestation for each archive, and `install.sh` installs them (README, "Install"). Releases exist, and you can still build cops from source with Go and `make build`; the program is `bin/cops`.
 
 | Command | What it does today |
 |---|---|
@@ -49,7 +49,7 @@ A tag `vX.Y.Z` of a commit on main makes a release: the gate runs, then archives
 - The value of a found secret is never printed or stored. The finding holds its kind, its place and a keyed fingerprint.
 - A finding comes with a fix in words, such as the version to upgrade to. When the advisory lists no fixed version, the finding says so.
 - Every other command of the command table already has its safety tier, and answers `NOT_BUILT` until it is built (see "Commands not built yet"). The tier says what an agent may do: writing a waiver, for example, is for a person only.
-- What v1.0.0 will keep stable, and what is experimental, is in the [README](../README.md#what-v100-keeps-stable).
+- What v1.0.0 keeps stable, and what is experimental, is in the [README](../README.md#what-v100-keeps-stable).
 
 What each check reads, and when it says it could not tell, is in the [README](../README.md#what-works-today).
 
@@ -83,7 +83,7 @@ Old keys and open services are what attackers try first.
 - Proof on every finding: each one says whether it was proven, only seen, or is likely, and how to repeat it. Only a check of cops, which runs without AI, can mark a finding proven.
 - Reports in the formats other tools read: SARIF, Markdown for a pull request comment, HTML, and a list of your packages (SBOM) as CycloneDX or SPDX.
 - Git hooks and CI: a check of staged files before each commit, a gate on what a change touched before each push, and a recipe to copy for GitHub and GitLab.
-- The first release, v1.0.0: one file to download, with no Go and no build. The release path in "Works today" makes it from a tag. Packages for Homebrew, apt and rpm, and winget come after it.
+- Released in v1.0.0: one file to download, with no Go and no build. The release path in "Works today" makes it from a tag. Packages for Homebrew, apt and rpm, and winget come after it.
 - A public score at each release: the same deliberately weak applications and repositories every time, with what cops found, what it missed, its false alarms and the time it took. The misses are published too.
 
 ### 3. Servers and signs of a break-in
