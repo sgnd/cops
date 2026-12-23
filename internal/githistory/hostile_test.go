@@ -410,17 +410,34 @@ func TestRefsWithTwoMeaningsAreRefused(t *testing.T) {
 	}
 }
 
-// An entry that stays, as a submodule does, is looked up once.
+// An entry that stays, as a submodule does, is looked up once, not once per
+// occurrence. A tree of 200,000 identical submodule entries must resolve the
+// submodule object a single time; a count through the read seam proves it,
+// where a wall-clock limit flaked under the race detector (#114).
 func TestASubmoduleIsLookedUpOnce(t *testing.T) {
 	dir := made(t)
 	big := bytes.Repeat(entryOf("160000", "m", hash{1}), 200_000)
 	point(t, dir, put(t, dir, "commit", commitOf(put(t, dir, "tree", big))))
-	start := time.Now()
-	if _, st := each(t, dir); st.Submodules != 1 {
-		t.Errorf("%+v", st)
+	r, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("took %v", d)
+	defer r.Close()
+	var lookups int
+	r.probe = func(id hash) {
+		if id == (hash{1}) {
+			lookups++
+		}
+	}
+	st, err := r.Each(context.Background(), nil, func(Version) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lookups != 1 {
+		t.Errorf("submodule looked up %d times, want 1", lookups)
+	}
+	if st.Submodules != 1 {
+		t.Errorf("%+v", st)
 	}
 }
 

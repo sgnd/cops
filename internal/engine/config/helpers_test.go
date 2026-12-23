@@ -6,9 +6,44 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sgnd/cops/internal/finding"
 )
+
+// linearIn fails when quadrupling the input quadruples the cost by far more
+// than four. Linear work grows about 4x, quadratic about 16x, so 8x is the
+// line between them. The ratio of two runs in one process cancels the
+// constant slowdown of a slow machine or the race detector, which a flat
+// wall-clock limit in seconds cannot (see #114). build makes the input at a
+// size; run does the work under test, at n and at 4n. Each size is the best
+// of five runs, to drop the jitter of a single timing. A wide absolute limit
+// stays only to stop a true hang, never as the real check.
+func linearIn(t *testing.T, n int, build func(int) string, run func(string)) {
+	t.Helper()
+	cost := func(size int) time.Duration {
+		src := build(size)
+		best := time.Hour
+		for range 5 {
+			start := time.Now()
+			run(src)
+			if d := time.Since(start); d < best {
+				best = d
+			}
+		}
+		if best > 30*time.Second { // hang-stop, not the real check
+			t.Fatalf("size %d took %v: did it stop?", size, best)
+		}
+		return best
+	}
+	small, large := cost(n), cost(4*n)
+	if small < time.Microsecond {
+		small = time.Microsecond // a floor, so sub-microsecond noise is not a ratio
+	}
+	if r := float64(large) / float64(small); r > 8 {
+		t.Errorf("4x the input cost %.1fx the time (%v then %v); linear is ~4x, quadratic ~16x", r, small, large)
+	}
+}
 
 // write puts content at root/rel, making the folders.
 func write(t *testing.T, root, rel, content string) {
