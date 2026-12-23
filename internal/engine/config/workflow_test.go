@@ -268,21 +268,24 @@ func TestWorkflowAnchorsAreFollowed(t *testing.T) {
 	}
 }
 
-// Parsing a workflow is linear in the size of the file: four times the
-// brackets, or four times the run text, costs about four times as much, not
-// sixteen. This is the real quadratic guard, in place of the flat wall-clock
-// limits that under the race detector on a slow runner passed a quadratic
-// parse as readily as a linear one (#114).
+// Parsing a workflow takes a number of steps linear in the size of the file:
+// four times the run text, or four times the sequence items, is about four
+// times the steps, not sixteen. The byte scan (tooDeep) and the node walk
+// (convert) are counted, so the ratio is an exact integer on every platform,
+// in place of a wall-clock limit whose base fell below the Windows timer and
+// gave a meaningless ratio (#114). "Deep brackets" is not here: tooDeep
+// rejects it after maxDepth brackets, so its work is constant in the size, not
+// linear; its behaviour is pinned in TestOddWorkflowsFail.
 func TestWorkflowParseIsLinear(t *testing.T) {
 	run := func(s string) { workflow(s) }
-	t.Run("deep brackets", func(t *testing.T) {
-		linearIn(t, 50_000, func(n int) string {
-			return "on: push\njobs: " + strings.Repeat("[", n) + strings.Repeat("]", n) + "\n"
+	t.Run("long scalar", func(t *testing.T) {
+		linearSteps(t, 40_000, func(n int) string {
+			return wf("issues", "      - run: "+strings.Repeat("echo fake; ", n)+"echo ${{ github.event.issue.body }}\n")
 		}, run)
 	})
-	t.Run("long scalar", func(t *testing.T) {
-		linearIn(t, 40_000, func(n int) string {
-			return wf("issues", "      - run: "+strings.Repeat("echo fake; ", n)+"echo ${{ github.event.issue.body }}\n")
+	t.Run("wide sequence", func(t *testing.T) {
+		linearSteps(t, 100_000, func(n int) string {
+			return "on: push\njobs: {}\nx: [" + strings.Repeat("0,", n) + "0]\n"
 		}, run)
 	})
 }
