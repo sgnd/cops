@@ -142,17 +142,17 @@ jobs:
             and any(.data.findings[]; .rule == "dockerfile-unpinned-base-image")
             and any(.data.findings[]; .rule == "dockerfile-root-user")' check.json
 
-  # Attests and publishes. It runs no code of the repository: it takes the
-  # files the build job made, checks them against checksums.txt, signs
-  # their provenance with the workflow's own identity (no secret), and
-  # creates the release. It starts only when every archive passed its smoke
-  # run, so a failed one leaves no release, not even a draft.
-  release:
+  # Signs the archives with the workflow's own identity (no secret). It runs
+  # no code of the repository: it takes the files the build job made, checks
+  # them against checksums.txt, and attests their provenance. It holds the
+  # signing token but NOT the token to write a release, so a bad build step or
+  # dependency can never both sign and publish in our name. It starts only
+  # when every archive passed its smoke run.
+  attest:
     needs: [build, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write     # create the release
       id-token: write     # sign the build provenance (Sigstore)
       attestations: write # store it on GitHub
     steps:
@@ -174,6 +174,30 @@ jobs:
           subject-path: |
             dist/*.tar.gz
             dist/*.zip
+
+  # Publishes. It runs no code of the repository: it takes the files the build
+  # job made, checks them against checksums.txt, and creates the release. It
+  # holds the token to write a release but NOT the signing token, and it runs
+  # only after the attestation, so no unsigned archive is ever published. A
+  # failed smoke run leaves no release, not even a draft.
+  release:
+    needs: [build, smoke, attest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Check the files against checksums.txt
+        run: |
+          cd dist
+          sha256sum -c --strict checksums.txt
+          # every file but checksums.txt has its line, and no line is extra
+          [ "$(printf '%s\n' *.tar.gz *.zip | sort)" = "$(awk '{ print $2 }' checksums.txt | sort)" ]
+          [ "$(find . -type f | wc -l)" -eq "$(($(wc -l <checksums.txt) + 1))" ]
       - name: Write the release notes
         run: |
           cat >notes.md <<'EOF'
