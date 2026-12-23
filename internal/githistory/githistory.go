@@ -92,6 +92,7 @@ type Repo struct {
 	packs  []*pack
 	opened bool // the packs are
 	cache  cache
+	probe  func(hash) // nil in production; set by a test to count object reads
 }
 
 // Open opens the repository whose top folder is root.

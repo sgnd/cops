@@ -24,6 +24,22 @@ const (
 	minByteBudget = 1 << 20
 )
 
+// stepHook, when non-nil, is called once per unit of work by the loops that
+// scan a file (commands, tooDeep, parseGitLab's token loop and the node walk),
+// so a test can prove the work stays linear in the input by counting, not by a
+// clock: an
+// integer ratio is exact and identical on every platform and under the race
+// detector, where a clock's base can fall below a coarse timer's resolution
+// (#114). It is nil in production, so step inlines to a single nil check. It
+// is set only by the linearity tests, which do not run in parallel.
+var stepHook func()
+
+func step() {
+	if stepHook != nil {
+		stepHook()
+	}
+}
+
 // ykind is what a YAML node is.
 type ykind int
 
@@ -155,6 +171,7 @@ func parseGitLab(src []byte) (n *ynode, err error) {
 	// text, such as the colour codes of a terminal.
 	depth := 0
 	for _, t := range tokens {
+		step()
 		switch t.Type {
 		case token.SequenceStartType, token.MappingStartType:
 			if depth++; depth > maxDepth {
@@ -195,6 +212,7 @@ func parseGitLab(src []byte) (n *ynode, err error) {
 func tooDeep(src []byte) bool {
 	depth := 0
 	for _, c := range src {
+		step()
 		switch c {
 		case '[', '{':
 			depth++
@@ -266,6 +284,7 @@ func (c *converter) add(n, b int) bool {
 // node converts one syntax node. Every node type it does not list is
 // refused.
 func (c *converter) node(n ast.Node, depth int) (*ynode, error) {
+	step()
 	if depth > maxDepth || n == nil {
 		return nil, errWorkflow
 	}

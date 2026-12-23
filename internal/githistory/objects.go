@@ -53,6 +53,9 @@ func (r *Repo) object(ctx context.Context, id hash) (int, []byte, error) {
 // read returns an object of at most max bytes, and of a larger one the kind,
 // the size and the first head bytes. Both are checked against the name.
 func (r *Repo) read(ctx context.Context, id hash, max int64, head int) (kind int, size int64, data []byte, err error) {
+	if r.probe != nil {
+		r.probe(id)
+	}
 	if p, off := r.find(id); p != nil {
 		kind, size, data, err = r.packed(ctx, p, off, id, max, head)
 	} else {

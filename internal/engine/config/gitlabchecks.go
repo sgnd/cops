@@ -425,6 +425,7 @@ func commands(ctx context.Context, s string) []command {
 		}
 	}
 	for i, n := 0, 0; i < len(s); i, n = i+1, n+1 {
+		step()
 		if n%4096 == 0 && ctx.Err() != nil {
 			return nil
 		}

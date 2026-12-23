@@ -10,6 +10,32 @@ import (
 	"github.com/sgnd/cops/internal/finding"
 )
 
+// linearSteps fails when quadrupling the input more than quadruples the work.
+// It counts the steps the hot path takes (through the stepHook seam), not the
+// time: linear work grows about 4x, quadratic about 16x, so 8x is the line.
+// A counted ratio is an exact integer, identical on every platform and under
+// the race detector, where a clock's base can fall below a coarse timer's
+// resolution and make the ratio meaningless (#114). build makes the input at
+// a size; run does the work under test, at n and at 4n.
+func linearSteps(t *testing.T, n int, build func(int) string, run func(string)) {
+	t.Helper()
+	count := func(size int) int {
+		src := build(size)
+		c := 0
+		stepHook = func() { c++ }
+		defer func() { stepHook = nil }()
+		run(src)
+		return c
+	}
+	small, large := count(n), count(4*n)
+	if small < n/8 {
+		t.Fatalf("base count %d is not proportional to n=%d: the counter is off the hot path", small, n)
+	}
+	if r := float64(large) / float64(small); r > 8 {
+		t.Errorf("4x the input did %.1fx the work (%d then %d steps); linear is ~4x, quadratic ~16x", r, small, large)
+	}
+}
+
 // write puts content at root/rel, making the folders.
 func write(t *testing.T, root, rel, content string) {
 	t.Helper()

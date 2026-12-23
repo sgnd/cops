@@ -573,12 +573,13 @@ func TestGitLabTime(t *testing.T) {
 			for i := range 100 {
 				write(t, root, fmt.Sprintf("d/%d.yml", i), "a: {}\n")
 			}
+			// scanOK is the real check; the limit is only a hang-stop. That
+			// these patterns stay linear is proved by TestCommandsIsLinear and
+			// TestParseGitLabIsLinear, where the ratio is sensitive (#114).
 			start := time.Now()
 			scanOK(t, NewWorkflow(Config{}), root)
-			if d := time.Since(start); d > 20*time.Second { // under a second without the race detector
-				t.Errorf("took %v", d)
-			} else {
-				t.Log(d)
+			if d := time.Since(start); d > 60*time.Second { // hang-stop only
+				t.Errorf("took %v (hang-stop)", d)
 			}
 		})
 	}
@@ -612,6 +613,9 @@ func FuzzParseGitLab(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
+		// No panic is the real check. The limit is a hang-stop at about five
+		// times the non-race budget, not a tight timing (#114); that the
+		// parser stays linear is TestParseGitLabIsLinear.
 		start := time.Now()
 		defer func() {
 			if d := time.Since(start); d > 2*time.Second {
@@ -625,4 +629,42 @@ func FuzzParseGitLab(f *testing.F) {
 		g := &glFile{rel: "f", top: top, c: &collector{file: "f"}, vars: glVars(top.get("variables"))}
 		_ = (&glCheck{g, context.Background(), map[*ynode]bool{}}).file()
 	})
+}
+
+// The shell command reader is linear in the length of a script: a hostile
+// script four times as long takes about four times as many steps, not
+// sixteen. These are patterns the reader scans character by character; it
+// counts the steps, so the ratio is an exact integer on every platform
+// (#114). Patterns the reader disposes of in constant work (a lone run of
+// redirects, a here-document that swallows to the end) are not linearity
+// cases and live in TestGitLabTime, not here.
+func TestCommandsIsLinear(t *testing.T) {
+	run := func(s string) { commands(context.Background(), s) }
+	for name, build := range map[string]func(int) string{
+		"backquotes":          func(n int) string { return strings.Repeat("`", n) },
+		"pipes":               func(n int) string { return "env" + strings.Repeat("|cat", n) },
+		"groups":              func(n int) string { return strings.Repeat("(a;", n) + strings.Repeat(")>f;", n) },
+		"commands before":     func(n int) string { return strings.Repeat("! ", n) },
+		"spaces and brackets": func(n int) string { return strings.Repeat(" ", n) + strings.Repeat(")", n) },
+		"blocks":              func(n int) string { return strings.Repeat("if a;", n) + strings.Repeat("fi>f;", n) },
+	} {
+		t.Run(name, func(t *testing.T) { linearSteps(t, 100_000, build, run) })
+	}
+}
+
+// parseGitLab visits its tokens a number of times linear in the size of a
+// structural file: four times the items is about four times the steps. The
+// token loop is counted, so the ratio is exact on every platform (#114). The
+// scalar-blob patterns of TestGitLabTime are shell-reader work, covered by
+// TestCommandsIsLinear, and the whole-lexer cost stays under the byte budget
+// and the hang-stop there.
+func TestParseGitLabIsLinear(t *testing.T) {
+	run := func(s string) { parseGitLab([]byte(s)) }
+	for name, build := range map[string]func(int) string{
+		"flow sequence": func(n int) string { return "a: [" + strings.Repeat("0,", n) + "0]\n" },
+		"flow mapping":  func(n int) string { return "a: {" + strings.Repeat("k: 0,", n) + "k: 0}\n" },
+		"block list":    func(n int) string { return "a:\n" + strings.Repeat("- 0\n", n) },
+	} {
+		t.Run(name, func(t *testing.T) { linearSteps(t, 100_000, build, run) })
+	}
 }

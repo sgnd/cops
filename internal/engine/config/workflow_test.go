@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 const sha = "0123456789abcdef0123456789abcdef01234567"
@@ -165,13 +164,11 @@ func TestOddWorkflowsFail(t *testing.T) {
 		"huge indentation":         "on: push\njobs: {}\nx:\n" + strings.Repeat(" ", 2000) + "y: 1\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			start := time.Now()
-			fs, err := workflow(src)
-			if err != errWorkflow || fs != nil {
+			// errWorkflow is the real check: the parser refuses the file. Its
+			// cost stays linear by TestWorkflowParseIsLinear, not by a flat
+			// wall-clock limit, which flaked under the race detector (#114).
+			if fs, err := workflow(src); err != errWorkflow || fs != nil {
 				t.Errorf("= %v, %v; want errWorkflow", rulesOf(fs), err)
-			}
-			if d := time.Since(start); d > 5*time.Second {
-				t.Errorf("took %v", d)
 			}
 		})
 	}
@@ -187,13 +184,10 @@ func TestOddWorkflowsFail(t *testing.T) {
 		"long text, few aliases": longTextBomb(10, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
-			start := time.Now()
-			fs, err := workflow(src)
-			if err != errBudget || fs != nil {
+			// The node budget caps the expansion (errBudget), which bounds the
+			// work structurally; a wall-clock limit adds only flake (#114).
+			if fs, err := workflow(src); err != errBudget || fs != nil {
 				t.Errorf("= %v, %v; want errBudget", rulesOf(fs), err)
-			}
-			if d := time.Since(start); d > 5*time.Second {
-				t.Errorf("took %v", d)
 			}
 		})
 	}
@@ -274,17 +268,36 @@ func TestWorkflowAnchorsAreFollowed(t *testing.T) {
 	}
 }
 
+// Parsing a workflow takes a number of steps linear in the size of the file:
+// four times the run text, or four times the sequence items, is about four
+// times the steps, not sixteen. The byte scan (tooDeep) and the node walk
+// (convert) are counted, so the ratio is an exact integer on every platform,
+// in place of a wall-clock limit whose base fell below the Windows timer and
+// gave a meaningless ratio (#114). "Deep brackets" is not here: tooDeep
+// rejects it after maxDepth brackets, so its work is constant in the size, not
+// linear; its behaviour is pinned in TestOddWorkflowsFail.
+func TestWorkflowParseIsLinear(t *testing.T) {
+	run := func(s string) { workflow(s) }
+	t.Run("long scalar", func(t *testing.T) {
+		linearSteps(t, 40_000, func(n int) string {
+			return wf("issues", "      - run: "+strings.Repeat("echo fake; ", n)+"echo ${{ github.event.issue.body }}\n")
+		}, run)
+	})
+	t.Run("wide sequence", func(t *testing.T) {
+		linearSteps(t, 100_000, func(n int) string {
+			return "on: push\njobs: {}\nx: [" + strings.Repeat("0,", n) + "0]\n"
+		}, run)
+	})
+}
+
 // A long scalar inside the size limit is read, and checked.
 func TestWorkflowLongScalar(t *testing.T) {
 	long := strings.Repeat("echo fake; ", 80_000)
 	src := wf("issues", "      - run: "+long+"echo ${{ github.event.issue.body }}\n")
-	start := time.Now()
-	fs, err := workflow(src)
-	if err != nil || !hasRule(fs, ruleScriptInjection) {
+	// The finding proves the long scalar is read and checked; that this stays
+	// linear is TestWorkflowParseIsLinear's "long scalar" case (#114).
+	if fs, err := workflow(src); err != nil || !hasRule(fs, ruleScriptInjection) {
 		t.Errorf("= %v, %v", rulesOf(fs), err)
-	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("took %v", d)
 	}
 }
 
