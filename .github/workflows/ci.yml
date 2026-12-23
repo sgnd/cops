@@ -34,18 +34,18 @@ jobs:
 
   # The unit and integration tests on each system cops is released for, so
   # paths, line ends and file modes of macOS and Windows are tested too.
-  # macOS runs twice: test (macos-15-intel) is the required check, and
-  # test (macos-latest), on Apple silicon, runs beside it and is not
-  # required, because jobs on that pool have waited for a runner until they
-  # were cancelled. cops has no code for one CPU of macOS only, and
-  # release.yml runs the darwin/arm64 archive on Apple silicon before it
-  # publishes.
+  # test (macos-15-intel) is the required macOS check. The Apple silicon
+  # (arm64) tests run in their own workflow, macos-arm64.yml, apart so that a
+  # run that waits for an arm64 runner until it is cancelled cannot turn this
+  # run red; they are not required. cops has no code for one CPU of macOS
+  # only, and release.yml runs the darwin/arm64 archive on Apple silicon
+  # before it publishes.
   test:
     timeout-minutes: 20
     strategy:
       fail-fast: false # one system's failure does not hide another's
       matrix:
-        os: ${{ fromJSON(inputs.skip-macos && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-15-intel", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(inputs.skip-macos && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-15-intel", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -57,3 +57,21 @@ jobs:
       # make test, without make: Windows runners have no make
       - name: Test
         run: go test -race -count=1 ./...
+
+  # Known vulnerabilities in the module's dependencies and in the standard
+  # library of the pinned toolchain. govulncheck reports only the ones a
+  # call path can actually reach, so a report is a finding to act on.
+  govulncheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - name: govulncheck
+        run: govulncheck ./...

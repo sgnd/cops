@@ -12,7 +12,7 @@ cops is AGPL-3.0 with a commercial license on request ([`COMMERCIAL_LICENSE.md`]
 make gate
 ```
 
-The gate runs gofmt, `go vet`, the tests with the race detector, the build, and the notices and licence check. CI runs the same target, and the tests with the race detector on Linux, Windows and macOS. On macOS they run twice: `test (macos-15-intel)` is the required check, and `test (macos-latest)`, on Apple silicon, is not required, because its runners can keep a job waiting.
+The gate runs gofmt, `go vet`, the tests with the race detector, the build, and the notices and licence check. CI runs the same target, and the tests with the race detector on Linux, Windows and macOS. `test (macos-15-intel)` is the required macOS check. The Apple silicon (arm64) tests run in their own workflow, `macos-arm64.yml`, apart so that a run that waits for an arm64 runner cannot turn the gate red; they are not required. CI also runs `govulncheck` against the module, and `go.mod` pins the Go toolchain (`toolchain go1.27.5`) so every build and that check use one standard library.
 
 A release does not run the macOS tests again: it reads them from the CI run on main of the tagged commit (`.github/scripts/macos-ci-passed.sh`) and stops unless `test (macos-15-intel)` passed there. Tag a commit only after its CI run on main is green. When a release stops, fix the cause (rerun CI on main, or wait for a runner) and use "Re-run failed jobs" on the release run. Once the build job has passed it does not run again, so the rerun tests and publishes the archives it built. "Re-run all jobs" would build them again.
 
