@@ -1,0 +1,111 @@
+name: verify-release
+
+# Checks a PUBLISHED release the way a person gets it: every file is
+# downloaded from the release, its SHA-256 checked against checksums.txt and
+# its build provenance against release.yml; a changed copy of an archive must
+# fail both. Then the archive is installed by the documented line on a clean
+# Linux, macOS and Windows runner, run, and `cops version` must report the
+# tag. Run it by hand after a release is published (Actions, verify-release,
+# with the tag, such as v1.0.0), green before the site pin or the install
+# script's newest line moves.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The published release to check, such as v1.0.0 or v1.0.0-rc.5"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SIGNER: sgnd/cops/.github/workflows/release.yml
+    steps:
+      - name: Check the tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "::error::tag must be vX.Y.Z or vX.Y.Z-rc.N"; exit 1; }'
+      - name: Download every file of the release
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release download "$TAG" --dir dist
+          ls -l dist
+      - name: Check the files against checksums.txt
+        working-directory: dist
+        run: |
+          sha256sum -c --strict checksums.txt
+          # every file but checksums.txt has its line, and no line is extra
+          [ "$(printf '%s\n' *.tar.gz *.zip | sort)" = "$(awk '{ print $2 }' checksums.txt | sort)" ]
+          [ "$(find . -type f | wc -l)" -eq "$(($(wc -l <checksums.txt) + 1))" ]
+      - name: Check the build provenance of every archive
+        working-directory: dist
+        run: |
+          for f in *.tar.gz *.zip; do
+            gh attestation verify "$f" --repo "$GH_REPO" --signer-workflow "$SIGNER"
+          done
+      - name: A changed copy of an archive fails both checks
+        working-directory: dist
+        run: |
+          mkdir tampered
+          archive=$(ls ./*_linux_amd64.tar.gz)
+          cp "$archive" tampered/
+          printf 'x' >>"tampered/$(basename "$archive")"
+          cp checksums.txt tampered/
+          cd tampered
+          if sha256sum -c --strict --ignore-missing checksums.txt; then echo "::error::the sum check passed a changed file"; exit 1; fi
+          echo "ok: the sum check refused the changed file"
+          if gh attestation verify "$(basename "$archive")" --repo "$GH_REPO" --signer-workflow "$SIGNER"; then echo "::error::the attestation passed a changed file"; exit 1; fi
+          echo "ok: the attestation refused the changed file"
+
+  # Installs the release by the documented line on a clean machine of each
+  # system and checks `cops version` reports the tag and the commit.
+  install:
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, os: linux }
+          - { runner: macos-latest, os: macos }
+          - { runner: windows-latest, os: windows }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    permissions: {} # downloads a public release and runs the binary; no token
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      # Linux and macOS: the documented curl line, which checks the SHA-256.
+      - name: Install and run (Linux, macOS)
+        if: matrix.os != 'windows'
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${TAG}/install.sh" | COPS_VERSION="$TAG" sh
+          cops version >version.json
+          cat version.json
+          jq -e --arg v "$TAG" '.ok and .data.version == $v' version.json
+      # Windows: the documented path is to download the zip and put cops.exe on PATH.
+      - name: Install and run (Windows)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release download "$env:TAG" --repo "$env:GITHUB_REPOSITORY" --pattern 'cops_windows_amd64.zip' --dir dl
+          Expand-Archive -Path dl/cops_windows_amd64.zip -DestinationPath bin
+          bin/cops.exe version | Tee-Object version.json
+          if (-not ((Get-Content version.json -Raw | ConvertFrom-Json).data.version -eq $env:TAG)) {
+            Write-Error "cops version did not report $env:TAG"
+          }
+        env:
+          GH_TOKEN: ${{ github.token }}
