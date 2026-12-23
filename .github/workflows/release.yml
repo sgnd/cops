@@ -32,14 +32,41 @@ jobs:
         run: git merge-base --is-ancestor HEAD refs/remotes/origin/main || { echo "::error::the tag must point at a commit on main"; exit 1; }
 
   # The same gate as every pull request: nothing untested reaches the users.
+  # The macOS tests are not run again here (job macos below).
   test:
     needs: tag
     uses: ./.github/workflows/ci.yml
+    with:
+      skip-macos: true
+
+  # The macOS tests of the tagged commit ran when it landed on main. A
+  # release reads their result instead of waiting for a macOS runner of its
+  # own: test (macos-15-intel) of that run must have passed. Any other state
+  # stops the release here, and the error says what to rerun.
+  macos:
+    needs: tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # check out the script
+      actions: read  # read the runs and jobs of ci.yml
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Check the macOS tests of this commit passed on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: sh .github/scripts/macos-ci-passed.sh "$GITHUB_SHA"
 
   # Builds with a read-only token, so the code it compiles never runs next
-  # to a token that can write.
+  # to a token that can write. Once it has passed, "Re-run failed jobs"
+  # does not run it again: the smoke runs and the publish of a rerun take the
+  # archives this job uploaded when it passed. ("Re-run all jobs"
+  # would build again; use "Re-run failed jobs".)
   build:
-    needs: test
+    needs: [test, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -63,7 +90,9 @@ jobs:
   # Each archive is unpacked and run on its own system before anything is
   # published: it must start, name the tag and commit it was built from,
   # and find the two known findings in a small Dockerfile. All five
-  # archives have a free GitHub runner of their system.
+  # archives have a free GitHub runner of their system. When a runner does
+  # not come and a job is cancelled, "Re-run failed jobs" runs the smoke
+  # runs again on the same archives and then publishes them.
   smoke:
     needs: build
     strategy:
@@ -73,7 +102,7 @@ jobs:
           - { archive: cops_linux_amd64, runner: ubuntu-latest, machine: x86_64 }
           - { archive: cops_linux_arm64, runner: ubuntu-24.04-arm, machine: aarch64 }
           - { archive: cops_darwin_arm64, runner: macos-latest, machine: arm64 }
-          - { archive: cops_darwin_amd64, runner: macos-26-intel, machine: x86_64 }
+          - { archive: cops_darwin_amd64, runner: macos-15-intel, machine: x86_64 }
           - { archive: cops_windows_amd64, runner: windows-latest, machine: x86_64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
