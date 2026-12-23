@@ -12,7 +12,9 @@ cops is AGPL-3.0 with a commercial license on request ([`COMMERCIAL_LICENSE.md`]
 make gate
 ```
 
-The gate runs gofmt, `go vet`, the tests with the race detector, the build, and the notices and licence check. CI runs the same target, and the tests with the race detector on Linux, macOS and Windows.
+The gate runs gofmt, `go vet`, the tests with the race detector, the build, and the notices and licence check. CI runs the same target, and the tests with the race detector on Linux, Windows and macOS. On macOS they run twice: `test (macos-15-intel)` is the required check, and `test (macos-latest)`, on Apple silicon, is not required, because its runners can keep a job waiting.
+
+A release does not run the macOS tests again: it reads them from the CI run on main of the tagged commit (`.github/scripts/macos-ci-passed.sh`) and stops unless `test (macos-15-intel)` passed there. Tag a commit only after its CI run on main is green. When a release stops, fix the cause (rerun CI on main, or wait for a runner) and use "Re-run failed jobs" on the release run. Once the build job has passed it does not run again, so the rerun tests and publishes the archives it built. "Re-run all jobs" would build them again.
 
 Two tests hold budgets, in `cmd/cops/budget_test.go`. `cops version` must start within a bound; it runs with the other tests, and `go test -short` skips it. Each release archive must stay under a size bound; that test needs the archives, so it runs only with `make budget`, which builds them with `make dist` and sets `COPS_DIST` to their folder. CI runs `make budget` too. A change that breaks a budget moves the bound in the same pull request, with the new measurement and the reason.
 

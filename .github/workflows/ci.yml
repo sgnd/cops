@@ -6,6 +6,13 @@ on:
     branches: [main]
   # release.yml runs this gate on a tag before it builds
   workflow_call:
+    inputs:
+      # release.yml sets it: it reads the macOS result of the tagged commit
+      # from the run on main (.github/scripts/macos-ci-passed.sh), so a
+      # release does not wait for a macOS runner to test
+      skip-macos:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,12 +34,18 @@ jobs:
 
   # The unit and integration tests on each system cops is released for, so
   # paths, line ends and file modes of macOS and Windows are tested too.
+  # macOS runs twice: test (macos-15-intel) is the required check, and
+  # test (macos-latest), on Apple silicon, runs beside it and is not
+  # required, because jobs on that pool have waited for a runner until they
+  # were cancelled. cops has no code for one CPU of macOS only, and
+  # release.yml runs the darwin/arm64 archive on Apple silicon before it
+  # publishes.
   test:
     timeout-minutes: 20
     strategy:
       fail-fast: false # one system's failure does not hide another's
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(inputs.skip-macos && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-15-intel", "macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
