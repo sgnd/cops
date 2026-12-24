@@ -87,7 +87,9 @@ jobs:
           name: dist
           path: dist/
           if-no-files-found: error
-          retention-days: 1
+          # 7 days so a smoke rerun made a day or more after the build still
+          # finds the archives (the release tool reruns no-runner jobs).
+          retention-days: 7
 
   # Each archive is unpacked and run on its own system before anything is
   # published: it must start, name the tag and commit it was built from,
