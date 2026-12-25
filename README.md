@@ -1,19 +1,17 @@
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/cops-logo-dark.svg">
-    <img src="docs/cops-logo.svg" alt="cops" width="88" height="88">
+    <img src="docs/cops-logo.svg" alt="Cops" width="88" height="88">
   </picture>
 </div>
 
-# cops
+# Cops
 
 One local command line for DevSecOps, for people and AI agents.
 
-> **Status: before v1.0.0.** There is no release yet: the install line below installs the newest full release, from the first one on (a prerelease needs `COPS_VERSION`), and until then you build cops from source (see "Install"). "What works today" says what runs, and "What v1.0.0 keeps stable" what will not change. Where cops is going is in the [roadmap](docs/plan.md); the work that comes next is in the [issues](https://github.com/sgnd/cops/issues). This repository was named `oops` until 2026-12-14.
-
 ## What it will do
 
-cops is one scanner written from scratch. It does not wrap or run other scanners. It reads the rule formats and data that security teams already use, so existing rules keep working. You get one list of findings, one report and one pass or fail, on your own machine, with no account and no upload.
+Cops is one scanner written from scratch. It does not wrap or run other scanners. It reads the rule formats and data that security teams already use, so existing rules keep working. You get one list of findings, one report and one pass or fail, on your own machine, with no account and no upload.
 
 ## Two teams
 
@@ -34,7 +32,7 @@ Every check belongs to one of two teams. The team is the first word of the comma
 
 Both teams share one list of findings, one policy and one report.
 
-Results go out in the formats other tools read: SARIF, CycloneDX, SPDX and VEX. Which rule sets and data cops may ship is decided by their licences and is still being read.
+Results go out in the formats other tools read: SARIF, CycloneDX, SPDX and VEX. Which rule sets and data Cops may ship is decided by their licences and is still being read.
 
 ## Install
 
@@ -71,7 +69,7 @@ It passes only for an archive that `.github/workflows/release.yml` of `sgnd/cops
 
 ## First steps
 
-The first `cops blue check` on a machine without advisory data fails the gate, because cops has no data to look packages up in. Fetch the data once with `cops update --data`, or leave the package check out on purpose with `--skip dependency`; the answer then names it as left out.
+The first `cops blue check` on a machine without advisory data fails the gate, because Cops has no data to look packages up in. Fetch the data once with `cops update --data`, or leave the package check out on purpose with `--skip dependency`; the answer then names it as left out.
 
 ## What works today
 
@@ -80,7 +78,7 @@ The first `cops blue check` on a machine without advisory data fails the gate, b
 | `cops blue check` | the current folder, or the one you name: leaked secrets, Go, npm, Maven, Python, Composer and Rust packages with known vulnerabilities, Dockerfiles, GitHub Actions workflows, GitLab CI files |
 | `cops update --data` | nothing: it fetches the public data that packages are looked up in |
 | `cops red check HOST` | services of that host that others can reach. Shown to answer without a login: Docker, Redis, the Kong admin API, Prometheus, Kafka, Elasticsearch, MongoDB, the kubelet. Shown to be reachable only, login not tested: etcd, MySQL, PostgreSQL, RabbitMQ, Grafana, Argo CD, Keycloak, Portainer, SonarQube, MinIO |
-| `cops version` | nothing: it prints the version of cops and the commit it was built from, or says it is a development build |
+| `cops version` | nothing: it prints the version of Cops and the commit it was built from, or says it is a development build |
 | `cops schema` | nothing: it lists the commands that work, with their safety tier |
 
 Both checks take `--only`, `--skip` and `--timeout`; the blue check also takes `--history` and `--advisories`. `--help` after a command names its flags, for example `cops blue check --help`. The answer ends with what was not checked.
@@ -88,15 +86,15 @@ Both checks take `--only`, `--skip` and `--timeout`; the blue check also takes `
 - **Blue** makes no network call. It looks packages up in advisory data on your machine; without that data the kind is skipped and the gate fails, and the answer says what to do (see "First steps" and "Advisory data").
 - **Packages** are read from `go.mod`, `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `composer.lock`, `Cargo.lock`, the requirements files of pip (`requirements*.txt`, with the files they name by `-r` and `-c` inside the folder) and `pom.xml`. A package that is malware is critical, stands at the top, and its fix says to replace the secrets of every machine that installed it. A vulnerability says whether it is known to be exploited (CISA) and how likely that is (EPSS). Maven has no lockfile, so `pom.xml` gives the dependencies it declares, with their versions from its properties, from parent poms inside the folder and from the `.mvn` folders that apply to it; a dependency of a dependency is not known. Which profiles of a pom are active is decided where it is built, so the version each profile gives is reported as well. A requirement of pip counts when it pins a version with `==`; the file is read with pip's own rules for lines, comments and options, and a requirement that holds a `${VARIABLE}` is unresolved. In `Cargo.lock` (lock versions 1 to 4) a crate is a package of crates.io when its source is one of the two that Cargo writes for crates.io, `registry+https://github.com/rust-lang/crates.io-index` or `sparse+https://index.crates.io/`; any other source that names the crates.io index, and a source of a kind Cargo does not write, fails the gate, and a crate from git, from a registry on another host or by path, and the project's own crates, are counted as not from a registry and are not looked up. A `Cargo.toml` is covered by the `Cargo.lock` beside it, or, when it declares no `[workspace]` itself and names no workspace elsewhere, by the lock beside the nearest `Cargo.toml` above it that declares `[workspace]` without `exclude`; any other `Cargo.toml`, and one whose `[workspace]` cops cannot tell for sure, is not checked and fails the gate. A dependency with no version cops can tell (a range, `LATEST`, an unpinned requirement, a branch, a version a parent or BOM outside the folder manages) is shown as `unresolved`, is not checked, and fails the gate, so it never looks safe. The settings files and folders read beside a lockfile or a pom, and when they make it unresolved, are in the next section. Other lockfiles and manifests, such as those of Bun, Poetry, uv, Pipenv, Gradle and Bundler, are not read yet and fail the gate. So does a lockfile in another form than its package manager writes: the readers are meant to refuse it. Malware that nobody has reported yet is not found.
 - **Secrets** are looked for in the files of the folder, those of a Python virtual environment too. Named rules find AWS access key IDs, Google Cloud API keys, GitHub tokens (classic and fine-grained), private key blocks, Slack tokens, Stripe secret and restricted keys, the password in a database or queue URL (`postgres`, `mysql`, `mariadb`, `mongodb`, `redis`, `amqp`), OpenAI project, service account and admin keys, npm tokens, a JSON Web Token after `Authorization: Bearer`, SendGrid keys, Twilio API key SIDs, and Azure storage account keys (`AccountKey=`). The generic rule, `generic-secret-assignment`, finds a value of 16 to 128 characters with more than 3.5 bits of entropy per character, assigned to a name that says secret, token, password, passwd, pwd, auth, API key or access key. It lets through a placeholder, a value that reads as a name, a path or a list of words (parts joined by `.`, `_`, `-` or `/`, made of words of at most 15 small letters, where a word that follows another in the same part starts with a capital, with at most three digits at the end, as `process.env.AWS_S3_KEY` or `mighty-jungle-wombat-42`), and a value whose name is a file name, as a lockfile keeps the hash of `tokens.json`; those are counted `allowed`. A second generic rule, `generic-passphrase`, finds a passphrase the first lets through: four or more such words joined by `-` or `_`, assigned to a name that ends in password, passwd, pwd or secret. The findings of both generic rules have confidence `low`, those of a named rule `medium`. A random value of only letters in mixed case, with no digit, can read as a name and be let through in a few cases of a hundred; a named rule still finds the formats it knows. The folders of installed packages are passed over: a `node_modules` folder whose parent folder holds a `package.json` or an npm, pnpm, Yarn or Bun lockfile (any other `node_modules` is read), and what Composer installed in its `vendor-dir` (its `composer` and `bin` folders and the folder of each package of the lock). The package check, for its part, never reads a `node_modules` folder (see "What cops reads beside the manifest, and when it says unresolved"). Each folder passed over is counted once (`installed` in the JSON), and the first ten, sorted, are named in a note and in `installed_folders` of the kind. In the git history a `node_modules` folder is passed over at a commit that has such a file beside it, and read at a commit that has none; the files Composer installed are read there, so a key in them is still reported from the history. A key someone committed inside a folder that is passed over is not looked for, as with the default rules of Gitleaks. A link out of the folder is not followed and fails the gate, except the interpreter of a virtual environment: a link in its `bin` folder named `python`, `python3`, `python3.N` or `pypy*`, or in its `Scripts` folder named `python*.exe`, where the environment is a folder below the one checked that holds a `pyvenv.cfg` with a `home` line. Those links are counted (`venv_links` in the JSON) and named in a note.
-- **Secrets in the git history** are checked with `--history`: every version of every file that a branch, a remote branch, a tag, the stash or a worktree still reaches. A secret taken out of a file is still in the commits before, and anyone with a clone can read it. The answer names the first commit that held it. cops reads the `.git` folder itself and does not run git, so nothing in the repository's settings runs. A part of the history that is not there, as in a shallow clone, fails the gate. So does a repository in a form cops does not read: SHA-256 names, refs kept in another form or folder, grafts, a submodule checked by itself, a bare or separate git folder. Not seen: commits that only the reflog knows, the text of commits and tags, submodules, and where links point. Without `--history` the answer of a check says that the history was not checked.
+- **Secrets in the git history** are checked with `--history`: every version of every file that a branch, a remote branch, a tag, the stash or a worktree still reaches. A secret taken out of a file is still in the commits before, and anyone with a clone can read it. The answer names the first commit that held it. Cops reads the `.git` folder itself and does not run git, so nothing in the repository's settings runs. A part of the history that is not there, as in a shallow clone, fails the gate. So does a repository in a form Cops does not read: SHA-256 names, refs kept in another form or folder, grafts, a submodule checked by itself, a bare or separate git folder. Not seen: commits that only the reflog knows, the text of commits and tags, submodules, and where links point. Without `--history` the answer of a check says that the history was not checked.
 - **GitLab CI** is read from `.gitlab-ci.yml` with the files of the repository it includes. Reported are a secret or all variables printed to the job log, a secret written in the file, `CI_DEBUG_TRACE`, the Docker socket, privileged containers, Docker in Docker, a download piped into a shell, images without a fixed version or digest, a deploy job that runs on any branch, and includes from a web address. Not seen, because they are not in the file: whether a runner is privileged, and whether a branch or a variable is protected. Not read: files of another project, components, files from a web address and files another job makes. Each of those has a finding, and a pipeline that holds nothing else fails the gate. So does an include of the repository that cannot be found. Templates of GitLab itself are not read and not mentioned.
-- **Red** opens one connection to each of a short list of ports and asks one harmless question; a port that gives no clear answer may get a second connection with the same question over TLS. It tries no login, reads no stored data and changes nothing. It looks at the usual port of each service, so a console behind a web server on port 443 is not found. A MySQL server counts each look as a connection error, so do not repeat it many times in a row. Your own machine needs no permission. For any other host a person types its name at the terminal to say the test is allowed; an AI agent gets `NEEDS_PERSON`. That stops an agent that runs cops as a program; it does not stop one that opens a terminal of its own and types the name.
+- **Red** opens one connection to each of a short list of ports and asks one harmless question; a port that gives no clear answer may get a second connection with the same question over TLS. It tries no login, reads no stored data and changes nothing. It looks at the usual port of each service, so a console behind a web server on port 443 is not found. A MySQL server counts each look as a connection error, so do not repeat it many times in a row. Your own machine needs no permission. For any other host a person types its name at the terminal to say the test is allowed; an AI agent gets `NEEDS_PERSON`. That stops an agent that runs Cops as a program; it does not stop one that opens a terminal of its own and types the name.
 - Exit code 0 means the gate passed, 9 that it failed. It fails on any secret, on a finding of severity high or critical, on a finding no one rated, on a vulnerability known to be exploited, on a check that failed, on a check that had to leave something out (a lockfile it cannot read, a host that does not answer, a text file that has a NUL byte, text in UTF-32, a link out of the folder), and on a kind the run asked for and skipped. A kind left out with `--skip` or by `--only` was not asked for and does not fail it; the answer names a built kind left out with `--skip` (`left_out` in the JSON). A kind that is coming soon could not have been checked, so it is named under "not checked (coming soon)" only. A vulnerability whose advisory gives no severity is shown as `unrated`, never as medium, and fails the gate under its own rule, `severity-unrated`; malware is always critical.
-- cops keeps the key for the fingerprints of found secrets and the advisory data in `~/.cops` (or the folder `COPS_HOME` names).
+- Cops keeps the key for the fingerprints of found secrets and the advisory data in `~/.cops` (or the folder `COPS_HOME` names).
 
-## What cops reads beside the manifest, and when it says unresolved
+## What Cops reads beside the manifest, and when it says unresolved
 
-A package manager reads more than its lockfile or pom: settings files and folders of the repository change what it does. cops reads them where it knows the rule. Where it cannot be sure what the package manager would do, the lockfile or the dependency is `unresolved`, which fails the gate. It never says "complete" by guessing: an unusual layout may give `unresolved` where nothing is wrong, and that is on purpose.
+A package manager reads more than its lockfile or pom: settings files and folders of the repository change what it does. Cops reads them where it knows the rule. Where it cannot be sure what the package manager would do, the lockfile or the dependency is `unresolved`, which fails the gate. It never says "complete" by guessing: an unusual layout may give `unresolved` where nothing is wrong, and that is on purpose.
 
 | Ecosystem | Read beside it | Unresolved when |
 |---|---|---|
@@ -105,20 +103,20 @@ A package manager reads more than its lockfile or pom: settings files and folder
 | Yarn | `.yarnrc.yml` and `.yarnrc` in the lockfile's folder and every folder above it | Yarn 3's `lockfileFilename` is not `yarn.lock`, or Yarn 1's `--install.no-lockfile` is not `false` |
 | Composer | `composer.json` beside `composer.lock` | `"lock"` in `"config"` is not `true` |
 | Cargo | nothing: `.cargo/config.toml` is not read, and of `Cargo.toml` only whether it declares `[workspace]` (above) | never: the lock is read as written |
-| Maven | the `.mvn` folders of every folder `mvn` may start in (below) | a `.mvn` cops cannot follow, or two that set a property the pom uses apart |
+| Maven | the `.mvn` folders of every folder `mvn` may start in (below) | a `.mvn` Cops cannot follow, or two that set a property the pom uses apart |
 | pip | the files named by `-r` and `-c`, inside the folder | a requirement holds a `${VARIABLE}` |
 
-For every settings file: a value other than the default, a setting written in a form cops does not split, a key with a backslash (YAML and npm's `ini` read escapes in a quoted key, so it may spell any name), and a file cops cannot read (a link, too large) make the lockfile unresolved. In YAML only a key at the top is a setting, so a package named `lockfile` under `catalog:` or `overrides:` changes nothing; a top level cops cannot tell apart (braces, a merge key `<<`, a document marker, a tab in an indent, an indent that goes back) makes every line count. Yarn's `yarnPath` (`yarn-path` in `.yarnrc`) is not counted: every Yarn reads `yarn.lock` unless a setting above says otherwise, and cops reads those settings whatever the Yarn version.
+For every settings file: a value other than the default, a setting written in a form Cops does not split, a key with a backslash (YAML and npm's `ini` read escapes in a quoted key, so it may spell any name), and a file Cops cannot read (a link, too large) make the lockfile unresolved. In YAML only a key at the top is a setting, so a package named `lockfile` under `catalog:` or `overrides:` changes nothing; a top level Cops cannot tell apart (braces, a merge key `<<`, a document marker, a tab in an indent, an indent that goes back) makes every line count. Yarn's `yarnPath` (`yarn-path` in `.yarnrc`) is not counted: every Yarn reads `yarn.lock` unless a setting above says otherwise, and Cops reads those settings whatever the Yarn version.
 
 Installed packages are not read, as their lockfile gives them. `node_modules` is passed over; one with no lockfile beside or above it is unsupported. In the `vendor-dir` that Composer has filled (it holds `composer/installed.json`), only `composer/`, `bin/` and the folder of each package the lock names are passed over; anything else in it is read. A `vendor-dir` that is not below the folder of `composer.json` passes nothing over. No folder of Rust is passed over: a `Cargo.lock` in `vendor` or `target` is read like any other.
 
 Maven, where `mvn` may start, and what each start reads:
 
-- **Starts.** The pom's own folder, each folder above it that has a `pom.xml`, the folder of each parent, and the folder of every pom that builds the pom as a module, in any profile and through other poms that build that one. A pom whose modules cops cannot place (a `${property}`, a path out of the folder, a file not named `pom.xml`, a path through a link, a pom it cannot read) may build any pom, so its folder is a start of every pom.
+- **Starts.** The pom's own folder, each folder above it that has a `pom.xml`, the folder of each parent, and the folder of every pom that builds the pom as a module, in any profile and through other poms that build that one. A pom whose modules Cops cannot place (a `${property}`, a path out of the folder, a file not named `pom.xml`, a path through a link, a pom it cannot read) may build any pom, so its folder is a start of every pom.
 - **`.mvn`.** Each start reads the nearest `.mvn` at or above it. A `.mvn` that is a file (the `mvn` script passes it, `mvn.cmd` stops at it) or a link out of the folder leaves no property known.
-- **`.mvn/maven.config`.** A `-D` wins over the pom; `-Dname=` sets the empty string. A settings file, another pom, an option cops does not know, a goal, a quote or a file that is not UTF-8 leaves no property known; a line that Maven 3.8 and 3.9 read apart leaves that property unknown.
+- **`.mvn/maven.config`.** A `-D` wins over the pom; `-Dname=` sets the empty string. A settings file, another pom, an option Cops does not know, a goal, a quote or a file that is not UTF-8 leaves no property known; a line that Maven 3.8 and 3.9 read apart leaves that property unknown.
 - **`.mvn/jvm.config`** leaves `${version}` and the other fields named with no prefix unknown, unless a `-D` or a pom sets them. **`.mvn/extensions.xml`** makes the pom unresolved.
-- **`.mvn/wrapper/maven-wrapper.properties`**, in any folder at or above a start: its `distributionUrl` must name Apache Maven 3.8 or 3.9 by its coordinates (any host). Another Maven, another file, a `.mvn` cops cannot look into (a link out of the folder) or a line cops cannot read leaves no property known.
+- **`.mvn/wrapper/maven-wrapper.properties`**, in any folder at or above a start: its `distributionUrl` must name Apache Maven 3.8 or 3.9 by its coordinates (any host). Another Maven, another file, a `.mvn` Cops cannot look into (a link out of the folder) or a line Cops cannot read leaves no property known.
 - **Not in the folder:** a `-D` on the command line, `MAVEN_OPTS`, `MAVEN_ARGS`, the `settings.xml` of the machine and the Maven installed on it. A pom under `node_modules` or in a package folder Composer fills is not seen.
 
 ## Advisory data
@@ -131,7 +129,7 @@ Maven, where `mvn` may start, and what each start reads:
 | Vulnerabilities known to be exploited | [CISA](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | CC0 |
 | Exploit scores | [EPSS, FIRST](https://www.first.org/epss/) | free to use, with attribution |
 
-A new file is used only when it arrived whole, can be read, and of every kind at least half the entries of the one before. Otherwise the old one stays, and the command says so. On a machine without network, copy the `data` folder from another one, or give a folder of OSV files with `--advisories`; that folder then takes the place of all eight. cops cannot know whether such a folder is complete.
+A new file is used only when it arrived whole, can be read, and of every kind at least half the entries of the one before. Otherwise the old one stays, and the command says so. On a machine without network, copy the `data` folder from another one, or give a folder of OSV files with `--advisories`; that folder then takes the place of all eight. Cops cannot know whether such a folder is complete.
 
 ## Commands
 
@@ -158,7 +156,7 @@ From v1.0.0 on, what this table names changes only by adding: a new command, fla
 | The data of `cops update --data` | `files[]`, each with `name`, `source` and `entries`. When a file is not updated, the answer is the error `DATA` in place of data, and its message says why |
 | Exit codes | 0 passed, 1 error (`COMING_SOON` too), 2 usage, 3 not found, 6 needs a person, 9 the gate failed. 7 (time out) and 8 (conflict) keep these meanings and are not returned yet |
 | Names in the answer | the kinds that `--only` and `--skip` take; the gate rules `kind-failed`, `kind-incomplete`, `kind-skipped`, `secret-found`, `severity-high`, `severity-unrated` and `known-exploited`; the count names of a kind; the statuses of a kind and of an engine `ok`, `failed` and `skipped`; the severity of a finding `critical`, `high`, `medium`, `low`, `info` and `unrated`; its confidence `high`, `medium` and `low`; its status `new`, `known`, `waived` and `fixed`; the error codes `USAGE`, `NOT_FOUND`, `COMING_SOON`, `NEEDS_PERSON`, `POLICY`, `HISTORY`, `HOME`, `DATA` and `INTERNAL` |
-| Files | the cops folder `~/.cops` (or the folder `COPS_HOME` names) and the advisory data that `cops update --data` writes in it |
+| Files | the Cops folder `~/.cops` (or the folder `COPS_HOME` names) and the advisory data that `cops update --data` writes in it |
 
 Experimental, and may change in any release:
 
@@ -172,7 +170,7 @@ Experimental, and may change in any release:
 
 | Layer | What it is |
 |---|---|
-| Tools | cops's own engines for both teams behind one front |
+| Tools | Cops's own engines for both teams behind one front |
 | Agent | guarded commands an AI agent can run. An agent can check and read fixes. It can never waive a finding or loosen the gate |
 | AI | optional, with your own key, off by default: sort findings, explain them, write a patch, write the summary |
 
@@ -185,13 +183,13 @@ Experimental, and may change in any release:
 
 ## License
 
-cops is free and open source under the
+Cops is free and open source under the
 [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0). You can use it
-for any purpose, at home or at work. If you change cops and give it to
+for any purpose, at home or at work. If you change Cops and give it to
 others, or let them use it over a network, you must share the source code
 of your version under the same license.
 
-Want to build cops into a closed-source product, or does your company
+Want to build Cops into a closed-source product, or does your company
 not allow AGPL software? A [commercial license](COMMERCIAL_LICENSE.md) is
 available. Contributors sign a short
 [Contributor License Agreement](CLA.md) once.
