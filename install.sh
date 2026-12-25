@@ -67,6 +67,27 @@ fetch() {
   curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o "$2" "$1"
 }
 
+# latest_prerelease_tag: the tag_name of the newest release from the API
+# (newest first, prereleases included), or empty when the API cannot be
+# reached or names none. Used only when there is no full release yet.
+latest_prerelease_tag() {
+  api="https://api.github.com/repos/$REPO/releases?per_page=1"
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
+      -H "Accept: application/vnd.github+json" \
+      -H "Authorization: Bearer $GITHUB_TOKEN" \
+      "$api" >"$tmp/releases.json" 2>/dev/null || return 0
+  else
+    curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
+      -H "Accept: application/vnd.github+json" \
+      "$api" >"$tmp/releases.json" 2>/dev/null || return 0
+  fi
+  tr -d '\r' <"$tmp/releases.json" \
+    | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' \
+    | head -n1 \
+    | sed 's/.*"\([^"]*\)"$/\1/'
+}
+
 # get URL FILE: download, or say in words why not
 get() {
   if fetch "$1" "$2"; then return 0; fi
@@ -88,7 +109,23 @@ sha256_of() {
 }
 
 echo "Downloading $file ..."
-get "$base/$file" "$tmp/$file"
+# With no COPS_VERSION, releases/latest/download serves the newest full
+# release. Until v1.0.0 there is none, so that fetch 404s: fall back to the
+# newest prerelease named by the API. The guard keeps set -e from exiting on
+# the probe's failed fetch; if the API names no tag, base stays as it was and
+# get() prints its helpful error.
+if [ -z "$v" ]; then
+  if ! fetch "$base/$file" "$tmp/$file"; then
+    tag=$(latest_prerelease_tag)
+    if [ -n "$tag" ]; then
+      echo "No stable release yet, installing $tag, a release candidate." >&2
+      base="https://github.com/$REPO/releases/download/$tag"
+    fi
+    get "$base/$file" "$tmp/$file"
+  fi
+else
+  get "$base/$file" "$tmp/$file"
+fi
 get "$base/checksums.txt" "$tmp/checksums.txt"
 
 echo "Checking the SHA-256 against checksums.txt ..."

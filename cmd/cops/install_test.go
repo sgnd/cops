@@ -21,8 +21,13 @@ import (
 
 const releases = "https://github.com/sgnd/cops/releases/"
 
+// api is where install.sh asks for the newest release (prereleases
+// included) when there is no full release yet.
+const api = "https://api.github.com/repos/sgnd/cops/releases"
+
 // fakeCurl answers as curl -o FILE URL does: the file, or exit 22 (what
-// curl -f gives for a 404).
+// curl -f gives for a 404). It also serves the releases API from
+// $FAKE_SITE/api-releases.json, printed to stdout as the real API would.
 const fakeCurl = `#!/bin/sh
 echo "$*" >>"$FAKE_ARGS"
 out= url=
@@ -34,11 +39,15 @@ while [ $# -gt 0 ]; do
 done
 echo "$url" >>"$FAKE_LOG"
 case "$url" in
-  ` + releases + `*) p=${url#` + releases + `} ;;
+  ` + api + `*)
+    [ -f "$FAKE_SITE/api-releases.json" ] || exit 22
+    cat "$FAKE_SITE/api-releases.json" ;;
+  ` + releases + `*)
+    p=${url#` + releases + `}
+    [ -f "$FAKE_SITE/$p" ] || exit 22
+    cp "$FAKE_SITE/$p" "$out" ;;
   *) exit 6 ;;
 esac
-[ -f "$FAKE_SITE/$p" ] || exit 22
-cp "$FAKE_SITE/$p" "$out"
 `
 
 const fakeUname = `#!/bin/sh
@@ -200,6 +209,11 @@ func TestInstallLatestWithAndWithoutAttestation(t *testing.T) {
 		if strings.Join(r.fetched, " ") != strings.Join(want, " ") {
 			t.Errorf("attestation %v: fetched %q, want only %q", withAttestation, r.fetched, want)
 		}
+		// A full release at releases/latest: the API is never asked (the two
+		// fetches above are all), and nothing announces a prerelease.
+		if strings.Contains(r.stderr, "No stable release yet") {
+			t.Errorf("attestation %v: stderr announces a prerelease: %q", withAttestation, r.stderr)
+		}
 		verify := "gh attestation verify cops_linux_amd64.tar.gz --repo sgnd/cops --signer-workflow sgnd/cops/.github/workflows/release.yml"
 		if !strings.Contains(r.stdout, verify) {
 			t.Errorf("attestation %v: stdout does not print %q:\n%s", withAttestation, verify, r.stdout)
@@ -224,6 +238,44 @@ func TestInstallNamedVersionIntoAFolder(t *testing.T) {
 	}
 	if len(r.fetched) == 0 || r.fetched[0] != releases+"download/v1.2.3/cops_darwin_arm64.tar.gz" {
 		t.Errorf("fetched %q, want the darwin arm64 archive of v1.2.3 first", r.fetched)
+	}
+}
+
+// With no COPS_VERSION and no full release, install.sh installs the newest
+// prerelease: releases/latest/download 404s, so it asks the API for the
+// newest tag, installs that release and prints a one-line notice.
+func TestInstallNewestPrerelease(t *testing.T) {
+	site := t.TempDir()
+	program := "#!/bin/sh\necho cops v1.0.0-rc.7\n"
+	release(t, site, "download/v1.0.0-rc.7", map[string][]byte{"cops_linux_amd64.tar.gz": archive(t, program)}, false)
+	write(t, filepath.Join(site, "api-releases.json"), []byte(`[{"tag_name": "v1.0.0-rc.7"}]`+"\n"), 0o644)
+	r := runInstall(t, site, "Linux", "x86_64")
+	if r.code != 0 {
+		t.Fatalf("exit %d, stderr %q", r.code, r.stderr)
+	}
+	dest := filepath.Join(r.home, ".local", "bin", "cops")
+	if got := installed(t, dest); got != program {
+		t.Errorf("installed %q, want the prerelease program", got)
+	}
+	notice := "No stable release yet, installing v1.0.0-rc.7, a release candidate."
+	if !strings.Contains(r.stderr, notice) {
+		t.Errorf("stderr %q, want it to say %q", r.stderr, notice)
+	}
+	wantArchive := releases + "download/v1.0.0-rc.7/cops_linux_amd64.tar.gz"
+	hitArchive, hitAPI := false, false
+	for _, u := range r.fetched {
+		if u == wantArchive {
+			hitArchive = true
+		}
+		if strings.HasPrefix(u, api) {
+			hitAPI = true
+		}
+	}
+	if !hitArchive {
+		t.Errorf("fetched %q, want the prerelease archive %q", r.fetched, wantArchive)
+	}
+	if !hitAPI {
+		t.Errorf("fetched %q, want the releases API to be asked", r.fetched)
 	}
 }
 
