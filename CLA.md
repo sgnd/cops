@@ -79,4 +79,4 @@ for someone else.
 The maintainer looks for your line, and for a comment from every other
 commit author, before the pull request is merged.
 
-Signing for a company? Email **sugandaletters@gmail.com** first.
+Signing for a company? Email **hi@efolusi.com** first.
