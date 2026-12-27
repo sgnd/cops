@@ -157,9 +157,9 @@ var usages = map[Key]usage{
 	{Scope: TeamBlue, Verb: "check"}: {"[FOLDER]", func() *flag.FlagSet { return newBlueFlags().set }},
 	{Scope: TeamRed, Verb: "check"}:  {"HOST", func() *flag.FlagSet { return newCheckFlags().set }},
 
-	{Scope: "site", Verb: "add"}:    {"HOST", func() *flag.FlagSet { return newSiteAddFlags().set }},
-	{Scope: "site", Verb: "list"}:   {},
-	{Scope: "site", Verb: "remove"}: {arg: "HOST"},
+	{Scope: "grant", Verb: "add"}:    {"HOST", func() *flag.FlagSet { return newGrantAddFlags().set }},
+	{Scope: "grant", Verb: "list"}:   {},
+	{Scope: "grant", Verb: "remove"}: {arg: "HOST"},
 }
 
 func (u usage) line(prefix string) string {

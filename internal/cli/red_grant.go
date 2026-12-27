@@ -15,21 +15,21 @@ import (
 	"github.com/sgnd/cops/internal/out"
 )
 
-// A saved permission is a red-team site entry: it records that a person
-// allows cops to reach a target, and the egress scope the reach stays
+// A grant is the red team's saved, scoped permission: it records that a
+// person allows cops to reach a target, and the egress scope the reach stays
 // inside. Writing one is person-only; a red check then reads it instead of
-// asking each time. These are the add, list and remove of that entry.
+// asking each time. These are the add, list and remove of that permission.
 
-// siteAddFlags are the flags of a saved permission.
-type siteAddFlags struct {
+// grantAddFlags are the flags of a saved permission.
+type grantAddFlags struct {
 	set   *flag.FlagSet
 	until string
 	ref   string
 	scope string
 }
 
-func newSiteAddFlags() *siteAddFlags {
-	f := &siteAddFlags{set: flag.NewFlagSet("add", flag.ContinueOnError)}
+func newGrantAddFlags() *grantAddFlags {
+	f := &grantAddFlags{set: flag.NewFlagSet("add", flag.ContinueOnError)}
 	f.set.SetOutput(io.Discard) // its messages repeat what was typed
 	f.set.StringVar(&f.until, "until", "", "the `DATE` (YYYY-MM-DD, UTC) a written authorisation runs to; without it the target is marked owned")
 	f.set.StringVar(&f.ref, "ref", "", "a `REFERENCE` for the authorisation, such as a ticket or a contract")
@@ -37,11 +37,11 @@ func newSiteAddFlags() *siteAddFlags {
 	return f
 }
 
-// runRedSiteAdd saves a scoped permission for a target. Only a person may:
-// the saved entry carries the permission to touch the target, and an agent
+// runRedGrantAdd saves a scoped permission for a target. Only a person may:
+// the saved grant carries the permission to touch the target, and an agent
 // can never grant itself one.
-func runRedSiteAdd(c call) (Result, *out.Error) {
-	f := newSiteAddFlags()
+func runRedGrantAdd(c call) (Result, *out.Error) {
+	f := newGrantAddFlags()
 	target, uerr := targetThenFlags(f.set, c.rest, "add")
 	if uerr != nil {
 		return Result{}, uerr
@@ -81,9 +81,9 @@ func runRedSiteAdd(c call) (Result, *out.Error) {
 	return Result{Data: g, Text: addText(g)}, nil
 }
 
-// runRedSiteList lists the saved permissions. It only reads, so an agent may
+// runRedGrantList lists the saved permissions. It only reads, so an agent may
 // run it.
-func runRedSiteList(c call) (Result, *out.Error) {
+func runRedGrantList(c call) (Result, *out.Error) {
 	if rest := trimDashDash(c.rest); len(rest) > 0 {
 		return Result{}, out.Usage("list takes no target")
 	}
@@ -101,9 +101,9 @@ func runRedSiteList(c call) (Result, *out.Error) {
 	return Result{Data: map[string]any{"grants": gs}, Text: listText(gs)}, nil
 }
 
-// runRedSiteRemove deletes the saved permission for a target. Removing it
+// runRedGrantRemove deletes the saved permission for a target. Removing it
 // takes the permission away, so it is person-only too.
-func runRedSiteRemove(c call) (Result, *out.Error) {
+func runRedGrantRemove(c call) (Result, *out.Error) {
 	target, uerr := targetThenFlags(flag.NewFlagSet("remove", flag.ContinueOnError), c.rest, "remove")
 	if uerr != nil {
 		return Result{}, uerr
@@ -124,7 +124,7 @@ func runRedSiteRemove(c call) (Result, *out.Error) {
 		return Result{}, internalErr(err)
 	}
 	if !removed {
-		return Result{}, out.Errf(out.ExitNotFound, "NOT_FOUND", "run cops red site http list to see the saved permissions", "there is no saved permission for %s", host)
+		return Result{}, out.Errf(out.ExitNotFound, "NOT_FOUND", "run cops red grant list to see the saved permissions", "there is no saved permission for %s", host)
 	}
 	return Result{Data: map[string]any{"removed": host}, Text: "removed the saved permission for " + host + "\n"}, nil
 }
@@ -144,7 +144,7 @@ func targetThenFlags(set *flag.FlagSet, rest []string, verb string) (string, *ou
 	set.SetOutput(io.Discard)
 	rest = trimDashDash(rest)
 	if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
-		return "", out.Usage("give the target first: cops red site http %s HOST", verb)
+		return "", out.Usage("give the target first: cops red grant %s HOST", verb)
 	}
 	if err := set.Parse(rest[1:]); err != nil {
 		return "", out.Usage("a flag is not known, or its value is missing or wrong")

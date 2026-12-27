@@ -121,6 +121,25 @@ func Open(dir string) *Store { return &Store{dir: dir} }
 
 func (s *Store) path() string { return filepath.Join(s.dir, file) }
 
+// lockPath is the sidecar lockfile that serialises writers of the store.
+func (s *Store) lockPath() string { return filepath.Join(s.dir, file+".lock") }
+
+// locked runs fn while holding an exclusive lock on the store, so two writers
+// cannot lose each other's change (above all, a revoke that overlaps another
+// write). The lock is released when fn returns. It fails closed: if the lock
+// cannot be taken, fn does not run and the write is refused.
+func (s *Store) locked(fn func() error) error {
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return err
+	}
+	unlock, err := lockFile(s.lockPath())
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return fn()
+}
+
 // List returns every saved grant, by target. A folder with no grants file is
 // no grants, not an error.
 func (s *Store) List() ([]Grant, error) {
@@ -161,42 +180,52 @@ func (s *Store) Put(g Grant) error {
 	if _, err := g.Prefixes(); err != nil {
 		return err
 	}
-	gs, err := s.load()
-	if err != nil {
-		return err
-	}
-	replaced := false
-	for i := range gs {
-		if gs[i].Target == g.Target {
-			gs[i] = g
-			replaced = true
-			break
+	return s.locked(func() error {
+		gs, err := s.load()
+		if err != nil {
+			return err
 		}
-	}
-	if !replaced {
-		gs = append(gs, g)
-	}
-	return s.write(gs)
+		replaced := false
+		for i := range gs {
+			if gs[i].Target == g.Target {
+				gs[i] = g
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			gs = append(gs, g)
+		}
+		return s.write(gs)
+	})
 }
 
-// Remove deletes the grant for target. ok is false when there was none.
+// Remove deletes the grant for target. ok is false when there was none. The
+// whole read-modify-write runs under the store lock, so a revoke is never
+// lost to a write that overlaps it.
 func (s *Store) Remove(target string) (ok bool, err error) {
-	gs, err := s.load()
+	err = s.locked(func() error {
+		gs, e := s.load()
+		if e != nil {
+			return e
+		}
+		kept := make([]Grant, 0, len(gs))
+		for _, g := range gs {
+			if g.Target == target {
+				ok = true
+				continue
+			}
+			kept = append(kept, g)
+		}
+		if !ok {
+			return nil
+		}
+		return s.write(kept)
+	})
 	if err != nil {
 		return false, err
 	}
-	kept := make([]Grant, 0, len(gs))
-	for _, g := range gs {
-		if g.Target == target {
-			ok = true
-			continue
-		}
-		kept = append(kept, g)
-	}
-	if !ok {
-		return false, nil
-	}
-	return true, s.write(kept)
+	return ok, nil
 }
 
 // load reads the grants file. A file other users can read, one that is not a

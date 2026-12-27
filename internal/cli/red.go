@@ -66,7 +66,7 @@ func runRedCheck(c call) (Result, *out.Error) {
 	// No saved permission: only a person at the terminal may allow this one
 	// run. The host is not repeated in the refusal: an agent typed it.
 	if c.agent || c.confirm == nil {
-		return Result{}, out.NeedsPerson("looking at another machine needs a person: save a scoped permission with cops red site http add, or run this at a terminal")
+		return Result{}, out.NeedsPerson("looking at another machine needs a person: save a scoped permission with cops red grant add, or run this at a terminal")
 	}
 	if !c.confirm(host, redQuestion(host)) {
 		return Result{}, out.NeedsPerson("not confirmed, so nothing was sent")

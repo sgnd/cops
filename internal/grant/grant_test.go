@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 )
@@ -181,5 +182,50 @@ func TestGrantPrefixesBoundTheScope(t *testing.T) {
 	}
 	if !ps[1].Contains(one) || ps[1].Bits() != 32 {
 		t.Errorf("the single address range = %v, want a /32 that contains %v", ps[1], one)
+	}
+}
+
+// A revoke must never be lost to a write that overlaps it: if it could, the
+// permission would come back and the gate's promise would break. Two writers
+// run at once, many times; the removed grant is gone every time. Without the
+// store lock, the concurrent Put reloads the old list and writes the removed
+// grant back.
+func TestGrantRemoveIsNeverLostUnderConcurrency(t *testing.T) {
+	const iterations = 60
+	for i := 0; i < iterations; i++ {
+		s := Open(t.TempDir())
+		if err := s.Put(ownedGrant("victim.example")); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Put(ownedGrant("bystander.example")); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if _, err := s.Remove("victim.example"); err != nil {
+				t.Errorf("iter %d: Remove: %v", i, err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if err := s.Put(ownedGrant("other.example")); err != nil {
+				t.Errorf("iter %d: Put: %v", i, err)
+			}
+		}()
+		wg.Wait()
+		if _, ok, err := s.For("victim.example"); err != nil {
+			t.Fatalf("iter %d: For: %v", i, err)
+		} else if ok {
+			t.Fatalf("iter %d: the revoked grant came back; a remove was lost to a concurrent write", i)
+		}
+		// The concurrent writes both landed: nothing else was lost either.
+		if _, ok, _ := s.For("bystander.example"); !ok {
+			t.Fatalf("iter %d: an untouched grant was lost", i)
+		}
+		if _, ok, _ := s.For("other.example"); !ok {
+			t.Fatalf("iter %d: the concurrently added grant was lost", i)
+		}
 	}
 }
