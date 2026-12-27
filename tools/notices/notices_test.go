@@ -377,3 +377,34 @@ func TestCheckComparesWithTheCommittedFile(t *testing.T) {
 		t.Errorf("a fresh file failed: %v", err)
 	}
 }
+
+// TestGoListExcludesTestOnlyModules runs the real generator against the cops
+// module. golang.org/x/tools is in the module build list but is pulled in only
+// by a test of golang.org/x/mod, so it is not linked into cops and must not be
+// listed; the modules that non-test code requires must still be listed.
+func TestGoListExcludesTestOnlyModules(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+		t.Skipf("module root not found: %v", err)
+	}
+	t.Chdir(root)
+	mods, err := goList()
+	if err != nil {
+		t.Fatalf("goList: %v", err)
+	}
+	listed := map[string]bool{}
+	for _, m := range mods {
+		listed[m.Path] = true
+	}
+	if listed["golang.org/x/tools"] {
+		t.Error("golang.org/x/tools is needed only by a test but goList listed it")
+	}
+	for _, want := range []string{"github.com/BurntSushi/toml", "github.com/goccy/go-yaml", "golang.org/x/mod"} {
+		if !listed[want] {
+			t.Errorf("%s is linked into cops but goList did not list it", want)
+		}
+	}
+}
