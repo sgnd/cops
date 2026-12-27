@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 )
 
 const noticesFile = "THIRD_PARTY_NOTICES"
@@ -88,12 +89,48 @@ func goEnv() (map[string]string, error) {
 	return env, nil
 }
 
-// goList returns every module of the dependency tree, direct and indirect.
-// A module that is not in the module cache has no Dir, which generate reports.
+// goList returns the modules that cops links: every module of the dependency
+// tree, direct and indirect, that a non-test package imports. The full build
+// list of `go list -m all` also holds modules needed only by tests, which are
+// not linked into the binary and carry no licence obligation for it, so they
+// are left out. A module that is not in the module cache has no Dir, which
+// generate reports.
 func goList() ([]Module, error) {
+	shipped, err := shippedModules()
+	if err != nil {
+		return nil, err
+	}
 	out, err := goCommand("list", "-m", "-json", "all")
 	if err != nil {
 		return nil, errors.New("go list -m -json all failed")
 	}
-	return parseModules(bytes.NewReader(out))
+	mods, err := parseModules(bytes.NewReader(out))
+	if err != nil {
+		return nil, err
+	}
+	kept := make([]Module, 0, len(mods))
+	for _, m := range mods {
+		if shipped[m.Path] {
+			kept = append(kept, m)
+		}
+	}
+	return kept, nil
+}
+
+// shippedModules returns the set of module paths that the non-test packages
+// import, directly or indirectly: the third-party code linked into cops. It
+// reads the import closure from `go list -deps ./...`, which leaves out the
+// imports of test files, so a module needed only by a test is not in the set.
+func shippedModules() (map[string]bool, error) {
+	out, err := goCommand("list", "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}}{{end}}{{end}}", "./...")
+	if err != nil {
+		return nil, errors.New("go list -deps ./... failed")
+	}
+	set := map[string]bool{}
+	for _, line := range strings.Split(string(out), "\n") {
+		if p := strings.TrimSpace(line); p != "" {
+			set[p] = true
+		}
+	}
+	return set, nil
 }
