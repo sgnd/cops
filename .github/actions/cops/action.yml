@@ -1,0 +1,79 @@
+name: Cops security check
+description: Install Cops and run a blue check, failing the job on a failed gate (exit code 9).
+
+# This action lives inside the CLI repository so it is versioned with the CLI.
+# From another repository, reference it by a tag:
+#   uses: sgnd/cops/.github/actions/cops@v1.1.0
+# Inside this repository, reference the local copy:
+#   uses: ./.github/actions/cops
+
+inputs:
+  version:
+    description: >-
+      The Cops release to install, such as v1.1.0. Empty installs the latest
+      release; pin it for a repeatable run.
+    default: ""
+  target:
+    description: The folder to check.
+    default: "."
+  changed-from:
+    description: >-
+      Path to a file that lists the changed files, one per line, relative to
+      the target. When set, Cops reports and gates only findings in those
+      files (a pull-request diff scope). Empty checks everything.
+    default: ""
+  args:
+    description: >-
+      Extra arguments passed to `cops blue check`, such as "--skip dependency"
+      or "--timeout 5m". Set by the workflow author, not by event text.
+    default: ""
+  format:
+    description: >-
+      Report format. "sarif" writes a SARIF file to `output` for upload to code
+      scanning (needs a Cops build with the --format/--out flags). Empty prints
+      the normal report.
+    default: ""
+  output:
+    description: The report file to write when `format` is set.
+    default: cops.sarif
+
+outputs:
+  report:
+    description: The report file path, when `format` is set.
+    value: ${{ steps.run.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install Cops
+      shell: bash
+      env:
+        COPS_VERSION: ${{ inputs.version }}
+        COPS_INSTALL_DIR: ${{ runner.temp }}/cops-bin
+      run: |
+        set -euo pipefail
+        curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/sgnd/cops/main/install.sh | sh
+        echo "$COPS_INSTALL_DIR" >> "$GITHUB_PATH"
+
+    - name: Run cops blue check
+      id: run
+      shell: bash
+      env:
+        COPS_TARGET: ${{ inputs.target }}
+        COPS_CHANGED_FROM: ${{ inputs.changed-from }}
+        COPS_ARGS: ${{ inputs.args }}
+        COPS_FORMAT: ${{ inputs.format }}
+        COPS_OUTPUT: ${{ inputs.output }}
+      run: |
+        set -euo pipefail
+        flags=()
+        if [ -n "$COPS_CHANGED_FROM" ]; then
+          flags+=(--changed-from "$COPS_CHANGED_FROM")
+        fi
+        if [ -n "$COPS_FORMAT" ]; then
+          flags+=(--format "$COPS_FORMAT" --out "$COPS_OUTPUT")
+          echo "report=$COPS_OUTPUT" >> "$GITHUB_OUTPUT"
+        fi
+        # COPS_ARGS is split on purpose so the author can pass several flags.
+        # shellcheck disable=SC2086
+        cops blue check "$COPS_TARGET" "${flags[@]}" $COPS_ARGS

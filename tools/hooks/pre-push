@@ -1,0 +1,21 @@
+#!/bin/sh
+# Cops pre-push hook: run the gate on what this push adds, before it leaves
+# the machine. Opt in with tools/install-hooks.sh; re-run it to update. cops
+# must be on PATH. One call of cops; it exits 9 and blocks the push when the
+# gate fails. With an upstream branch, only the changed files are gated;
+# without one, the whole target is gated.
+set -eu
+
+target="${COPS_HOOK_TARGET:-.}"
+upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)"
+
+if [ -n "$upstream" ]; then
+  changed="$(mktemp)"
+  trap 'rm -f "$changed"' EXIT
+  git diff --name-only --diff-filter=d "$upstream"...HEAD >"$changed"
+  set -- "$target" --changed-from "$changed"
+else
+  set -- "$target"
+fi
+
+cops blue check "$@"

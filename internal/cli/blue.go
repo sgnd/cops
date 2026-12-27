@@ -24,17 +24,19 @@ var (
 	blueComingSoon = []finding.Kind{finding.KindCode, finding.KindPackage, finding.KindLicense}
 )
 
-// blueFlags are the flags of every check, and two of the blue check's own.
+// blueFlags are the flags of every check, and the blue check's own.
 type blueFlags struct {
 	*checkFlags
-	advisories string
-	history    bool
+	advisories  string
+	history     bool
+	changedFrom string
 }
 
 func newBlueFlags() *blueFlags {
 	f := &blueFlags{checkFlags: newCheckFlags()}
 	f.set.StringVar(&f.advisories, "advisories", "", "look packages up in this `FOLDER` of OSV files, in place of the data cops update --data fetched")
 	f.set.BoolVar(&f.history, "history", false, "check every version of every file in the git history as well")
+	f.set.StringVar(&f.changedFrom, "changed-from", "", "report and gate only findings in the files listed in this `FILE` (one path per line, relative to the target), or - for standard input; for a pull-request run on a diff")
 	return f
 }
 
@@ -61,6 +63,13 @@ func runBlueCheck(c call) (Result, *out.Error) {
 	}
 	if info, serr := os.Stat(root); err != nil || serr != nil || !info.IsDir() {
 		return Result{}, out.Errf(out.ExitNotFound, "NOT_FOUND", "", "the target is not a folder that can be read")
+	}
+	if f.changedFrom != "" {
+		changed, uerr := loadChangedList(f.changedFrom)
+		if uerr != nil {
+			return Result{}, uerr
+		}
+		f.checkFlags.changed = changed
 	}
 	if f.history {
 		if !slices.Contains(kinds, finding.KindSecret) {
