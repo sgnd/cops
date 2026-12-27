@@ -20,7 +20,13 @@ You will be credited in the advisory unless you ask not to be.
 
 ## Supported versions
 
-Until 1.0.0, only the latest release is supported.
+| Version | Supported |
+|---|---|
+| 1.0.x | yes |
+| < 1.0.0 (release candidates) | no |
+
+Security fixes land in the next release on the 1.0.x line. There is no
+separate branch for older versions.
 
 ## Scope
 
