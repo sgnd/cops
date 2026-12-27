@@ -121,19 +121,35 @@ func TestDocsNameOnlyRealCommands(t *testing.T) {
 	}
 }
 
+// readFile reads a file of the repository for a docs test, or fails the test.
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// cutSection returns the text of a "## heading" section of a Markdown file,
+// up to the next "## " heading. ok is false when the file has no such section.
+func cutSection(doc, heading string) (string, bool) {
+	_, section, ok := strings.Cut(doc, "\n## "+heading+"\n")
+	if !ok {
+		return "", false
+	}
+	section, _, _ = strings.Cut(section, "\n## ")
+	return section, true
+}
+
 // sectionNames returns the code spans of the table rows of one section of
 // a Markdown file, sorted.
 func sectionNames(t *testing.T, file, heading string) []string {
 	t.Helper()
-	b, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, section, ok := strings.Cut(string(b), "\n## "+heading+"\n")
+	section, ok := cutSection(readFile(t, file), heading)
 	if !ok {
 		t.Fatalf("%s has no section %q", file, heading)
 	}
-	section, _, _ = strings.Cut(section, "\n## ")
 	var got []string
 	for _, line := range strings.Split(section, "\n") {
 		if !strings.HasPrefix(line, "|") {
@@ -196,5 +212,139 @@ func TestAgentSkillNamesOnlyRealFlags(t *testing.T) {
 		if !slices.Contains(known, flag) {
 			t.Errorf("skills/cops/SKILL.md names the flag %s, which no built command has", flag)
 		}
+	}
+}
+
+// The release docs must be true on the day v1.0.0 is tagged: no wording left
+// from before the release, and SECURITY.md must name the supported stable
+// line. These phrases were the docs blocker of the v1.0.0 audit.
+func TestReleaseDocsAreTrueForTheStableRelease(t *testing.T) {
+	stale := []string{"no release yet", "Until 1.0.0"}
+	for _, f := range []string{"../../README.md", "../../docs/plan.md", "../../SECURITY.md"} {
+		doc := readFile(t, f)
+		for _, s := range stale {
+			if strings.Contains(doc, s) {
+				t.Errorf("%s still contains %q, which is not true once v1.0.0 is released", f, s)
+			}
+		}
+	}
+	section, ok := cutSection(readFile(t, "../../SECURITY.md"), "Supported versions")
+	if !ok {
+		t.Fatal(`SECURITY.md has no "Supported versions" section`)
+	}
+	if !strings.Contains(section, "1.0") {
+		t.Error(`SECURITY.md "Supported versions" does not name the stable line (1.0.x)`)
+	}
+}
+
+// secretRuleID matches the id line of a built-in secret rule, and
+// secretRuleDesc its description line, in the engine's rule file. They are
+// at the top level of a [[rules]] block, so they start at the first column;
+// an allowlist's own description is indented or comes after the rule's and
+// is left out by the "first description after an id" rule below.
+var (
+	secretRuleID   = regexp.MustCompile(`^id = "([^"]+)"`)
+	secretRuleDesc = regexp.MustCompile(`^description = "([^"]+)"`)
+	secretWord     = regexp.MustCompile(`[a-z]{3,}`)
+)
+
+// secretStopwords are the words shared by many secret-rule descriptions, so
+// they do not single out a kind. The test asks for a word that does.
+var secretStopwords = map[string]bool{
+	"the": true, "key": true, "keys": true, "token": true, "tokens": true,
+	"api": true, "secret": true, "and": true, "access": true, "password": true,
+	"block": true, "url": true, "message": true, "queue": true,
+	"connection": true, "string": true, "storage": true, "account": true,
+	"project": true, "service": true, "admin": true, "live": true,
+	"test": true, "header": true, "bearer": true, "personal": true,
+	"fine": true, "grained": true, "oauth": true, "app": true, "refresh": true,
+}
+
+type secretRule struct{ id, desc string }
+
+// defaultSecretRules reads the id and description of every built-in secret
+// rule from the engine's rule file, which the engine embeds. It is the
+// source of truth for which secret kinds cops finds, so the README is
+// checked against it, not against this test's memory.
+func defaultSecretRules(t *testing.T) []secretRule {
+	t.Helper()
+	var rules []secretRule
+	var cur secretRule
+	have := false
+	for _, line := range strings.Split(readFile(t, "../engine/secret/default.toml"), "\n") {
+		if m := secretRuleID.FindStringSubmatch(line); m != nil {
+			if have {
+				rules = append(rules, cur)
+			}
+			cur, have = secretRule{id: m[1]}, true
+			continue
+		}
+		if m := secretRuleDesc.FindStringSubmatch(line); m != nil && have && cur.desc == "" {
+			cur.desc = m[1]
+		}
+	}
+	if have {
+		rules = append(rules, cur)
+	}
+	return rules
+}
+
+// distinctiveWords returns the words of a rule description that single out
+// the kind: letters only, at least three, and not a word shared by many
+// descriptions. "An AWS access key ID" gives {aws}.
+func distinctiveWords(desc string) []string {
+	var out []string
+	for _, w := range secretWord.FindAllString(strings.ToLower(desc), -1) {
+		if !secretStopwords[w] {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// The README's "What works today" section names every secret kind the engine
+// finds, and the generic rule by name with its condition. It fails if a rule
+// is added to or removed from the engine without the README following. The
+// audit (P2, P8) asked for the secret list and the generic rule's condition
+// in the docs before the tag.
+func TestReadmeNamesEverySecretKind(t *testing.T) {
+	section, ok := cutSection(readFile(t, "../../README.md"), "What works today")
+	if !ok {
+		t.Fatal(`README.md has no "What works today" section`)
+	}
+	low := strings.ToLower(section)
+
+	for _, s := range []string{"generic-secret-assignment", "generic-passphrase", "16 to 128", "3.5 bits"} {
+		if !strings.Contains(section, s) {
+			t.Errorf(`the README "What works today" section does not name %q (the generic rule and its condition)`, s)
+		}
+	}
+
+	named := 0
+	for _, r := range defaultSecretRules(t) {
+		if strings.HasPrefix(r.id, "generic-") {
+			if !strings.Contains(section, r.id) {
+				t.Errorf("the README does not name the generic rule %q", r.id)
+			}
+			continue
+		}
+		named++
+		words := distinctiveWords(r.desc)
+		if len(words) == 0 {
+			words = []string{strings.SplitN(r.id, "-", 2)[0]}
+		}
+		found := false
+		for _, w := range words {
+			if strings.Contains(low, w) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("the README %q section names no word of the secret kind %q (%q); add it to the Secrets list", "What works today", r.id, r.desc)
+		}
+	}
+	if named == 0 {
+		t.Fatal("read no named secret rules from default.toml; the parser or the file changed")
 	}
 }
