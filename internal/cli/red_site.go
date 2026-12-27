@@ -1,0 +1,249 @@
+package cli
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"strings"
+	"time"
+
+	"github.com/sgnd/cops/internal/grant"
+	"github.com/sgnd/cops/internal/home"
+	"github.com/sgnd/cops/internal/out"
+)
+
+// A saved permission is a red-team site entry: it records that a person
+// allows cops to reach a target, and the egress scope the reach stays
+// inside. Writing one is person-only; a red check then reads it instead of
+// asking each time. These are the add, list and remove of that entry.
+
+// siteAddFlags are the flags of a saved permission.
+type siteAddFlags struct {
+	set   *flag.FlagSet
+	until string
+	ref   string
+	scope string
+}
+
+func newSiteAddFlags() *siteAddFlags {
+	f := &siteAddFlags{set: flag.NewFlagSet("add", flag.ContinueOnError)}
+	f.set.SetOutput(io.Discard) // its messages repeat what was typed
+	f.set.StringVar(&f.until, "until", "", "the `DATE` (YYYY-MM-DD, UTC) a written authorisation runs to; without it the target is marked owned")
+	f.set.StringVar(&f.ref, "ref", "", "a `REFERENCE` for the authorisation, such as a ticket or a contract")
+	f.set.StringVar(&f.scope, "scope", "", "the addresses and CIDRs a check may reach, separated by commas; the target's own addresses by default")
+	return f
+}
+
+// runRedSiteAdd saves a scoped permission for a target. Only a person may:
+// the saved entry carries the permission to touch the target, and an agent
+// can never grant itself one.
+func runRedSiteAdd(c call) (Result, *out.Error) {
+	f := newSiteAddFlags()
+	target, uerr := targetThenFlags(f.set, c.rest, "add")
+	if uerr != nil {
+		return Result{}, uerr
+	}
+	if c.agent || c.confirm == nil {
+		return Result{}, out.NeedsPerson("saving a permission to test a target is a person's decision; an agent cannot do it. Run this at a terminal")
+	}
+	host, _, ok := parseHost(target)
+	if !ok {
+		return Result{}, out.Usage("the target is not one host name or address; give it without a scheme, a port, a path or a range")
+	}
+	g := grant.Grant{Target: host, By: grant.Person, Granted: time.Now().UTC().Format(time.RFC3339)}
+	if f.until != "" {
+		end, err := parseUntil(f.until)
+		if err != nil {
+			return Result{}, out.Usage("--until is not a date of the form YYYY-MM-DD")
+		}
+		g.Basis, g.Until, g.Ref = grant.Authorised, end.Format(time.RFC3339), strings.TrimSpace(f.ref)
+	} else {
+		g.Basis = grant.Owned
+		if strings.TrimSpace(f.ref) != "" {
+			return Result{}, out.Usage("--ref is for an authorisation; give --until as well, or leave both out for a target you own")
+		}
+	}
+	scope, uerr := scopeOf(f.scope, host)
+	if uerr != nil {
+		return Result{}, uerr
+	}
+	g.Scope = scope
+	dir, herr := homeDir()
+	if herr != nil {
+		return Result{}, herr
+	}
+	if err := grant.Open(dir).Put(g); err != nil {
+		return Result{}, internalErr(err)
+	}
+	return Result{Data: g, Text: addText(g)}, nil
+}
+
+// runRedSiteList lists the saved permissions. It only reads, so an agent may
+// run it.
+func runRedSiteList(c call) (Result, *out.Error) {
+	if rest := trimDashDash(c.rest); len(rest) > 0 {
+		return Result{}, out.Usage("list takes no target")
+	}
+	dir, herr := homeDir()
+	if herr != nil {
+		return Result{}, herr
+	}
+	gs, err := grant.Open(dir).List()
+	if err != nil {
+		return Result{}, internalErr(err)
+	}
+	if gs == nil {
+		gs = []grant.Grant{}
+	}
+	return Result{Data: map[string]any{"grants": gs}, Text: listText(gs)}, nil
+}
+
+// runRedSiteRemove deletes the saved permission for a target. Removing it
+// takes the permission away, so it is person-only too.
+func runRedSiteRemove(c call) (Result, *out.Error) {
+	target, uerr := targetThenFlags(flag.NewFlagSet("remove", flag.ContinueOnError), c.rest, "remove")
+	if uerr != nil {
+		return Result{}, uerr
+	}
+	if c.agent || c.confirm == nil {
+		return Result{}, out.NeedsPerson("removing a permission is a person's decision; an agent cannot do it. Run this at a terminal")
+	}
+	host, _, ok := parseHost(target)
+	if !ok {
+		return Result{}, out.Usage("the target is not one host name or address; give it without a scheme, a port, a path or a range")
+	}
+	dir, herr := homeDir()
+	if herr != nil {
+		return Result{}, herr
+	}
+	removed, err := grant.Open(dir).Remove(host)
+	if err != nil {
+		return Result{}, internalErr(err)
+	}
+	if !removed {
+		return Result{}, out.Errf(out.ExitNotFound, "NOT_FOUND", "run cops red site http list to see the saved permissions", "there is no saved permission for %s", host)
+	}
+	return Result{Data: map[string]any{"removed": host}, Text: "removed the saved permission for " + host + "\n"}, nil
+}
+
+// homeDir is cops's folder, or the HOME error.
+func homeDir() (string, *out.Error) {
+	dir, err := home.Dir()
+	if err != nil {
+		return "", homeErr(err)
+	}
+	return dir, nil
+}
+
+// targetThenFlags reads the target as the first word, then the flags after
+// it. The verb names the command in its errors.
+func targetThenFlags(set *flag.FlagSet, rest []string, verb string) (string, *out.Error) {
+	set.SetOutput(io.Discard)
+	rest = trimDashDash(rest)
+	if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
+		return "", out.Usage("give the target first: cops red site http %s HOST", verb)
+	}
+	if err := set.Parse(rest[1:]); err != nil {
+		return "", out.Usage("a flag is not known, or its value is missing or wrong")
+	}
+	if set.NArg() > 0 {
+		return "", out.Usage("more than one target; give one")
+	}
+	return rest[0], nil
+}
+
+// trimDashDash drops a leading "--" that marks the end of the flags.
+func trimDashDash(rest []string) []string {
+	if len(rest) > 0 && rest[0] == "--" {
+		return rest[1:]
+	}
+	return rest
+}
+
+// parseUntil reads an authorisation end date (YYYY-MM-DD, UTC) and returns
+// the first instant no longer allowed: the start of the day after, so the
+// whole named day is still inside the authorisation.
+func parseUntil(s string) (time.Time, error) {
+	d, err := time.Parse("2006-01-02", strings.TrimSpace(s))
+	if err != nil {
+		return time.Time{}, err
+	}
+	return d.AddDate(0, 0, 1), nil
+}
+
+// scopeOf reads the egress scope. A --scope value is a comma list of
+// addresses and CIDRs; with none, cops pins the target's own addresses, so
+// the saved scope is exact and a later address change does not silently widen
+// it.
+func scopeOf(scope, host string) ([]string, *out.Error) {
+	if strings.TrimSpace(scope) != "" {
+		var ss []string
+		for _, s := range strings.Split(scope, ",") {
+			s = strings.TrimSpace(s)
+			if s == "" {
+				continue
+			}
+			if _, err := grant.ParsePrefix(s); err != nil {
+				return nil, out.Usage("--scope entry %q is not an address or a CIDR", s)
+			}
+			ss = append(ss, s)
+		}
+		if len(ss) == 0 {
+			return nil, out.Usage("--scope is empty; give the addresses and CIDRs a check may reach")
+		}
+		return ss, nil
+	}
+	addrs, err := resolveAddrs(host)
+	if err != nil || len(addrs) == 0 {
+		return nil, out.Usage("cops could not resolve %s to pin an egress scope; give --scope with the addresses or CIDRs you authorise", host)
+	}
+	ss := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		ss = append(ss, a.Unmap().String())
+	}
+	return ss, nil
+}
+
+// resolveAddrs reads the addresses of host, or returns host itself when it is
+// already an address.
+func resolveAddrs(host string) ([]netip.Addr, error) {
+	if a, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{a.Unmap()}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
+func addText(g grant.Grant) string {
+	var b strings.Builder
+	if g.Basis == grant.Authorised {
+		fmt.Fprintf(&b, "saved: may test %s, authorised until %s", g.Target, g.Until)
+		if g.Ref != "" {
+			fmt.Fprintf(&b, " (ref %s)", clean(g.Ref))
+		}
+		b.WriteString("\n")
+	} else {
+		fmt.Fprintf(&b, "saved: may test %s, marked owned\n", g.Target)
+	}
+	fmt.Fprintf(&b, "egress scope: %s\n", strings.Join(g.Scope, ", "))
+	return b.String()
+}
+
+func listText(gs []grant.Grant) string {
+	if len(gs) == 0 {
+		return "no saved permissions\n"
+	}
+	var b strings.Builder
+	for _, g := range gs {
+		until := "owned"
+		if g.Basis == grant.Authorised {
+			until = "until " + g.Until
+		}
+		fmt.Fprintf(&b, "%-30s %-20s %s\n", clean(g.Target), until, strings.Join(g.Scope, ", "))
+	}
+	return b.String()
+}

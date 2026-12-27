@@ -140,7 +140,9 @@ A new file is used only when it arrived whole, can be read, and of every kind at
 | Teams | `blue` `red` |
 | Built-in | `update` `version` `schema` |
 
-The command table holds more commands, coming soon. Each answers `COMING_SOON` (exit 1), and help and `cops schema` leave it out; `cops schema --coming-soon` lists them all, and the [roadmap](docs/plan.md#commands-coming-soon) names them. Plain synonym: `scan` for `check`.
+The command table holds more commands, coming soon. Each answers `COMING_SOON` (exit 1), and help and `cops schema` leave it out; `cops schema --coming-soon` lists them all, and the [roadmap](docs/plan.md#commands-coming-soon) names them. Plain synonyms: `scan` for `check`, `ls` for `list`, `rm` for `remove`.
+
+A red check reaches a target only inside a permission. This machine is always allowed. For any other host, a person first saves a scoped permission with `cops red site http add HOST`: `--until DATE` with `--ref` records a written authorisation that ends on that date, no `--until` marks a target you own, and `--scope` is the addresses and CIDRs a check may reach (the target's own addresses by default). After that, `cops red check HOST` runs without asking, inside the saved scope; the egress scope is enforced in the binary, so a check never reaches a host outside it. `cops red site http list` shows the permissions and `cops red site http remove HOST` deletes one. Saving and removing a permission is person-only: an agent cannot grant itself a target. With no saved permission, a person may still allow one run by confirming it at the terminal.
 
 ## What v1.0.0 keeps stable
 
@@ -148,7 +150,7 @@ From v1.0.0 on, what this table names changes only by adding: a new command, fla
 
 | Part | What stays |
 |---|---|
-| Commands | `cops blue check [FOLDER]` with `--only`, `--skip`, `--history`, `--timeout` and `--advisories`; `cops red check HOST` with `--only`, `--skip` and `--timeout`; `cops update --data` with `--timeout`; `cops version`; `cops schema` with `--coming-soon`; `--help`, `-h` and `--version`; the synonym `scan` for `check`, so `cops blue scan` runs `cops blue check` |
+| Commands | `cops blue check [FOLDER]` with `--only`, `--skip`, `--history`, `--timeout` and `--advisories`; `cops red check HOST` with `--only`, `--skip` and `--timeout`; `cops red site http add HOST` with `--until`, `--ref` and `--scope`, `cops red site http list`, and `cops red site http remove HOST`, the saved scoped permissions a red check reads; `cops update --data` with `--timeout`; `cops version`; `cops schema` with `--coming-soon`; `--help`, `-h` and `--version`; the synonyms `scan` for `check`, `ls` for `list` and `rm` for `remove`, so `cops blue scan` runs `cops blue check` |
 | The answer for a program | One JSON object on stdout when stdout is not a terminal, or when `COPS_AGENT=1` is set: `ok`, `command`, `data` or `error` (`code`, `message`, `hint`), and `meta` (`contract`, `version`, `duration_ms`) |
 | The data of a check | The fields with their types are listed in [`check-blue.golden`](internal/cli/testdata/check-blue.golden) and [`check-red.golden`](internal/cli/testdata/check-red.golden). A test holds one fixed run of each team to its list. A place in `locations[]` has `file`, `line`, `commit`, `package`, `version` and `url`, each left out where it does not apply |
 | The data of `cops schema` | `commands[]`, each with `command`, `scope`, `area`, `verb`, `tier` and `built`; `scope` and `area` are left out for a command that has none. The tiers are `read`, `change`, `protected`, `dangerous`, `safety` and `person` |
@@ -156,7 +158,7 @@ From v1.0.0 on, what this table names changes only by adding: a new command, fla
 | The data of `cops update --data` | `files[]`, each with `name`, `source` and `entries`. When a file is not updated, the answer is the error `DATA` in place of data, and its message says why |
 | Exit codes | 0 passed, 1 error (`COMING_SOON` too), 2 usage, 3 not found, 6 needs a person, 9 the gate failed. 7 (time out) and 8 (conflict) keep these meanings and are not returned yet |
 | Names in the answer | the kinds that `--only` and `--skip` take; the gate rules `kind-failed`, `kind-incomplete`, `kind-skipped`, `secret-found`, `severity-high`, `severity-unrated` and `known-exploited`; the count names of a kind; the statuses of a kind and of an engine `ok`, `failed` and `skipped`; the severity of a finding `critical`, `high`, `medium`, `low`, `info` and `unrated`; its confidence `high`, `medium` and `low`; its status `new`, `known`, `waived` and `fixed`; the error codes `USAGE`, `NOT_FOUND`, `COMING_SOON`, `NEEDS_PERSON`, `POLICY`, `HISTORY`, `HOME`, `DATA` and `INTERNAL` |
-| Files | the Cops folder `~/.cops` (or the folder `COPS_HOME` names) and the advisory data that `cops update --data` writes in it |
+| Files | the Cops folder `~/.cops` (or the folder `COPS_HOME` names), the advisory data that `cops update --data` writes in it, and the saved red permissions in `grants.json`, a file only its owner can read |
 
 Experimental, and may change in any release:
 

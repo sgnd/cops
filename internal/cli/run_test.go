@@ -79,7 +79,8 @@ func TestHelpFlagAsAValueIsNotHelp(t *testing.T) {
 // Every leaf the table has but no code behind answers COMING_SOON, exit 1,
 // with the envelope of the command the caller typed.
 func TestEveryLeafWithoutCodeAnswersComingSoon(t *testing.T) {
-	built := map[string]bool{"version": true, "schema": true, "blue check": true, "red check": true, "update": true}
+	built := map[string]bool{"version": true, "schema": true, "blue check": true, "red check": true, "update": true,
+		"red site http add": true, "red site http list": true, "red site http remove": true}
 	n := 0
 	for _, l := range Leaves() {
 		if built[l.Command()] {
@@ -173,7 +174,8 @@ func TestVersionNamesTheBuild(t *testing.T) {
 
 // builtCommands are the commands that work: the ones help and the default
 // schema show. Every other command of the table answers COMING_SOON.
-var builtCommands = []string{"update", "version", "schema", "blue check", "red check"}
+var builtCommands = []string{"update", "version", "schema", "blue check", "red check",
+	"red site http add", "red site http list", "red site http remove"}
 
 type schemaEntry struct {
 	Command string `json:"command"`
@@ -289,7 +291,7 @@ func TestHelpShowsOnlyWhatIsBuilt(t *testing.T) {
 	}{
 		{nil, top}, {[]string{"--help"}, top}, {[]string{"-h"}, top},
 		{[]string{"blue", "--help"}, []string{"check"}},
-		{[]string{"red", "-h"}, []string{"check"}},
+		{[]string{"red", "-h"}, []string{"check", "site"}},
 	} {
 		h := help(t, tt.args...)
 		if !slices.Equal(h.Commands, tt.want) || h.Built == nil || !*h.Built {
