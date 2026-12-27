@@ -21,13 +21,14 @@ const (
 	KindTLS        Kind = "tls"        // TLS configuration of a host
 	KindService    Kind = "service"    // services of a host that others can reach
 	KindCrypto     Kind = "crypto"     // quantum-vulnerable or weak cryptography
+	KindDomain     Kind = "domain"     // the external attack surface of a domain: discovered hosts and subdomains
 )
 
 // kinds is the one source of the closed list. Every other package reads it
 // through Kinds or ParseKind.
 var kinds = []Kind{
 	KindSecret, KindCode, KindDependency, KindPackage, KindLicense, KindIaC,
-	KindImage, KindWorkflow, KindPosture, KindWeb, KindTLS, KindService, KindCrypto,
+	KindImage, KindWorkflow, KindPosture, KindWeb, KindTLS, KindService, KindCrypto, KindDomain,
 }
 
 // Kinds returns the closed list of kinds, in their fixed order.
