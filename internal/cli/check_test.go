@@ -239,8 +239,17 @@ func TestRedCheckOfThisMachine(t *testing.T) {
 	if len(got) != 1 || !got[0].OnlyLoopback {
 		t.Errorf("the engine got %+v, want it held to loopback", got)
 	}
-	if a.Team != "red" || len(a.Kinds) != 1 || a.Kinds[0].Kind != "service" || a.Kinds[0].Status != "ok" {
-		t.Errorf("answer = %+v", a)
+	// The red team checks service, web and tls of this machine; nothing
+	// answers on loopback here, so each ends ok with no finding.
+	if a.Team != "red" || len(a.Kinds) != 3 {
+		t.Fatalf("answer = %+v", a)
+	}
+	// The report lists the asked kinds in the fixed kind order: web, tls,
+	// then service.
+	for i, want := range []string{"web", "tls", "service"} {
+		if a.Kinds[i].Kind != want || a.Kinds[i].Status != "ok" {
+			t.Errorf("kind %d = %+v, want %s ok", i, a.Kinds[i], want)
+		}
 	}
 	// The kinds of the blue team are not asked for here, so they do not fail it.
 	if slices.Contains(a.Gate.FailedRules, "kind-skipped") {
@@ -390,13 +399,14 @@ func TestSkipNamesTheKindsLeftOut(t *testing.T) {
 	if code != out.ExitOK || !a.Gate.Passed {
 		t.Errorf("exit %d, gate %+v", code, a.Gate)
 	}
-	// A kind that is coming soon is named once, under "not checked (coming soon)".
+	// web is a built red kind now (the passive web checks): named by --only
+	// and left out with --skip, it is reported under left_out, not coming soon.
 	_, a, stdout := check(t, "red", "check", "127.0.0.1", "--only", "service,web", "--skip", "web")
-	if len(a.LeftOut) != 0 || !slices.Contains(a.ComingSoon, "web") {
+	if !slices.Equal(a.LeftOut, []string{"web"}) || slices.Contains(a.ComingSoon, "web") {
 		t.Errorf("red: left_out = %v, coming_soon = %v", a.LeftOut, a.ComingSoon)
 	}
-	if !strings.Contains(stdout, `"left_out":[]`) {
-		t.Errorf("red: an empty left_out is not []: %s", stdout)
+	if !strings.Contains(stdout, "not checked, left out with --skip: web") {
+		t.Errorf("red: the text does not name web as left out: %s", stdout)
 	}
 }
 

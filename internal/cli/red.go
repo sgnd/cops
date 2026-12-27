@@ -8,16 +8,20 @@ import (
 	"time"
 
 	"github.com/sgnd/cops/internal/engine/exposure"
+	"github.com/sgnd/cops/internal/engine/web"
 	"github.com/sgnd/cops/internal/finding"
 	"github.com/sgnd/cops/internal/grant"
 	"github.com/sgnd/cops/internal/home"
 	"github.com/sgnd/cops/internal/out"
 )
 
-// What a red check of a host covers, and what it will.
+// What a red check of a host covers, and what it will. The web and tls kinds
+// are the passive checks: the TLS configuration, and the security headers and
+// content security policy of the HTTPS response. Active checks that prove a
+// weakness are a later, separate kind and are not here.
 var (
-	redKinds      = []finding.Kind{finding.KindService}
-	redComingSoon = []finding.Kind{finding.KindWeb, finding.KindTLS}
+	redKinds      = []finding.Kind{finding.KindService, finding.KindWeb, finding.KindTLS}
+	redComingSoon = []finding.Kind{}
 )
 
 // runRedCheck looks at one host from the outside. This machine itself may be
@@ -43,7 +47,7 @@ func runRedCheck(c call) (Result, *out.Error) {
 	}
 	if own {
 		return runCheck(TeamRed, host, false, f, kinds, leftOut, redComingSoon, nil,
-			newExposure(exposure.Config{OnlyLoopback: true}))
+			newExposure(exposure.Config{OnlyLoopback: true}), newWeb(web.Config{OnlyLoopback: true}))
 	}
 	// A saved, scoped permission lets the check run without asking, inside the
 	// scope it allows. It reads before a person confirms, so an agent the
@@ -61,7 +65,7 @@ func runRedCheck(c call) (Result, *out.Error) {
 			return Result{}, out.NeedsPerson("the saved permission for %s allows no address; a person must set its scope again", host)
 		}
 		return runCheck(TeamRed, host, false, f, kinds, leftOut, redComingSoon, []string{grantNote(host, g)},
-			newExposure(exposure.Config{Allow: prefixes}))
+			newExposure(exposure.Config{Allow: prefixes}), newWeb(web.Config{Allow: prefixes}))
 	}
 	// No saved permission: only a person at the terminal may allow this one
 	// run. The host is not repeated in the refusal: an agent typed it.
@@ -72,7 +76,7 @@ func runRedCheck(c call) (Result, *out.Error) {
 		return Result{}, out.NeedsPerson("not confirmed, so nothing was sent")
 	}
 	return runCheck(TeamRed, host, false, f, kinds, leftOut, redComingSoon, nil,
-		newExposure(exposure.Config{ScopeToTarget: true}))
+		newExposure(exposure.Config{ScopeToTarget: true}), newWeb(web.Config{ScopeToTarget: true}))
 }
 
 // grantFor reads the saved permission for host, if there is one.
@@ -96,11 +100,15 @@ func grantNote(host string, g grant.Grant) string {
 	return fmt.Sprintf("red: ran under the saved permission for %s, marked owned", host)
 }
 
-// newExposure is a variable so a test can read the setting it gets.
-var newExposure = exposure.New
+// newExposure and newWeb are variables so a test can read the settings they
+// get.
+var (
+	newExposure = exposure.New
+	newWeb      = web.New
+)
 
 func redQuestion(host string) string {
-	return fmt.Sprintf("The red team will open one connection to each of %d ports of %s and ask what answers, and may open a second one, over TLS, to a port that gives no clear answer. It sends no login and changes nothing.\nGo on only when the host is yours, or its owner allowed this test in writing.", len(exposure.Ports()), host)
+	return fmt.Sprintf("The red team will open one connection to each of %d ports of %s and ask what answers, and may open a second one, over TLS, to a port that gives no clear answer. It also opens a few connections to the HTTPS service to read its TLS settings and response headers. It sends no login and changes nothing.\nGo on only when the host is yours, or its owner allowed this test in writing.", len(exposure.Ports()), host)
 }
 
 var hostRe = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*$`)

@@ -36,7 +36,7 @@ A tag `vX.Y.Z` of a commit on main makes a release: the gate runs and the macOS 
 |---|---|
 | `cops blue check` | Checks a folder, the current one unless you name another, for leaked secrets; packages with known vulnerabilities or reported malware, from the lockfiles and manifests of Go, npm, pnpm, Yarn, Maven, pip, Composer and Cargo; Dockerfiles; GitHub Actions workflows; and GitLab CI files. With `--history` it also checks every version of every file in the git history and names the commit that held a secret. |
 | `cops update --data` | Fetches the public advisory data that packages are looked up in: OSV, the list of vulnerabilities known to be exploited (CISA), and exploit scores (EPSS). It downloads whole files, so nobody learns which packages you have. |
-| `cops red check HOST` | Asks the services on a short list of ports of one host what they are, one harmless question each, and a second one over TLS where the first gets no clear answer. It reports the services that should not be reachable, above all those that answer without a login. It tries no login, reads no data and changes nothing. |
+| `cops red check HOST` | Asks the services on a short list of ports of one host what they are, one harmless question each, and a second one over TLS where the first gets no clear answer. It reports the services that should not be reachable, above all those that answer without a login. It also looks at the HTTPS service passively (the `web` and `tls` kinds): the TLS configuration (certificate validity and expiry, obsolete protocols, weak ciphers) and the response's security headers and content security policy. It tries no login, sends no attack payload, reads no data and changes nothing. |
 | `cops version` | Prints the version of Cops and the commit it was built from. A build from source without a version says it is a development build. |
 | `cops schema` | Lists the commands that work, with their safety tier. With `--coming-soon` it lists every command of the table, each marked built or not. |
 
@@ -95,6 +95,7 @@ Old keys and open services are what attackers try first.
 ### 4. The web, with permission first
 
 - Permission per target: you mark a target as yours, or as allowed in writing until a date, with a reference to the letter or contract. Cops checks every address against it before it connects, and stops on that date.
+- Passive web and TLS checks, built: the TLS configuration (certificate, obsolete protocols, weak ciphers) and the response's security headers and content security policy, read without sending any attack payload, all under the same permission.
 - Web and TLS checks that read the Nuclei template format. A template that would run code on your machine is refused.
 - Active checks for cross-site scripting and SQL injection, for proof only, started by a person.
 - Access between accounts: with two test accounts of your own, Cops repeats the requests of one as the other, to find records and functions the second should not reach. By default it only reads.
