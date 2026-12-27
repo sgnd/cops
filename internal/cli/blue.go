@@ -97,11 +97,15 @@ func runBlueCheck(c call) (Result, *out.Error) {
 			notes = append(notes, "dependency: a part of the advisory data is missing; run cops update --data")
 		}
 	}
-	return runCheck(TeamBlue, root, true, f.checkFlags, kinds, leftOut, blueComingSoon, notes,
+	res, cerr := runCheck(TeamBlue, root, true, f.checkFlags, kinds, leftOut, blueComingSoon, notes,
 		secret.New(secret.Config{Key: key, History: f.history}),
 		dependency.New(dep),
 		config.NewIaC(config.Config{}),
 		config.NewWorkflow(config.Config{}))
+	if cerr != nil {
+		return res, cerr
+	}
+	return f.writeReport(res, c.version)
 }
 
 // ageNote says how old the advisory data is: what was found since is not in

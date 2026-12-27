@@ -46,8 +46,12 @@ func runRedCheck(c call) (Result, *out.Error) {
 			return Result{}, out.NeedsPerson("not confirmed, so nothing was sent")
 		}
 	}
-	return runCheck(TeamRed, host, false, f, kinds, leftOut, redComingSoon, nil,
+	res, cerr := runCheck(TeamRed, host, false, f, kinds, leftOut, redComingSoon, nil,
 		newExposure(exposure.Config{OnlyLoopback: own}))
+	if cerr != nil {
+		return res, cerr
+	}
+	return f.writeReport(res, c.version)
 }
 
 // newExposure is a variable so a test can read the setting it gets.

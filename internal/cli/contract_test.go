@@ -185,6 +185,7 @@ func TestErrorCodesAreTheContract(t *testing.T) {
 		"POLICY":       noTier(Leaf{Path: []string{"fake"}}).Code,
 		"HISTORY":      code("blue", "check", "--history", t.TempDir()),
 		"INTERNAL":     internalErr(errors.New("x")).Code,
+		"REPORT":       code("blue", "check", "--only", "secret", "--format", "sarif", "--out", filepath.Join(t.TempDir(), "no-such-dir", "r.sarif"), t.TempDir()),
 	}
 	updateData = func(context.Context, string, func(string)) ([]advisory.Result, error) {
 		return []advisory.Result{{Name: "x", Error: "broken"}}, errors.New("x")
@@ -194,7 +195,7 @@ func TestErrorCodesAreTheContract(t *testing.T) {
 	t.Setenv("COPS_HOME", "relative")
 	got["HOME"] = code("blue", "check", t.TempDir())
 
-	want := []string{"USAGE", "NOT_FOUND", "COMING_SOON", "NEEDS_PERSON", "POLICY", "HISTORY", "HOME", "DATA", "INTERNAL"}
+	want := []string{"USAGE", "NOT_FOUND", "COMING_SOON", "NEEDS_PERSON", "POLICY", "HISTORY", "HOME", "DATA", "INTERNAL", "REPORT"}
 	for _, w := range want {
 		if got[w] != w {
 			t.Errorf("the case of %s gives %q", w, got[w])
