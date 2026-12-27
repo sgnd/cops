@@ -1,0 +1,13 @@
+#!/bin/sh
+# Cops pre-commit hook: scan the staged files for leaked secrets before a
+# commit. Opt in with tools/install-hooks.sh; re-run it to update. cops must
+# be on PATH. One call of cops; it exits 9 and blocks the commit when a
+# secret is found in a staged file.
+set -eu
+
+staged="$(mktemp)"
+trap 'rm -f "$staged"' EXIT
+git diff --cached --name-only --diff-filter=d >"$staged"
+[ -s "$staged" ] || exit 0
+
+cops blue check "${COPS_HOOK_TARGET:-.}" --only secret --changed-from "$staged"

@@ -20,6 +20,11 @@ type checkFlags struct {
 	set        *flag.FlagSet
 	only, skip string
 	timeout    time.Duration
+	// changed is the set of changed files for a changed-files run, each path
+	// relative to the scan target in slash form. Nil means every file is in
+	// scope; a non-nil (even empty) set limits the findings and the gate to
+	// those files. Only the blue check sets it (see --changed-from).
+	changed map[string]bool
 }
 
 func newCheckFlags() *checkFlags {
@@ -159,6 +164,13 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, co
 	rep, err := r.Run(context.Background(), engine.Options{Root: root, Only: kinds, Offline: offline, Timeout: f.timeout})
 	if err != nil {
 		return Result{}, internalErr(err)
+	}
+	if f.changed != nil {
+		// A changed-files run reports and gates only what the change touched.
+		// A kind that failed or left something out still fails the gate: its
+		// result cannot be trusted for the changed files either.
+		rep.Findings = keepChanged(rep.Findings, f.changed)
+		notes = append(notes, changedNote(len(f.changed)))
 	}
 	d := checkData{Team: team, ComingSoon: comingSoon, Findings: rep.Findings, Notes: append([]string{}, notes...), LeftOut: leftOut}
 	history := f.set.Lookup("history") != nil && f.set.Lookup("history").Value.String() == "true"
