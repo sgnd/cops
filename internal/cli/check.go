@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 	"unicode"
@@ -13,13 +14,15 @@ import (
 	"github.com/sgnd/cops/internal/finding"
 	"github.com/sgnd/cops/internal/gate"
 	"github.com/sgnd/cops/internal/out"
+	"github.com/sgnd/cops/internal/report"
 )
 
 // checkFlags are the flags both teams' checks have.
 type checkFlags struct {
-	set        *flag.FlagSet
-	only, skip string
-	timeout    time.Duration
+	set         *flag.FlagSet
+	only, skip  string
+	timeout     time.Duration
+	format, out string
 }
 
 func newCheckFlags() *checkFlags {
@@ -28,6 +31,8 @@ func newCheckFlags() *checkFlags {
 	f.set.StringVar(&f.only, "only", "", "check only these `KINDS`, separated by commas")
 	f.set.StringVar(&f.skip, "skip", "", "leave these `KINDS` out, separated by commas")
 	f.set.DurationVar(&f.timeout, "timeout", engine.DefaultTimeout, "give each engine at most this `DURATION`, such as 90s or 5m")
+	f.set.StringVar(&f.format, "format", string(report.FormatJSON), "write the findings as a report in this `FORMAT`: json (the envelope on stdout), sarif, csv, markdown or html")
+	f.set.StringVar(&f.out, "out", "", "write the report to this `FILE`; needed for a format other than json")
 	return f
 }
 
@@ -57,6 +62,16 @@ func (f *checkFlags) parse(rest []string) (string, *out.Error) {
 	}
 	if f.timeout <= 0 {
 		return "", out.Usage("--timeout is not above zero")
+	}
+	format, ferr := report.ParseFormat(f.format)
+	if ferr != nil {
+		return "", out.Usage("--format is not one of %s", join2(report.Formats()))
+	}
+	if format == report.FormatJSON && f.out != "" {
+		return "", out.Usage("--out is for a file report; --format json prints the envelope on stdout")
+	}
+	if format != report.FormatJSON && f.out == "" {
+		return "", out.Usage("--format %s writes a file; give --out PATH", format)
 	}
 	if len(words) == 0 {
 		return "", nil
@@ -210,6 +225,52 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, co
 
 func internalErr(err error) *out.Error {
 	return out.Errf(out.ExitError, "INTERNAL", "this is a bug in cops; report it", "the check could not start: %v", err)
+}
+
+// reportData is the answer when a check wrote a report to a file. It says
+// where the file is, in what format, and how many findings it holds; the
+// gate verdict stays so the answer is still read the same way.
+type reportData struct {
+	Path     string       `json:"path"`
+	Format   string       `json:"format"`
+	Findings int          `json:"findings"`
+	Gate     gate.Verdict `json:"gate"`
+}
+
+// writeReport renders the findings of res into the chosen format and writes
+// them to --out, when --format is not json. With --format json it returns res
+// as it is, so the default on-screen envelope is unchanged. The exit code of
+// res is kept, so a failed gate still ends the run with code 9.
+func (f *checkFlags) writeReport(res Result, version string) (Result, *out.Error) {
+	format, _ := report.ParseFormat(f.format) // parse already checked it
+	if format == report.FormatJSON {
+		return res, nil
+	}
+	d, ok := res.Data.(checkData)
+	if !ok {
+		return res, nil
+	}
+	b, err := report.Render(format, report.Input{
+		Tool: "cops", Version: version, Team: d.Team, Gate: d.Gate, Findings: d.Findings,
+	})
+	if err != nil {
+		return Result{}, out.Errf(out.ExitError, "REPORT", "", "the report could not be rendered: %v", err)
+	}
+	if err := os.WriteFile(f.out, b, 0o644); err != nil {
+		return Result{}, out.Errf(out.ExitError, "REPORT",
+			"check the --out path: its folder must exist and be writable", "the report could not be written: %v", err)
+	}
+	data := reportData{Path: f.out, Format: string(format), Findings: len(d.Findings), Gate: d.Gate}
+	return Result{Data: data, Text: fmt.Sprintf("wrote %d finding(s) to %s in %s format\n", len(d.Findings), f.out, format), Exit: res.Exit}, nil
+}
+
+// join2 lists formats for a usage message.
+func join2(fs []report.Format) string {
+	ws := make([]string, len(fs))
+	for i, f := range fs {
+		ws[i] = string(f)
+	}
+	return strings.Join(ws, ", ")
 }
 
 // text is the answer for a person: the verdict, the findings, then what was

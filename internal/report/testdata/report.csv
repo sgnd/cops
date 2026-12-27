@@ -1,0 +1,4 @@
+id,kind,rule,severity,confidence,status,title,fix,cve,cwe,owasp,reachable,epss,kev,locations
+a1b2c3,secret,aws-access-key-id,high,medium,new,AWS access key committed,rotate the key and remove it from the file and the history,,,,,,false,config/app.yaml:12
+d4e5f6,dependency,osv-GHSA-1234-abcd-5678,critical,high,new,Prototype pollution in lodash,upgrade lodash to 4.17.21,CVE-2024-1234,CWE-1321,A06:2021,yes,0.42,true,lodash 4.17.0
+97531a,iac,iac-open-ingress,medium,low,known,<script>alert(1)</script> ingress =cmd|pipe open to 0.0.0.0/0,restrict the ingress CIDR,,,,,,false,main.tf:3

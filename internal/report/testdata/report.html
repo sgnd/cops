@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cops blue report</title>
+<style>
+:root { color-scheme: light dark; }
+body { font: 15px/1.5 system-ui, sans-serif; margin: 0; padding: 1.5rem; max-width: 1100px; }
+h1 { font-size: 1.4rem; margin: 0 0 .5rem; }
+.gate { display: inline-block; padding: .2rem .6rem; border-radius: .3rem; font-weight: 600; }
+.pass { background: #0a7f3f; color: #fff; }
+.fail { background: #b00020; color: #fff; }
+.sub { color: #666; margin: .5rem 0 1rem; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: .5rem .6rem; border-bottom: 1px solid #8884; vertical-align: top; }
+th { font-weight: 600; }
+.sev { font-weight: 600; white-space: nowrap; }
+.sev-critical { color: #b00020; }
+.sev-high { color: #c0450a; }
+.sev-medium { color: #8a6d00; }
+.sev-low, .sev-info, .sev-unrated { color: #555; }
+code { font-family: ui-monospace, monospace; font-size: 13px; }
+.empty { color: #666; }
+</style>
+</head>
+<body>
+<h1>cops blue report</h1>
+<span class="gate fail">Gate: FAILED</span> <span class="sub">secret-found, severity-high</span>
+<p class="sub">3 finding(s): 1 critical, 1 high, 1 medium &middot; cops 1.1.0</p>
+
+<table>
+<thead><tr><th>Severity</th><th>Kind</th><th>Rule</th><th>Title</th><th>Location</th><th>Fix</th></tr></thead>
+<tbody>
+<tr>
+<td class="sev sev-high">high</td>
+<td>secret</td>
+<td><code>aws-access-key-id</code></td>
+<td>AWS access key committed</td>
+<td><code>config/app.yaml:12</code></td>
+<td>rotate the key and remove it from the file and the history</td>
+</tr>
+<tr>
+<td class="sev sev-critical">critical</td>
+<td>dependency</td>
+<td><code>osv-GHSA-1234-abcd-5678</code></td>
+<td>Prototype pollution in lodash <code>CVE-2024-1234</code> <code>CWE-1321</code> <code>A06:2021</code></td>
+<td><code>lodash 4.17.0</code></td>
+<td>upgrade lodash to 4.17.21</td>
+</tr>
+<tr>
+<td class="sev sev-medium">medium</td>
+<td>iac</td>
+<td><code>iac-open-ingress</code></td>
+<td>&lt;script&gt;alert(1)&lt;/script&gt; ingress =cmd|pipe open to 0.0.0.0/0</td>
+<td><code>main.tf:3</code></td>
+<td>restrict the ingress CIDR</td>
+</tr>
+</tbody>
+</table>
+
+</body>
+</html>
