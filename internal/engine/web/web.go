@@ -87,7 +87,7 @@ func New(cfg Config) *Engine {
 	return &Engine{
 		scope:   egress.Scope{OnlyLoopback: cfg.OnlyLoopback, ScopeToTarget: cfg.ScopeToTarget, Allow: cfg.Allow},
 		port:    httpsPort,
-		dial:    dial,
+		dial:    egress.Dialer(dialTimeout),
 		resolve: resolve,
 		now:     time.Now,
 	}
@@ -96,11 +96,6 @@ func New(cfg Config) *Engine {
 // Spec says the engine checks the web and TLS kinds, over the network.
 func (e *Engine) Spec() engine.Spec {
 	return engine.Spec{Name: Name, Kinds: []finding.Kind{finding.KindWeb, finding.KindTLS}, Network: true}
-}
-
-func dial(ctx context.Context, network, address string) (net.Conn, error) {
-	d := net.Dialer{Timeout: dialTimeout}
-	return d.DialContext(ctx, network, address)
 }
 
 func resolve(ctx context.Context, host string) ([]netip.Addr, error) {

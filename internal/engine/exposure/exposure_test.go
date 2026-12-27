@@ -450,27 +450,7 @@ func TestEgressScopeRefusesAnAddressOutsideIt(t *testing.T) {
 	}
 }
 
-// A simulated bug or redirect: a probe dials an address the run never
-// resolved. The guard refuses it, so no connection is made outside the scope.
-func TestEgressScopeStopsAStrayDial(t *testing.T) {
-	allow := []netip.Prefix{netip.MustParsePrefix("203.0.113.9/32")}
-	base := func(context.Context, string, string) (net.Conn, error) {
-		t.Fatal("the base dialer was reached for an out-of-scope address")
-		return nil, nil
-	}
-	g := guardedDial(base, allow)
-	if _, err := g(context.Background(), "tcp", "198.51.100.9:443"); err != errOutOfScope {
-		t.Errorf("stray dial = %v, want errOutOfScope", err)
-	}
-	// With no scope at all, every address is refused: fail closed.
-	g = guardedDial(base, nil)
-	if _, err := g(context.Background(), "tcp", "203.0.113.9:443"); err != errOutOfScope {
-		t.Errorf("empty scope dial = %v, want errOutOfScope", err)
-	}
-	// An in-scope address passes through to the base dialer.
-	reached := false
-	ok := func(context.Context, string, string) (net.Conn, error) { reached = true; return nil, connRefused }
-	if _, err := guardedDial(ok, allow)(context.Background(), "tcp", "203.0.113.9:443"); err != connRefused || !reached {
-		t.Errorf("in-scope dial = %v reached %v, want the base dialer", err, reached)
-	}
-}
+// The stray-dial and empty-scope cases of the guard itself are proven in
+// internal/egress (TestGuardRefusesOutsideTheScope, TestGuardEmptyScopeReachesNothing,
+// TestGuardRefusesAName); the exposure engine reaches them through that one
+// guard, and TestEgressScopeRefusesAnAddressOutsideIt proves it here end to end.

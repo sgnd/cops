@@ -23,13 +23,12 @@ func never(t *testing.T) DialFunc {
 func TestGuardRefusesOutsideTheScope(t *testing.T) {
 	allow := []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
 	g := Guard(never(t), allow)
-	for _, addr := range []string{"198.51.100.9:443", "[2001:db8::1]:443", "203.0.113.0:443"} {
+	for _, addr := range []string{"198.51.100.9:443", "[2001:db8::1]:443", "203.0.114.1:443"} {
 		if _, err := g(context.Background(), "tcp", addr); !errors.Is(err, ErrOutOfScope) {
 			t.Errorf("dial %s = %v, want ErrOutOfScope", addr, err)
 		}
 	}
-	// 203.0.113.0 is the network address of the range, which it does not
-	// contain; a host inside it is allowed.
+	// A host inside the range reaches the base dialer.
 	reached := false
 	ok := func(context.Context, string, string) (net.Conn, error) { reached = true; return nil, errStub }
 	if _, err := Guard(ok, allow)(context.Background(), "tcp", "203.0.113.9:443"); err != errStub || !reached {

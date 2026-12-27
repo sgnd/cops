@@ -14,6 +14,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"time"
 )
 
 // ErrOutOfScope stops a connection to an address the run's scope does not
@@ -62,6 +63,17 @@ func (s Scope) Allowed(addrs []netip.Addr) []netip.Prefix {
 
 // DialFunc dials one address, as net.Dialer.DialContext does.
 type DialFunc func(ctx context.Context, network, address string) (net.Conn, error)
+
+// Dialer returns the base dialer, with a per-connection timeout, that a guard
+// wraps. This is the one place in the module that opens an outbound
+// connection: every red engine dials through Guard(Dialer(...), scope), and a
+// test (TestOnlyEgressDials) fails if another package opens one by itself.
+func Dialer(timeout time.Duration) DialFunc {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		d := net.Dialer{Timeout: timeout}
+		return d.DialContext(ctx, network, address)
+	}
+}
 
 // Guard wraps base so a connection is made only to a literal address inside
 // allow. The address is split and parsed before the dial, so an address that

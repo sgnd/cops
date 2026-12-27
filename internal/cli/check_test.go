@@ -405,8 +405,8 @@ func TestSkipNamesTheKindsLeftOut(t *testing.T) {
 	if !slices.Equal(a.LeftOut, []string{"web"}) || slices.Contains(a.ComingSoon, "web") {
 		t.Errorf("red: left_out = %v, coming_soon = %v", a.LeftOut, a.ComingSoon)
 	}
-	if !strings.Contains(stdout, "not checked, left out with --skip: web") {
-		t.Errorf("red: the text does not name web as left out: %s", stdout)
+	if !strings.Contains(stdout, `"left_out":["web"]`) {
+		t.Errorf("red: left_out is not [\"web\"] in the JSON: %s", stdout)
 	}
 }
 
