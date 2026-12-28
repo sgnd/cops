@@ -371,7 +371,7 @@ func TestHelpOfABuiltCommandNamesItsArgumentAndFlags(t *testing.T) {
 		flags          []string
 	}{
 		{"blue check", "cops blue check [FOLDER] [flags]", []string{"--advisories", "--history", "--only", "--skip", "--timeout"}},
-		{"red check", "cops red check HOST [flags]", []string{"--only", "--skip", "--timeout"}},
+		{"red check", "cops red check HOST [flags]", []string{"--mode", "--only", "--rate", "--skip", "--timeout"}},
 		{"update", "cops update [flags]", []string{"--data", "--timeout"}},
 		{"schema", "cops schema [flags]", []string{"--coming-soon"}},
 		{"version", "cops version", nil},
