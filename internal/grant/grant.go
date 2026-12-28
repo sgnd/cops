@@ -44,10 +44,23 @@ const (
 	Authorised Basis = "authorised" // the person holds a written authorisation
 )
 
+// Level is how intrusive a check may be under this grant. A passive grant
+// allows only the reads (crawl, headers, TLS, discover); an active grant also
+// allows the proof-only active checks (OP40). The field is fail-closed: an
+// empty or absent level is passive, so a grant saved before the field, or one
+// a person did not mark active, never permits an active check.
+type Level string
+
+const (
+	Passive Level = "passive" // crawl, read, discover; no attack payload
+	Active  Level = "active"  // proof-only active checks (OP40)
+)
+
 // Grant is one saved permission for one target.
 type Grant struct {
 	Target  string   `json:"target"`          // the host or address, canonical
 	Scope   []string `json:"scope"`           // the egress allow list: addresses and CIDRs
+	Level   Level    `json:"level,omitempty"` // empty/absent = passive (fail-closed); active opts in to proof checks
 	Basis   Basis    `json:"basis"`           // owned or authorised
 	Until   string   `json:"until,omitempty"` // RFC3339 time the authorisation ends; empty when owned
 	Ref     string   `json:"ref,omitempty"`   // the authorisation reference, such as a ticket
@@ -55,10 +68,27 @@ type Grant struct {
 	By      string   `json:"by"`              // always Person: an agent never writes a grant
 }
 
+// Allows reports whether this grant permits an active proof check. The one
+// strong guarantee of OP40: only a grant whose level is exactly [Active]
+// allows it; an empty, passive, or unknown level does not.
+func (g Grant) AllowsActive() bool { return g.Level == Active }
+
 var (
 	errNoScope   = errors.New("a grant must allow at least one address or range")
 	errNotPerson = errors.New("a grant is a person's decision; it cannot be saved for an agent")
+	errLevel     = errors.New("a grant's level is passive or active; empty means passive")
 )
+
+// validLevel is true for the only values a stored level may hold: empty
+// (read as passive), passive, or active. Any other value is refused, so a
+// level that is neither can be neither saved nor loaded as something widening.
+func validLevel(l Level) bool {
+	switch l {
+	case "", Passive, Active:
+		return true
+	}
+	return false
+}
 
 // Expired reports whether the grant no longer permits a check at now. An
 // owned grant never expires. An authorised grant expires at its end date,
@@ -176,6 +206,9 @@ func (s *Store) Put(g Grant) error {
 	}
 	if len(g.Scope) == 0 {
 		return errNoScope
+	}
+	if !validLevel(g.Level) {
+		return errLevel
 	}
 	if _, err := g.Prefixes(); err != nil {
 		return err
@@ -307,6 +340,9 @@ func Validate(g Grant) error {
 	}
 	if _, err := g.Prefixes(); err != nil {
 		return err
+	}
+	if !validLevel(g.Level) {
+		return errLevel
 	}
 	if g.By != Person {
 		return errNotPerson

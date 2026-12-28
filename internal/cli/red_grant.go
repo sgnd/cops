@@ -22,10 +22,11 @@ import (
 
 // grantAddFlags are the flags of a saved permission.
 type grantAddFlags struct {
-	set   *flag.FlagSet
-	until string
-	ref   string
-	scope string
+	set    *flag.FlagSet
+	until  string
+	ref    string
+	scope  string
+	active bool
 }
 
 func newGrantAddFlags() *grantAddFlags {
@@ -34,6 +35,7 @@ func newGrantAddFlags() *grantAddFlags {
 	f.set.StringVar(&f.until, "until", "", "the `DATE` (YYYY-MM-DD, UTC) a written authorisation runs to; without it the target is marked owned")
 	f.set.StringVar(&f.ref, "ref", "", "a `REFERENCE` for the authorisation, such as a ticket or a contract")
 	f.set.StringVar(&f.scope, "scope", "", "the addresses and CIDRs a check may reach, separated by commas; the target's own addresses by default")
+	f.set.BoolVar(&f.active, "active", false, "also allow the proof-only active web checks under this grant (person-only); without it the grant is passive")
 	return f
 }
 
@@ -47,6 +49,8 @@ func runRedGrantAdd(c call) (Result, *out.Error) {
 		return Result{}, uerr
 	}
 	if c.agent || c.confirm == nil {
+		// This covers --active too: an agent that passes --active still lands
+		// here and is refused, so an agent can never grant itself active.
 		return Result{}, out.NeedsPerson("saving a permission to test a target is a person's decision; an agent cannot do it. Run this at a terminal")
 	}
 	host, _, ok := parseHost(target)
@@ -65,6 +69,9 @@ func runRedGrantAdd(c call) (Result, *out.Error) {
 		if strings.TrimSpace(f.ref) != "" {
 			return Result{}, out.Usage("--ref is for an authorisation; give --until as well, or leave both out for a target you own")
 		}
+	}
+	if f.active {
+		g.Level = grant.Active
 	}
 	scope, uerr := scopeOf(f.scope, host)
 	if uerr != nil {
@@ -230,7 +237,17 @@ func addText(g grant.Grant) string {
 		fmt.Fprintf(&b, "saved: may test %s, marked owned\n", g.Target)
 	}
 	fmt.Fprintf(&b, "egress scope: %s\n", strings.Join(g.Scope, ", "))
+	fmt.Fprintf(&b, "level: %s\n", levelText(g))
 	return b.String()
+}
+
+// levelText names the grant's level for a person: active opts in to the
+// proof-only web checks; anything else (empty or passive) is passive.
+func levelText(g grant.Grant) string {
+	if g.AllowsActive() {
+		return "active (proof checks allowed)"
+	}
+	return "passive"
 }
 
 func listText(gs []grant.Grant) string {
@@ -243,7 +260,11 @@ func listText(gs []grant.Grant) string {
 		if g.Basis == grant.Authorised {
 			until = "until " + g.Until
 		}
-		fmt.Fprintf(&b, "%-30s %-20s %s\n", clean(g.Target), until, strings.Join(g.Scope, ", "))
+		level := "passive"
+		if g.AllowsActive() {
+			level = "active"
+		}
+		fmt.Fprintf(&b, "%-30s %-8s %-20s %s\n", clean(g.Target), level, until, strings.Join(g.Scope, ", "))
 	}
 	return b.String()
 }
