@@ -24,7 +24,7 @@ const (
 	Passive Level = "passive"
 	// Template is a template-check run: a bounded probe set per target.
 	Template Level = "template"
-	// Active is an active-proof run (OP40): the decided ceilings, and the
+	// Active is an active-proof run: the decided ceilings, and the
 	// slowest rate because it sends crafted inputs.
 	Active Level = "active"
 )
