@@ -1,6 +1,6 @@
 // Package webactive is the red engine that proves common web weaknesses on a
 // running target, and stops there. It is the active layer of cops's web
-// testing (OP40): where the passive web engine only reads, this one sends
+// testing: where the passive web engine only reads, this one sends
 // crafted, benign probes to show a weakness exists, with no payload that reads
 // data out, writes or changes state, opens a shell, or uses a destructive
 // method.

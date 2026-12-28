@@ -46,14 +46,14 @@ const (
 
 // Level is how intrusive a check may be under this grant. A passive grant
 // allows only the reads (crawl, headers, TLS, discover); an active grant also
-// allows the proof-only active checks (OP40). The field is fail-closed: an
+// allows the proof-only active checks. The field is fail-closed: an
 // empty or absent level is passive, so a grant saved before the field, or one
 // a person did not mark active, never permits an active check.
 type Level string
 
 const (
 	Passive Level = "passive" // crawl, read, discover; no attack payload
-	Active  Level = "active"  // proof-only active checks (OP40)
+	Active  Level = "active"  // proof-only active checks
 )
 
 // Grant is one saved permission for one target.
@@ -69,7 +69,7 @@ type Grant struct {
 }
 
 // Allows reports whether this grant permits an active proof check. The one
-// strong guarantee of OP40: only a grant whose level is exactly [Active]
+// the strong guarantee of active proof: only a grant whose level is exactly [Active]
 // allows it; an empty, passive, or unknown level does not.
 func (g Grant) AllowsActive() bool { return g.Level == Active }
 
