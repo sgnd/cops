@@ -57,12 +57,14 @@ const HardCeilingRate = 5.0
 // goes above it.
 const HardCeilingConcurrency = 4
 
-// table maps each level to its limits. The active row is the decided ceilings
-// (2026-12-28, chief): 5 req/s, 4 in flight, 2000 per target, 10 s per
-// request, 10 min per run — do not change without a new decision. The
-// passive and template rows, and every RunTotal, are PROPOSED (the coordinator
-// confirms with the chief): the decided set names no run-wide total, so it is
-// an added dimension here, never above the hard ceilings.
+// table maps each level to its limits. Every row is CONFIRMED (2026-12-28,
+// chief): passive 3 req/s, template 5, active 5, with the concurrency, per-
+// target and run totals as written (the active run total of 10000 is the
+// accepted missing number). These numbers are NOT YET MEASURED; a ceiling is
+// RAISED ONLY ON A MEASURED RUN (templates in a typical set, requests per
+// template, wall time at the rate on a host of ours) and only with the chief's
+// word. `--rate` from a person may only lower a level's rate, never raise it.
+// Do not change a number without that evidence and decision.
 var table = map[Level]Limits{
 	// Passive: safe reads, but gentle on the host. A crawl may touch many
 	// pages, so the per-target and run counts are the highest, while the
