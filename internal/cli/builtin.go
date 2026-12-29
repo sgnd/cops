@@ -40,6 +40,10 @@ var handlers = map[Key]handler{
 
 	{Scope: TeamBlue, Verb: "check"}: runBlueCheck,
 	{Scope: TeamRed, Verb: "check"}:  runRedCheck,
+
+	{Scope: "grant", Verb: "add"}:    runRedGrantAdd,
+	{Scope: "grant", Verb: "list"}:   runRedGrantList,
+	{Scope: "grant", Verb: "remove"}: runRedGrantRemove,
 }
 
 // asksItself are the built commands above change tier whose own code stops
@@ -47,6 +51,11 @@ var handlers = map[Key]handler{
 var asksItself = map[Key]bool{
 	{Scope: TeamRed, Verb: "check"}: true, // runs without asking on this machine only
 	{Verb: "update"}:                true, // fetches data only; see runUpdate
+
+	// Writing or removing a saved permission is safety tier or stricter; the
+	// handler lets only a person do it, and refuses an agent itself.
+	{Scope: "grant", Verb: "add"}:    true,
+	{Scope: "grant", Verb: "remove"}: true,
 }
 
 func comingSoon(c call) (Result, *out.Error) {

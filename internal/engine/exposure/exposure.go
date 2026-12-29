@@ -69,6 +69,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sgnd/cops/internal/egress"
 	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/finding"
 )
@@ -88,25 +89,41 @@ var (
 	errLoopback = errors.New("exposure engine: the host is not this machine")
 )
 
-// Config is how the engine is set up.
+// Config is how the engine is set up. It also fixes the egress scope: the
+// addresses a run may reach. The default is no scope, which reaches nothing,
+// so a caller that forgets to set one fails closed.
 type Config struct {
 	// OnlyLoopback refuses a host with any address that is not this
-	// machine's own loopback address, whatever its name says.
+	// machine's own loopback address, whatever its name says, and scopes
+	// egress to the loopback ranges.
 	OnlyLoopback bool
+	// ScopeToTarget scopes egress to exactly the addresses the target
+	// resolves to for this run: a probe may reach those and nothing else.
+	// It is for a one-off run a person confirmed at the terminal.
+	ScopeToTarget bool
+	// Allow is the egress scope of a saved, scoped permission: the addresses
+	// and ranges a check may reach. A resolved address outside it is not
+	// probed, and no request is made to it.
+	Allow []netip.Prefix
 }
 
 // Engine is the exposure engine. It is safe for use by several goroutines
 // at once.
 type Engine struct {
-	onlyLoopback bool
-	probes       []probe
-	dial         dialFunc
-	resolve      func(ctx context.Context, host string) ([]netip.Addr, error)
+	scope   egress.Scope
+	probes  []probe
+	dial    egress.DialFunc
+	resolve func(ctx context.Context, host string) ([]netip.Addr, error)
 }
 
 // New returns the engine.
 func New(cfg Config) *Engine {
-	return &Engine{onlyLoopback: cfg.OnlyLoopback, probes: probes, dial: dial, resolve: resolve}
+	return &Engine{
+		scope:   egress.Scope{OnlyLoopback: cfg.OnlyLoopback, ScopeToTarget: cfg.ScopeToTarget, Allow: cfg.Allow},
+		probes:  probes,
+		dial:    dial,
+		resolve: resolve,
+	}
 }
 
 // Ports are the ports the engine tries, in order.
@@ -123,12 +140,9 @@ func (e *Engine) Spec() engine.Spec {
 	return engine.Spec{Name: Name, Kinds: []finding.Kind{finding.KindService}, Network: true}
 }
 
-type dialFunc func(ctx context.Context, network, address string) (net.Conn, error)
-
-func dial(ctx context.Context, network, address string) (net.Conn, error) {
-	d := net.Dialer{Timeout: dialTimeout}
-	return d.DialContext(ctx, network, address)
-}
+// dial is the base dialer, taken from the shared egress package so this
+// engine opens no socket of its own; the guard in Run wraps it.
+var dial = egress.Dialer(dialTimeout)
 
 func resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 	if a, err := netip.ParseAddr(host); err == nil {
@@ -145,7 +159,7 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 	}
 	for i, a := range addrs {
 		addrs[i] = a.Unmap()
-		if e.onlyLoopback && !addrs[i].IsLoopback() {
+		if e.scope.OnlyLoopback && !addrs[i].IsLoopback() {
 			return engine.Result{}, errLoopback
 		}
 	}
@@ -154,6 +168,10 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 		counts[engine.CountCapped] = n
 		addrs = addrs[:maxAddresses]
 	}
+	// The egress scope of this run. Every dial goes through the shared egress
+	// guard, so a probe can reach only an address the scope allows, whatever
+	// address it was handed.
+	gdial := egress.Guard(e.dial, e.scope.Allowed(addrs))
 	var fs []finding.Finding
 	for _, a := range addrs {
 		silentHere := 0
@@ -161,7 +179,7 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 			if err := ctx.Err(); err != nil {
 				return engine.Result{}, err
 			}
-			s, svc, dials := p.look(ctx, e.dial, t.Root, a)
+			s, svc, dials := p.look(ctx, gdial, t.Root, a)
 			counts[engine.CountRequests] += dials
 			if err := ctx.Err(); err != nil {
 				return engine.Result{}, err // cut short, so "closed" may be untrue

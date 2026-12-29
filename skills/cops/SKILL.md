@@ -110,12 +110,16 @@ over by cops itself, counted as `installed` and named in
    turn a failing run into a passing one, and do not change a setting that
    decides the gate. `--skip` is for a kind the human told you to leave out;
    say so in your report.
-4. **Never run a red check on a host of your own choosing.** `cops red check`
-   touches a host. Your own machine needs no permission; any other host
-   needs a person to type its name at the terminal, and an agent gets
-   `NEEDS_PERSON` (exit 6). Never work around that, and never check a host
-   the person does not own or may not test in writing. Ask the human to run
-   it themselves.
+4. **Never grant yourself a red target.** `cops red check` touches a host.
+   Your own machine needs no permission. Any other host needs a saved, scoped
+   permission that a person set with `cops red grant add HOST`, or a person
+   confirming one run at the terminal. You may run `cops red check` against a
+   host a person already saved a permission for, and only inside the scope it
+   allows. You can never save or remove a permission yourself: those are
+   person-only, and you get `NEEDS_PERSON` (exit 6). Never work around that,
+   and never check a host the person does not own or may not test in writing.
+   Where there is no permission, ask the human to save one or to run it
+   themselves.
 5. **Do not fetch on your own.** `cops update --data` is allowed when the
    gate fails for lack of data or the human asks. A check never fetches by
    itself.

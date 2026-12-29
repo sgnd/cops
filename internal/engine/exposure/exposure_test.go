@@ -323,7 +323,7 @@ func TestRunFailsWhenItCannotLook(t *testing.T) {
 func TestRunCanceledDuringTheLastProbe(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	e := New(Config{})
+	e := New(Config{OnlyLoopback: true})
 	dials := 0
 	e.dial = func(context.Context, string, string) (net.Conn, error) {
 		if dials++; dials == len(probes) {
@@ -345,10 +345,11 @@ func TestNoProbeOfAPrinterPort(t *testing.T) {
 	}
 }
 
-// runWith runs the engine against addrs with dials that end as dial says.
+// runWith runs the engine against addrs with dials that end as dial says. It
+// scopes egress to the target, so the probes reach the addresses under test.
 func runWith(t *testing.T, addrs []string, dial func(ctx context.Context, network, address string) (net.Conn, error)) engine.Result {
 	t.Helper()
-	e := New(Config{})
+	e := New(Config{ScopeToTarget: true})
 	e.dial = dial
 	e.resolve = func(context.Context, string) ([]netip.Addr, error) {
 		var as []netip.Addr
@@ -416,3 +417,40 @@ func TestAddressesOverTheCapAreCounted(t *testing.T) {
 		t.Errorf("counts = %v", res.Counts)
 	}
 }
+
+// The egress scope is enforced in the binary, at the point a connection is
+// made: a probe that tries an address outside the allowed scope is refused
+// before any packet leaves, so a saved permission for one range cannot be
+// used to reach another by a bug or a stray address.
+func TestEgressScopeRefusesAnAddressOutsideIt(t *testing.T) {
+	allow := []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
+	e := New(Config{Allow: allow})
+	// The target resolves to an in-scope and an out-of-scope address.
+	e.resolve = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("203.0.113.9"), netip.MustParseAddr("198.51.100.9")}, nil
+	}
+	var reached []string
+	e.dial = func(_ context.Context, _, address string) (net.Conn, error) {
+		reached = append(reached, address)
+		return nil, connRefused
+	}
+	if _, err := e.Run(context.Background(), engine.Target{Root: "host.invalid"}); err != nil {
+		t.Fatalf("Run = %v", err)
+	}
+	// Every address the base dialer saw is inside the scope: the out-of-scope
+	// address was never dialled.
+	for _, a := range reached {
+		host, _, _ := net.SplitHostPort(a)
+		if !allow[0].Contains(netip.MustParseAddr(host)) {
+			t.Errorf("the base dialer was given %s, outside the allowed scope", a)
+		}
+	}
+	if len(reached) == 0 {
+		t.Error("the in-scope address was not probed at all")
+	}
+}
+
+// The stray-dial and empty-scope cases of the guard itself are proven in
+// internal/egress (TestGuardRefusesOutsideTheScope, TestGuardEmptyScopeReachesNothing,
+// TestGuardRefusesAName); the exposure engine reaches them through that one
+// guard, and TestEgressScopeRefusesAnAddressOutsideIt proves it here end to end.

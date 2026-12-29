@@ -36,14 +36,14 @@ A tag `vX.Y.Z` of a commit on main makes a release: the gate runs and the macOS 
 |---|---|
 | `cops blue check` | Checks a folder, the current one unless you name another, for leaked secrets; packages with known vulnerabilities or reported malware, from the lockfiles and manifests of Go, npm, pnpm, Yarn, Maven, pip, Composer and Cargo; Dockerfiles; GitHub Actions workflows; and GitLab CI files. With `--history` it also checks every version of every file in the git history and names the commit that held a secret. |
 | `cops update --data` | Fetches the public advisory data that packages are looked up in: OSV, the list of vulnerabilities known to be exploited (CISA), and exploit scores (EPSS). It downloads whole files, so nobody learns which packages you have. |
-| `cops red check HOST` | Asks the services on a short list of ports of one host what they are, one harmless question each, and a second one over TLS where the first gets no clear answer. It reports the services that should not be reachable, above all those that answer without a login. It tries no login, reads no data and changes nothing. |
+| `cops red check HOST` | Asks the services on a short list of ports of one host what they are, one harmless question each, and a second one over TLS where the first gets no clear answer. It reports the services that should not be reachable, above all those that answer without a login. It also looks at the HTTPS service passively (the `web` and `tls` kinds): the TLS configuration (certificate validity and expiry, obsolete protocols, weak ciphers) and the response's security headers and content security policy. It tries no login, sends no attack payload, reads no data and changes nothing. |
 | `cops version` | Prints the version of Cops and the commit it was built from. A build from source without a version says it is a development build. |
 | `cops schema` | Lists the commands that work, with their safety tier. With `--coming-soon` it lists every command of the table, each marked built or not. |
 
 - For Rust, a `Cargo.toml` is covered by the `Cargo.lock` beside it, or, when it declares no `[workspace]` itself and names no workspace elsewhere, by the lock beside the nearest `Cargo.toml` above it that declares `[workspace]` without `exclude`; any other `Cargo.toml` is not checked and fails the gate.
 - In a `Cargo.lock`, a crate counts as one of crates.io only by the two sources Cargo writes for it; any other source that names the crates.io index, and a source of a kind Cargo does not write, fails the gate.
 - A blue check makes no network call. Without advisory data on the machine it fetches none: the package check is skipped, and the gate fails and says how to get the data.
-- A red check of your own machine runs at once. For any other host, a person types the host name at the terminal to say the test is allowed. A program that runs Cops gets `NEEDS_PERSON`, and nothing is sent.
+- A red check of your own machine runs at once. For any other host it needs a permission. A person saves a scoped one with `cops red grant add HOST` (owned, or authorised until a date, with the addresses and CIDRs a check may reach); a red check then runs without asking, and the egress scope is enforced in the binary, so a check never reaches a host outside it. `cops red grant list` and `cops red grant remove HOST` manage them, person-only. With no saved permission a person may allow one run by typing the host name at the terminal; a program with no permission gets `NEEDS_PERSON`, and nothing is sent.
 - The answer is one pass or fail: exit code 0 means passed, 9 failed. The gate fails on any secret, on a finding of severity high or critical, on a finding no one rated, on a vulnerability known to be exploited, and on a kind that was asked for and could not be checked in full. A check that did not finish is never reported as clean.
 - A person at a terminal gets text; a program gets one JSON answer. The answer lists each kind it was asked to check, with how it went, the kinds left out with `--skip`, and the kinds that are coming soon.
 - The value of a found secret is never printed or stored. The finding holds its kind, its place and a keyed fingerprint.
@@ -64,7 +64,7 @@ The command table holds more commands than work today. Each has its safety tier,
 | Across teams | `export` `import` `status` |
 | About Cops | `agent` `audit` `doctor` |
 
-Under the two teams, only `check` is built. The blue team also has the types project, image, cloud and cluster, and the red team has site; their commands answer `COMING_SOON` too. Plain synonyms: `ls` for `list`, `rm` for `remove`.
+Under the two teams, `check` is built, and on the red team the saved permissions `cops red grant add`, `list` and `remove` are built too. The blue team also has the types project, image, cloud and cluster, and the red team has the type site; those answer `COMING_SOON`. Plain synonyms: `ls` for `list`, `rm` for `remove`.
 
 ## Comes next
 
@@ -95,6 +95,7 @@ Old keys and open services are what attackers try first.
 ### 4. The web, with permission first
 
 - Permission per target: you mark a target as yours, or as allowed in writing until a date, with a reference to the letter or contract. Cops checks every address against it before it connects, and stops on that date.
+- Passive web and TLS checks, built: the TLS configuration (certificate, obsolete protocols, weak ciphers) and the response's security headers and content security policy, read without sending any attack payload, all under the same permission.
 - Web and TLS checks that read the Nuclei template format. A template that would run code on your machine is refused.
 - Active checks for cross-site scripting and SQL injection, for proof only, started by a person.
 - Access between accounts: with two test accounts of your own, Cops repeats the requests of one as the other, to find records and functions the second should not reach. By default it only reads.
