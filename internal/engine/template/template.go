@@ -48,6 +48,7 @@ var (
 	ErrScripted           = errors.New("template: a scripted or browser template needs a person and a signature")
 	ErrUnknownProtocol    = errors.New("template: a protocol this engine does not run is refused")
 	ErrUnsupportedMatcher = errors.New("template: a matcher this engine cannot evaluate is refused")
+	ErrDisallowedMethod   = errors.New("template: an http method that could change state is refused; only GET, HEAD and OPTIONS are allowed")
 	ErrBadTemplate        = errors.New("template: it does not parse")
 )
 

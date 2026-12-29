@@ -107,6 +107,41 @@ func TestParseRefusesUnsupportedMatcher(t *testing.T) {
 	}
 }
 
+// A template is data, never code: it may read a target but never write or
+// change state. An http block with a state-changing method (POST, PUT,
+// DELETE, PATCH) is refused at parse, fail-closed; only the read-only methods
+// GET, HEAD and OPTIONS are accepted.
+func TestParseRefusesStateChangingMethod(t *testing.T) {
+	tmpl := func(method string) []byte {
+		return []byte("id: m\ninfo:\n  name: x\n  severity: info\nhttp:\n  - method: " +
+			method + "\n    path:\n      - \"{{BaseURL}}/x\"\n")
+	}
+	for _, m := range []string{"POST", "PUT", "DELETE", "PATCH", "post", "Delete"} {
+		if _, err := Parse(tmpl(m)); !errors.Is(err, ErrDisallowedMethod) {
+			t.Errorf("Parse of method %q = %v, want ErrDisallowedMethod", m, err)
+		}
+	}
+	for _, m := range []string{"GET", "HEAD", "OPTIONS", "get", "head"} {
+		parsed, err := Parse(tmpl(m))
+		if err != nil {
+			t.Errorf("Parse of read-only method %q = %v, want ok", m, err)
+			continue
+		}
+		if len(parsed.HTTP) != 1 || !httpMethodAllowed(parsed.HTTP[0].Method) {
+			t.Errorf("method %q parsed to %q, not an allowed read-only method", m, parsed.HTTP[0].Method)
+		}
+	}
+	// An empty method defaults to GET and is accepted.
+	noMethod := []byte("id: m\ninfo:\n  name: x\n  severity: info\nhttp:\n  - path:\n      - \"{{BaseURL}}/x\"\n")
+	parsed, err := Parse(noMethod)
+	if err != nil {
+		t.Fatalf("Parse of a template with no method = %v, want ok (defaults to GET)", err)
+	}
+	if len(parsed.HTTP) != 1 || parsed.HTTP[0].Method != "GET" {
+		t.Errorf("empty method defaulted to %q, want GET", parsed.HTTP[0].Method)
+	}
+}
+
 func TestParseRequiresIDAndProtocol(t *testing.T) {
 	noID := []byte("info:\n  name: x\n  severity: info\nhttp:\n  - method: GET\n    path: [\"{{BaseURL}}\"]\n")
 	if _, err := Parse(noID); !errors.Is(err, ErrNoID) {

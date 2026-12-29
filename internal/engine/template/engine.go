@@ -284,6 +284,12 @@ func (r *run) runHTTP(t *Template, req *HTTPRequest, v vars) error {
 // trusted here: this is an outside check reading what the server returns, not
 // a trust decision. A redirect is read for its headers and never followed.
 func (r *run) sendHTTP(ctx context.Context, req *HTTPRequest, path, host string, v vars) (response, bool) {
+	// Defence in depth: parse already refuses a state-changing method
+	// (ErrDisallowedMethod), but never open a connection for one that slips
+	// through. A template reads; it never writes.
+	if !httpMethodAllowed(req.Method) {
+		return response{}, false
+	}
 	raw, err := r.guard(ctx, "tcp", net.JoinHostPort(r.addr.String(), strconv.Itoa(r.port)))
 	if err != nil {
 		return response{}, false

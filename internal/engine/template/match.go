@@ -3,9 +3,26 @@ package template
 import (
 	"bytes"
 	"encoding/hex"
+	"net/http"
 	"regexp"
 	"strings"
 )
+
+// httpReadOnlyMethods is the allowlist of HTTP methods a template may use. A
+// template is data, never code: it reads a target but must never write or
+// change state, so only these three read-only methods are allowed. Any other
+// method (POST, PUT, DELETE, PATCH, ...) is refused at parse (rawHTTP.build)
+// and, as defence in depth, skipped at send (run.sendHTTP). This mirrors the
+// active engine, which restricts to the same set.
+var httpReadOnlyMethods = map[string]bool{
+	http.MethodGet:     true,
+	http.MethodHead:    true,
+	http.MethodOptions: true,
+}
+
+// httpMethodAllowed reports whether method is in the read-only allowlist. It
+// expects an already upper-cased, trimmed method.
+func httpMethodAllowed(method string) bool { return httpReadOnlyMethods[method] }
 
 // A request's protocol block holds matchers and extractors. The two request
 // shapes the engine runs are HTTPRequest and NetRequest/SSLRequest; all share
@@ -266,7 +283,10 @@ func (r rawHTTP) build() (HTTPRequest, error) {
 	}
 	method := strings.ToUpper(strings.TrimSpace(r.Method))
 	if method == "" {
-		method = "GET"
+		method = http.MethodGet
+	}
+	if !httpMethodAllowed(method) {
+		return HTTPRequest{}, ErrDisallowedMethod
 	}
 	return HTTPRequest{
 		Method: method, Paths: r.Path, Headers: r.Headers, Body: r.Body,
