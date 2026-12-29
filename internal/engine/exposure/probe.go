@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sgnd/cops/internal/egress"
 	"github.com/sgnd/cops/internal/finding"
 )
 
@@ -134,7 +135,7 @@ func only(ask func(net.Conn) state) func(net.Conn, string) (state, service) {
 
 // look asks the question at a. It opens one connection, and a second one
 // only to ask the same over TLS. It returns the connections it tried.
-func (p probe) look(ctx context.Context, dial dialFunc, host string, a netip.Addr) (state, service, int) {
+func (p probe) look(ctx context.Context, dial egress.DialFunc, host string, a netip.Addr) (state, service, int) {
 	s, svc := p.once(ctx, dial, host, a, p.tls == tlsOnly)
 	if s != tryTLS {
 		return s, svc, 1
@@ -148,7 +149,7 @@ func (p probe) look(ctx context.Context, dial dialFunc, host string, a netip.Add
 	return s, svc, 2
 }
 
-func (p probe) once(ctx context.Context, dial dialFunc, host string, a netip.Addr, secure bool) (state, service) {
+func (p probe) once(ctx context.Context, dial egress.DialFunc, host string, a netip.Addr, secure bool) (state, service) {
 	c, err := dial(ctx, "tcp", net.JoinHostPort(a.String(), strconv.Itoa(p.port)))
 	if err != nil {
 		var ne net.Error

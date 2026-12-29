@@ -57,6 +57,23 @@ var typeVerbTier = map[string]Tier{
 // permission.
 var redVerbTier = map[string]Tier{"add": TierSafety, "edit": TierSafety}
 
+// grantTier is the tier of the red team's saved-permission commands. Writing
+// a grant gives the permission to reach a target, so it is safety tier;
+// removing one takes it away and cannot be undone, so it is dangerous;
+// listing only reads.
+var grantTier = map[Key]Tier{
+	{Scope: "grant", Verb: "add"}:    TierSafety,
+	{Scope: "grant", Verb: "list"}:   TierRead,
+	{Scope: "grant", Verb: "remove"}: TierDangerous,
+}
+
+// domainTier is the tier of attack-surface discovery. It reaches a target, as
+// a red check does, so a target nobody granted is person-only; the handler
+// runs it for an agent only inside a saved permission.
+var domainTier = map[Key]Tier{
+	{Scope: "domain", Verb: "discover"}: TierPerson,
+}
+
 // areaTier is the tier of each (type, area, verb).
 var areaTier = map[Key]Tier{
 	{"project", "hook", "install"}:   TierChange,
@@ -156,6 +173,12 @@ func tierRows() map[Key]Tier {
 		}
 	}
 	for k, t := range teamTier {
+		rows[k] = t
+	}
+	for k, t := range grantTier {
+		rows[k] = t
+	}
+	for k, t := range domainTier {
 		rows[k] = t
 	}
 	for k, t := range areaTier {

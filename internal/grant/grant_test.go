@@ -1,0 +1,294 @@
+package grant
+
+import (
+	"net/netip"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"testing"
+	"time"
+)
+
+// a valid owned grant for a loopback scope, for the tests that need one.
+func ownedGrant(target string, scope ...string) Grant {
+	if len(scope) == 0 {
+		scope = []string{"127.0.0.1"}
+	}
+	return Grant{Target: target, Scope: scope, Basis: Owned, Granted: time.Now().UTC().Format(time.RFC3339), By: Person}
+}
+
+// A grant that allows nothing cannot be saved and yields no ranges: an empty
+// scope must never read as "reach anything".
+func TestGrantFailsClosedWithoutAScope(t *testing.T) {
+	s := Open(t.TempDir())
+	g := ownedGrant("example.com")
+	g.Scope = nil
+	if err := s.Put(g); err == nil {
+		t.Error("Put saved a grant with no scope")
+	}
+	if _, err := g.Prefixes(); err == nil {
+		t.Error("Prefixes returned ranges for an empty scope")
+	}
+	// A scope entry that is not an address or a CIDR is refused too.
+	g.Scope = []string{"not-an-address"}
+	if _, err := g.Prefixes(); err == nil {
+		t.Error("Prefixes accepted an entry that is not an address")
+	}
+	if err := s.Put(g); err == nil {
+		t.Error("Put saved a grant whose scope does not parse")
+	}
+}
+
+// An agent can never create a grant: Put refuses anything not stood behind by
+// a person.
+func TestGrantCannotBeSavedForAnAgent(t *testing.T) {
+	s := Open(t.TempDir())
+	g := ownedGrant("example.com")
+	g.By = "agent"
+	if err := s.Put(g); err == nil {
+		t.Error("Put saved a grant for an agent")
+	}
+	g.By = ""
+	if err := s.Put(g); err == nil {
+		t.Error("Put saved a grant with no person behind it")
+	}
+	if gs, err := s.List(); err != nil || len(gs) != 0 {
+		t.Errorf("after the refusals the store holds %v (err %v), want none", gs, err)
+	}
+}
+
+// An authorised grant stops at its end date; an owned grant does not; a
+// damaged or missing date counts as expired.
+func TestGrantExpiry(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name string
+		g    Grant
+		want bool
+	}{
+		{"owned never expires", Grant{Basis: Owned}, false},
+		{"authorised in the future", Grant{Basis: Authorised, Until: now.Add(time.Hour).Format(time.RFC3339)}, false},
+		{"authorised in the past", Grant{Basis: Authorised, Until: now.Add(-time.Hour).Format(time.RFC3339)}, true},
+		{"authorised exactly at the end", Grant{Basis: Authorised, Until: now.Format(time.RFC3339)}, true},
+		{"authorised with no date", Grant{Basis: Authorised, Until: ""}, true},
+		{"authorised with a damaged date", Grant{Basis: Authorised, Until: "soon"}, true},
+		{"an unknown basis is treated as ended", Grant{Basis: "whatever"}, true},
+	}
+	for _, c := range cases {
+		if got := c.g.Expired(now); got != c.want {
+			t.Errorf("%s: Expired = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// Put, For, List and Remove round-trip, and Put by the same target replaces.
+func TestGrantStoreRoundTrip(t *testing.T) {
+	s := Open(t.TempDir())
+	if gs, err := s.List(); err != nil || len(gs) != 0 {
+		t.Fatalf("empty store = %v, %v", gs, err)
+	}
+	if _, ok, err := s.For("example.com"); ok || err != nil {
+		t.Fatalf("For on an empty store = %v, %v", ok, err)
+	}
+	if err := s.Put(ownedGrant("b.example", "10.0.0.0/24")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(ownedGrant("a.example", "192.0.2.5")); err != nil {
+		t.Fatal(err)
+	}
+	gs, err := s.List()
+	if err != nil || len(gs) != 2 || gs[0].Target != "a.example" || gs[1].Target != "b.example" {
+		t.Fatalf("List = %v, %v, want a.example then b.example", gs, err)
+	}
+	// Replace b.example's scope.
+	if err := s.Put(ownedGrant("b.example", "203.0.113.0/24")); err != nil {
+		t.Fatal(err)
+	}
+	g, ok, err := s.For("b.example")
+	if err != nil || !ok || len(g.Scope) != 1 || g.Scope[0] != "203.0.113.0/24" {
+		t.Fatalf("For(b.example) = %+v, %v, %v, want the replaced scope", g, ok, err)
+	}
+	if gs, _ := s.List(); len(gs) != 2 {
+		t.Fatalf("after a replace the store holds %d grants, want 2", len(gs))
+	}
+	ok, err = s.Remove("a.example")
+	if err != nil || !ok {
+		t.Fatalf("Remove(a.example) = %v, %v", ok, err)
+	}
+	if ok, _ := s.Remove("a.example"); ok {
+		t.Error("Remove reported removing a grant that was gone")
+	}
+	if gs, _ := s.List(); len(gs) != 1 || gs[0].Target != "b.example" {
+		t.Errorf("after Remove the store holds %v, want only b.example", gs)
+	}
+}
+
+// The grants file is written owner-only, and a file other users can read is
+// refused rather than trusted: another user must not be able to read or widen
+// the egress scope.
+func TestGrantFileIsOwnerOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permissions are not enforced on Windows")
+	}
+	dir := t.TempDir()
+	s := Open(dir)
+	if err := s.Put(ownedGrant("example.com")); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(dir, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		t.Errorf("the grants file is mode %v, want no access for group or others", info.Mode().Perm())
+	}
+	// Widen the file, as another user or a careless chmod would.
+	if err := os.Chmod(filepath.Join(dir, file), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.List(); err == nil {
+		t.Error("List read a world-readable grants file instead of refusing it")
+	}
+	if _, _, err := s.For("example.com"); err == nil {
+		t.Error("For trusted a world-readable grants file")
+	}
+}
+
+// A damaged grants file is an error, never a silent empty scope.
+func TestGrantDamagedFileIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, file), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir).List(); err == nil {
+		t.Error("a damaged grants file passed as valid")
+	}
+}
+
+// The ranges a grant allows contain the addresses in scope and nothing else:
+// the enforcement reads these.
+func TestGrantPrefixesBoundTheScope(t *testing.T) {
+	g := ownedGrant("net.example", "10.0.0.0/24", "192.0.2.7")
+	ps, err := g.Prefixes()
+	if err != nil || len(ps) != 2 {
+		t.Fatalf("Prefixes = %v, %v", ps, err)
+	}
+	in := netip.MustParseAddr("10.0.0.9")
+	out := netip.MustParseAddr("10.0.1.9")
+	one := netip.MustParseAddr("192.0.2.7")
+	if !ps[0].Contains(in) || ps[0].Contains(out) {
+		t.Errorf("the /24 range contains %v=%v and %v=%v", in, ps[0].Contains(in), out, ps[0].Contains(out))
+	}
+	if !ps[1].Contains(one) || ps[1].Bits() != 32 {
+		t.Errorf("the single address range = %v, want a /32 that contains %v", ps[1], one)
+	}
+}
+
+// A revoke must never be lost to a write that overlaps it: if it could, the
+// permission would come back and the gate's promise would break. Two writers
+// run at once, many times; the removed grant is gone every time. Without the
+// store lock, the concurrent Put reloads the old list and writes the removed
+// grant back.
+func TestGrantRemoveIsNeverLostUnderConcurrency(t *testing.T) {
+	const iterations = 60
+	for i := 0; i < iterations; i++ {
+		s := Open(t.TempDir())
+		if err := s.Put(ownedGrant("victim.example")); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Put(ownedGrant("bystander.example")); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if _, err := s.Remove("victim.example"); err != nil {
+				t.Errorf("iter %d: Remove: %v", i, err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if err := s.Put(ownedGrant("other.example")); err != nil {
+				t.Errorf("iter %d: Put: %v", i, err)
+			}
+		}()
+		wg.Wait()
+		if _, ok, err := s.For("victim.example"); err != nil {
+			t.Fatalf("iter %d: For: %v", i, err)
+		} else if ok {
+			t.Fatalf("iter %d: the revoked grant came back; a remove was lost to a concurrent write", i)
+		}
+		// The concurrent writes both landed: nothing else was lost either.
+		if _, ok, _ := s.For("bystander.example"); !ok {
+			t.Fatalf("iter %d: an untouched grant was lost", i)
+		}
+		if _, ok, _ := s.For("other.example"); !ok {
+			t.Fatalf("iter %d: the concurrently added grant was lost", i)
+		}
+	}
+}
+
+// The level is fail-closed: an empty or absent level is passive, so a grant
+// saved before the field, or one a person did not mark active, never allows an
+// active check. Only the exact value "active" does.
+func TestLevelFailsClosedToPassive(t *testing.T) {
+	g := ownedGrant("example.com") // no level set
+	if g.AllowsActive() {
+		t.Error("a grant with no level allows active; it must be passive")
+	}
+	g.Level = Passive
+	if g.AllowsActive() {
+		t.Error("a passive grant allows active")
+	}
+	g.Level = Active
+	if !g.AllowsActive() {
+		t.Error("an active grant does not allow active")
+	}
+}
+
+// Validate and Put both reject a level that is not empty, passive or active,
+// so a bad level can neither be loaded nor saved as something widening.
+func TestInvalidLevelIsRejected(t *testing.T) {
+	s := Open(t.TempDir())
+	g := ownedGrant("example.com")
+	g.Level = "root" // not a level
+	if err := Validate(g); err == nil {
+		t.Error("Validate accepted an unknown level")
+	}
+	if err := s.Put(g); err == nil {
+		t.Error("Put saved a grant with an unknown level")
+	}
+	if gs, err := s.List(); err != nil || len(gs) != 0 {
+		t.Errorf("after the refusal the store holds %v (err %v), want none", gs, err)
+	}
+	// Empty, passive and active all pass.
+	for _, lv := range []Level{"", Passive, Active} {
+		g.Level = lv
+		if err := Validate(g); err != nil {
+			t.Errorf("Validate rejected a valid level %q: %v", lv, err)
+		}
+		if err := s.Put(g); err != nil {
+			t.Errorf("Put rejected a valid level %q: %v", lv, err)
+		}
+	}
+}
+
+// A grant saved without a level (as every grant before this field was) reads
+// back as passive, so adding the field never silently widens an old grant.
+func TestLevellessGrantReadsAsPassive(t *testing.T) {
+	dir := t.TempDir()
+	s := Open(dir)
+	g := ownedGrant("example.com") // no level
+	if err := s.Put(g); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	got, ok, err := s.For("example.com")
+	if err != nil || !ok {
+		t.Fatalf("For: %v ok=%v", err, ok)
+	}
+	if got.AllowsActive() {
+		t.Error("a levelless grant read back as active; it must be passive")
+	}
+}

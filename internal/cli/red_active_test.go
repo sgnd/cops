@@ -1,0 +1,152 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/sgnd/cops/internal/engine/webactive"
+	"github.com/sgnd/cops/internal/grant"
+	"github.com/sgnd/cops/internal/home"
+	"github.com/sgnd/cops/internal/ratebudget"
+)
+
+// recordBudget is a stand-in for the shared request budget: it records the
+// rate the seam was built with, so a test can prove the person's --rate reaches
+// the budget (where the ceiling is enforced), and refuses every Acquire so a
+// run that gets this far sends nothing.
+type recordBudget struct{ rate int }
+
+func (recordBudget) Acquire(context.Context, string) (context.Context, func(), error) {
+	return nil, func() {}, errNoSend
+}
+func (recordBudget) Limits() ratebudget.Limits {
+	return ratebudget.Limits{Rate: 5, Concurrency: 4, PerTarget: 1, RunTotal: 1, RequestTimeout: time.Second, RunWallClock: time.Second}
+}
+
+var errNoSend = errors.New("test budget: send nothing")
+
+// withActiveBudget sets the budget seam for one test and records the rate.
+func withActiveBudget(t *testing.T) *int {
+	t.Helper()
+	got := new(int)
+	prev := activeBudget
+	activeBudget = func(rate int) webactive.Budget {
+		*got = rate
+		return recordBudget{rate: rate}
+	}
+	t.Cleanup(func() { activeBudget = prev })
+	return got
+}
+
+// saveGrant writes a grant into the test cops folder.
+func saveGrant(t *testing.T, g grant.Grant) {
+	t.Helper()
+	dir, err := home.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := grant.Open(dir).Put(g); err != nil {
+		t.Fatalf("Put grant: %v", err)
+	}
+}
+
+func removeGrant(t *testing.T, host string) {
+	t.Helper()
+	dir, _ := home.Dir()
+	_, _ = grant.Open(dir).Remove(host)
+}
+
+func activeGrant(host string) grant.Grant {
+	return grant.Grant{Target: host, Scope: []string{"127.0.0.1"}, Level: grant.Active, Basis: grant.Owned,
+		Granted: time.Now().UTC().Format(time.RFC3339), By: grant.Person}
+}
+
+func passiveGrant(host string) grant.Grant {
+	g := activeGrant(host)
+	g.Level = grant.Passive
+	return g
+}
+
+// An agent cannot set --active: grant add refuses an agent before it writes
+// anything, so an agent can never self-grant the active level.
+func TestAgentCannotGrantActive(t *testing.T) {
+	const host = "agent-active.example"
+	removeGrant(t, host)
+	_, err := runRedGrantAdd(call{rest: []string{host, "--active"}, agent: true})
+	if err == nil || err.Code != "NEEDS_PERSON" {
+		t.Fatalf("an agent setting --active: err = %v, want NEEDS_PERSON", err)
+	}
+	if _, found, _ := grantFor(host); found {
+		t.Error("an agent's --active wrote a grant; it must write nothing")
+	}
+}
+
+// A person's grant add --active saves an active grant.
+func TestPersonGrantsActive(t *testing.T) {
+	const host = "person-active.example"
+	removeGrant(t, host)
+	t.Cleanup(func() { removeGrant(t, host) })
+	_, err := runRedGrantAdd(call{rest: []string{host, "--scope", "127.0.0.1", "--active"}, confirm: yes})
+	if err != nil {
+		t.Fatalf("grant add --active: %v", err)
+	}
+	g, found, _ := grantFor(host)
+	if !found || !g.AllowsActive() {
+		t.Errorf("grant add --active did not save an active grant: found=%v level=%q", found, g.Level)
+	}
+}
+
+// Active mode with no grant at all refuses before any engine is built.
+func TestActiveWithoutGrantRefuses(t *testing.T) {
+	const host = "no-grant.example"
+	removeGrant(t, host)
+	withActiveBudget(t)
+	_, err := runRedCheck(call{rest: []string{host, "--mode", "active"}, agent: true})
+	if err == nil || err.Code != "NEEDS_PERSON" {
+		t.Fatalf("active with no grant: err = %v, want NEEDS_PERSON", err)
+	}
+}
+
+// Active mode with only a passive grant refuses: a passive grant is not an
+// active grant.
+func TestActiveWithPassiveGrantRefuses(t *testing.T) {
+	const host = "passive-only.example"
+	removeGrant(t, host)
+	t.Cleanup(func() { removeGrant(t, host) })
+	saveGrant(t, passiveGrant(host))
+	withActiveBudget(t)
+	_, err := runRedCheck(call{rest: []string{host, "--mode", "active"}, agent: true})
+	if err == nil || err.Code != "NEEDS_PERSON" {
+		t.Fatalf("active with a passive grant: err = %v, want NEEDS_PERSON", err)
+	}
+}
+
+// The person's --rate reaches the shared budget, where the ceiling is
+// enforced. The engine forwards it and holds no rate of its own.
+func TestActiveRateReachesTheBudget(t *testing.T) {
+	const host = "rate.example"
+	removeGrant(t, host)
+	t.Cleanup(func() { removeGrant(t, host) })
+	saveGrant(t, activeGrant(host))
+	got := withActiveBudget(t)
+	// A run that reaches the budget build has an active grant; the recordBudget
+	// sends nothing, so the run is harmless.
+	if _, err := runRedCheck(call{rest: []string{host, "--mode", "active", "--rate", "99"}, agent: true}); err != nil {
+		t.Fatalf("active run with an active grant: %v", err)
+	}
+	if *got != 99 {
+		t.Errorf("the budget was built with rate %d, want the person's 99 (the budget clamps to the ceiling)", *got)
+	}
+}
+
+// An unknown --mode is a usage error, not a silent passive run.
+func TestUnknownModeIsRefused(t *testing.T) {
+	_, err := runRedCheck(call{rest: []string{"x.example", "--mode", "aggressive"}, agent: true})
+	if err == nil || err.Code != "USAGE" {
+		t.Fatalf("an unknown --mode: err = %v, want USAGE", err)
+	}
+}
+
+func yes(string, string) bool { return true }

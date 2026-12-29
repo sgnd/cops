@@ -1,0 +1,527 @@
+package template
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sgnd/cops/internal/egress"
+	"github.com/sgnd/cops/internal/engine"
+	"github.com/sgnd/cops/internal/finding"
+	"github.com/sgnd/cops/internal/ratebudget"
+)
+
+// Name is the engine's name in a finding and a report.
+const Name = "template"
+
+const (
+	dialTimeout = 5 * time.Second
+	httpsPort   = 443
+	maxResponse = 1 << 20 // 1 MiB of a response is read; the rest is dropped
+	dnsPort     = 53
+)
+
+// acquirer is the slice of ratebudget.Budget this engine uses: one slot per
+// outbound request, from the one shared budget. The engine never paces or
+// counts its own requests (internal/ratebudget.TestOnlyRateBudgetPaces proves
+// it); it asks the budget before every request and releases the slot after.
+type acquirer interface {
+	Acquire(ctx context.Context, target string) (context.Context, func(), error)
+}
+
+// newTemplateBudget builds the shared budget at the template level, lowering
+// the rate to userRate when a person passed --rate (it may only slow a run).
+func newTemplateBudget(userRate float64) (acquirer, error) {
+	return ratebudget.NewWithRate(ratebudget.Template, userRate)
+}
+
+var (
+	errResolve  = fmt.Errorf("template engine: the host name does not resolve: %w", engine.ErrNoTarget)
+	errLoopback = errors.New("template engine: the host is not this machine")
+)
+
+// Config sets the engine up: the templates to run, the egress scope to keep
+// to, whether a person is present (scripted templates need one), whether the
+// caller is an agent (an agent never runs a scripted template), the verifier
+// for a scripted template's signature, and a person's --rate (which may only
+// lower the shared budget's rate). The zero scope reaches nothing, so a caller
+// that forgets to set one fails closed; how fast and how much a run sends is
+// the shared budget's to decide (internal/ratebudget), never this engine's.
+type Config struct {
+	Templates []*Template
+
+	OnlyLoopback  bool
+	ScopeToTarget bool
+	Allow         []netip.Prefix
+
+	Person bool                 // a person is at the terminal
+	Agent  bool                 // the caller is an agent; a scripted template is always refused
+	Verify func(*Template) bool // verifies a scripted template's signature; nil refuses every scripted template
+
+	Rate float64 // a person's --rate; 0 uses the level ceiling, and it may only lower the rate
+}
+
+// Engine runs templates against one host at a time. It is safe for use by
+// several goroutines at once; each Run acquires its slots from a fresh budget.
+type Engine struct {
+	templates []*Template
+	scope     egress.Scope
+	person    bool
+	agent     bool
+	verify    func(*Template) bool
+	rate      float64
+	newBudget func(userRate float64) (acquirer, error)
+
+	port    int
+	dnsPort int
+	scheme  string
+	dial    egress.DialFunc
+	resolve func(ctx context.Context, host string) ([]netip.Addr, error)
+}
+
+// New returns the engine.
+func New(cfg Config) *Engine {
+	return &Engine{
+		templates: cfg.Templates,
+		scope:     egress.Scope{OnlyLoopback: cfg.OnlyLoopback, ScopeToTarget: cfg.ScopeToTarget, Allow: cfg.Allow},
+		person:    cfg.Person,
+		agent:     cfg.Agent,
+		verify:    cfg.Verify,
+		rate:      cfg.Rate,
+		newBudget: newTemplateBudget,
+		port:      httpsPort,
+		dnsPort:   dnsPort,
+		scheme:    "https",
+		dial:      egress.Dialer(dialTimeout),
+		resolve:   resolve,
+	}
+}
+
+// Spec says the engine covers the web, tls and service kinds, over the
+// network.
+func (e *Engine) Spec() engine.Spec {
+	return engine.Spec{Name: Name, Kinds: []finding.Kind{finding.KindWeb, finding.KindTLS, finding.KindService}, Network: true}
+}
+
+func resolve(ctx context.Context, host string) ([]netip.Addr, error) {
+	if a, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{a}, nil
+	}
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
+// Run runs every template against the host named by t.Root.
+func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error) {
+	addrs, err := e.resolve(ctx, t.Root)
+	if err != nil || len(addrs) == 0 {
+		return engine.Result{}, errResolve
+	}
+	for i, a := range addrs {
+		addrs[i] = a.Unmap()
+		if e.scope.OnlyLoopback && !addrs[i].IsLoopback() {
+			return engine.Result{}, errLoopback
+		}
+	}
+	b, err := e.newBudget(e.rate)
+	if err != nil {
+		return engine.Result{}, err
+	}
+	r := &run{
+		ctx:     ctx,
+		guard:   egress.Guard(e.dial, e.scope.Allowed(addrs)),
+		host:    t.Root,
+		addr:    addrs[0],
+		port:    e.port,
+		dnsPort: e.dnsPort,
+		scheme:  e.scheme,
+		eng:     e,
+		budget:  b,
+		found:   map[string]*finding.Finding{},
+		counts:  map[engine.Count]int{},
+	}
+	for _, tmpl := range e.templates {
+		if err := r.runTemplate(tmpl); err != nil {
+			return engine.Result{}, err
+		}
+		if r.stopped || ctx.Err() != nil {
+			break
+		}
+	}
+	return engine.Result{Findings: r.findings(), Counts: r.counts}, ctx.Err()
+}
+
+// run holds one Run against one host. The shared budget (internal/ratebudget)
+// bounds how fast and how much it sends; the run never paces itself.
+type run struct {
+	ctx     context.Context
+	guard   egress.DialFunc
+	host    string
+	addr    netip.Addr
+	port    int
+	dnsPort int
+	scheme  string
+	eng     *Engine
+	budget  acquirer
+	stopped bool // the budget refused a request: no more requests this run
+	found   map[string]*finding.Finding
+	counts  map[engine.Count]int
+}
+
+func (r *run) findings() []finding.Finding {
+	out := make([]finding.Finding, 0, len(r.found))
+	for _, f := range r.found {
+		out = append(out, *f)
+	}
+	return out
+}
+
+// runTemplate runs one template's protocols. A scripted template is refused
+// unless a person is present and its signature verifies; an agent never runs
+// one. A refused template is counted, never run.
+func (r *run) runTemplate(t *Template) error {
+	if t.Scripted {
+		if !r.scriptedAllowed(t) {
+			r.counts[engine.CountUnsupported]++
+			return nil
+		}
+	}
+	v := baseVars(r.scheme, r.host, r.port)
+	for i := range t.HTTP {
+		if err := r.runHTTP(t, &t.HTTP[i], v); err != nil {
+			return err
+		}
+	}
+	for i := range t.TCP {
+		if err := r.runNet(t, "tcp", finding.KindService, &t.TCP[i], v); err != nil {
+			return err
+		}
+	}
+	for i := range t.SSL {
+		if err := r.runSSL(t, &t.SSL[i], v); err != nil {
+			return err
+		}
+	}
+	for i := range t.DNS {
+		if err := r.runNet(t, "dns", finding.KindService, &t.DNS[i], v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// scriptedAllowed reports whether a scripted or browser template may run: a
+// person must be present, the caller must not be an agent, and the signature
+// must verify. With no verifier, none runs, so the engine fails closed.
+func (r *run) scriptedAllowed(t *Template) bool {
+	return r.eng.person && !r.eng.agent && r.eng.verify != nil && r.eng.verify(t)
+}
+
+// acquire asks the shared budget for one request slot to the target. ok is
+// false when the budget refuses (a per-target or run-wide cap, or the run
+// deadline): the run then stops making requests. The caller must call release
+// when the request finishes.
+func (r *run) acquire() (context.Context, func(), bool) {
+	reqCtx, release, err := r.budget.Acquire(r.ctx, r.host)
+	if err != nil {
+		r.stopped = true
+		return nil, nil, false
+	}
+	return reqCtx, release, true
+}
+
+// runHTTP sends each path of an http request and records a finding when the
+// matchers hold.
+func (r *run) runHTTP(t *Template, req *HTTPRequest, v vars) error {
+	for _, raw := range req.Paths {
+		if r.stopped || r.ctx.Err() != nil {
+			return nil
+		}
+		urlStr, ok := interpolate(raw, v)
+		if !ok {
+			r.counts[engine.CountUnsupported]++
+			continue
+		}
+		path, host, ok := requestPath(urlStr, r.host, r.scheme, r.port)
+		if !ok {
+			// A path that aims at another host is never sent: the engine dials
+			// only the one granted address.
+			r.counts[engine.CountUnsupported]++
+			continue
+		}
+		reqCtx, release, ok := r.acquire()
+		if !ok {
+			return nil
+		}
+		resp, reached := r.sendHTTP(reqCtx, req, path, host, v)
+		release()
+		r.counts[engine.CountRequests]++
+		if !reached {
+			r.counts[engine.CountNotSeen]++
+			continue
+		}
+		cond := req.MatchersCondition
+		if matches(cond, req.Matchers, resp) {
+			r.record(t, finding.KindWeb, req.Matchers, req.Extractors, resp, r.scheme+"://"+hostURL(host, r.port)+path, path)
+			if req.StopAtFirstMatch {
+				return nil
+			}
+		}
+	}
+	return nil
+}
+
+// sendHTTP opens one guarded TLS connection to the resolved address, sends
+// one request and reads the response, bounded. The certificate is not
+// trusted here: this is an outside check reading what the server returns, not
+// a trust decision. A redirect is read for its headers and never followed.
+func (r *run) sendHTTP(ctx context.Context, req *HTTPRequest, path, host string, v vars) (response, bool) {
+	// Defence in depth: parse already refuses a state-changing method
+	// (ErrDisallowedMethod), but never open a connection for one that slips
+	// through. A template reads; it never writes.
+	if !httpMethodAllowed(req.Method) {
+		return response{}, false
+	}
+	raw, err := r.guard(ctx, "tcp", net.JoinHostPort(r.addr.String(), strconv.Itoa(r.port)))
+	if err != nil {
+		return response{}, false
+	}
+	defer raw.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = raw.SetDeadline(dl)
+	}
+	conn := tls.Client(raw, &tls.Config{ServerName: host, InsecureSkipVerify: true, MinVersion: tls.VersionTLS10}) //nolint:gosec // outside check reads the response; it never trusts the certificate
+	if err := conn.HandshakeContext(ctx); err != nil {
+		return response{}, false
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, req.Method, r.scheme+"://"+host+path, bodyReader(req.Body, v))
+	if err != nil {
+		return response{}, false
+	}
+	httpReq.Header.Set("User-Agent", "cops")
+	for k, val := range req.Headers {
+		if iv, ok := interpolate(val, v); ok {
+			httpReq.Header.Set(k, iv)
+		}
+	}
+	httpReq.Close = true
+	if err := httpReq.Write(conn); err != nil {
+		return response{}, false
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(conn, maxResponse)), httpReq)
+	if err != nil {
+		return response{}, false
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
+	var hdr strings.Builder
+	_ = resp.Header.Write(&hdr)
+	return response{Status: resp.StatusCode, Header: []byte(hdr.String()), Body: body}, true
+}
+
+func bodyReader(body string, v vars) io.Reader {
+	if body == "" {
+		return nil
+	}
+	if b, ok := interpolate(body, v); ok {
+		return strings.NewReader(b)
+	}
+	return strings.NewReader(body)
+}
+
+// runNet sends a tcp or dns request's inputs over one guarded connection and
+// matches the reply.
+func (r *run) runNet(t *Template, network string, kind finding.Kind, req *NetRequest, v vars) error {
+	if r.stopped || r.ctx.Err() != nil {
+		return nil
+	}
+	reqCtx, release, ok := r.acquire()
+	if !ok {
+		return nil
+	}
+	resp, reached := r.sendNet(reqCtx, network, req, v)
+	release()
+	r.counts[engine.CountRequests]++
+	if !reached {
+		r.counts[engine.CountNotSeen]++
+		return nil
+	}
+	if matches(req.MatchersCondition, req.Matchers, resp) {
+		r.record(t, kind, req.Matchers, req.Extractors, resp, r.scheme+"://"+hostURL(r.host, r.port), network)
+	}
+	return nil
+}
+
+// sendNet dials the resolved address over tcp or udp through the guard,
+// writes the inputs and reads the reply, bounded.
+func (r *run) sendNet(ctx context.Context, network string, req *NetRequest, v vars) (response, bool) {
+	net4 := "tcp"
+	port := r.port
+	if network == "dns" {
+		net4, port = "udp", r.dnsPort
+	}
+	conn, err := r.guard(ctx, net4, net.JoinHostPort(r.addr.String(), strconv.Itoa(port)))
+	if err != nil {
+		return response{}, false
+	}
+	defer conn.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	}
+	for _, in := range req.Inputs {
+		payload := in
+		if iv, ok := interpolate(in, v); ok {
+			payload = iv
+		}
+		var out []byte
+		if network == "dns" {
+			out = dnsQuery(payload)
+		} else {
+			out = []byte(payload)
+		}
+		if _, err := conn.Write(out); err != nil {
+			return response{}, false
+		}
+	}
+	buf, _ := io.ReadAll(io.LimitReader(conn, maxResponse))
+	if len(buf) == 0 {
+		return response{}, false
+	}
+	return response{Body: buf}, true
+}
+
+// runSSL does the TLS handshake through the guard and matches against the
+// certificate and the negotiated parameters, written as text.
+func (r *run) runSSL(t *Template, req *SSLRequest, v vars) error {
+	if r.stopped || r.ctx.Err() != nil {
+		return nil
+	}
+	reqCtx, release, ok := r.acquire()
+	if !ok {
+		return nil
+	}
+	resp, reached := r.sendSSL(reqCtx)
+	release()
+	r.counts[engine.CountRequests]++
+	if !reached {
+		r.counts[engine.CountNotSeen]++
+		return nil
+	}
+	if matches(req.MatchersCondition, req.Matchers, resp) {
+		r.record(t, finding.KindTLS, req.Matchers, req.Extractors, resp, r.scheme+"://"+hostURL(r.host, r.port), "ssl")
+	}
+	return nil
+}
+
+func (r *run) sendSSL(ctx context.Context) (response, bool) {
+	raw, err := r.guard(ctx, "tcp", net.JoinHostPort(r.addr.String(), strconv.Itoa(r.port)))
+	if err != nil {
+		return response{}, false
+	}
+	defer raw.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = raw.SetDeadline(dl)
+	}
+	conn := tls.Client(raw, &tls.Config{ServerName: r.host, InsecureSkipVerify: true, MinVersion: tls.VersionTLS10}) //nolint:gosec // outside check reads the certificate; it never trusts it
+	if err := conn.HandshakeContext(ctx); err != nil {
+		return response{}, false
+	}
+	return response{Body: []byte(tlsStateText(conn.ConnectionState()))}, true
+}
+
+// tlsStateText renders the negotiated TLS parameters and the leaf certificate
+// as text a template's matchers can read.
+func tlsStateText(st tls.ConnectionState) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "version: %x\ncipher: %x\n", st.Version, st.CipherSuite)
+	if len(st.PeerCertificates) > 0 {
+		c := st.PeerCertificates[0]
+		fmt.Fprintf(&b, "subject: %s\nissuer: %s\n", c.Subject, c.Issuer)
+		for _, n := range c.DNSNames {
+			fmt.Fprintf(&b, "dns: %s\n", n)
+		}
+		fmt.Fprintf(&b, "not_after: %s\n", c.NotAfter.UTC().Format(time.RFC3339))
+	}
+	return b.String()
+}
+
+// record builds, or merges into, the finding for a matched template. The
+// extracted values that are shown reach the title, so a person sees what the
+// template found; a template is data, so the title is the template's own
+// name, never anything the engine ran.
+func (r *run) record(t *Template, kind finding.Kind, ms []Matcher, exs []Extractor, resp response, locURL, locKey string) {
+	shown, _ := extract(exs, resp)
+	id, err := finding.ID(kind, t.ID, r.host, string(kind)+":"+locKey)
+	if err != nil {
+		return
+	}
+	if f, ok := r.found[id]; ok {
+		f.Locations = append(f.Locations, finding.Location{URL: locURL})
+		return
+	}
+	sev := finding.SeverityUnrated
+	if s, err := finding.ParseSeverity(t.Info.Severity); err == nil {
+		sev = s
+	}
+	title := t.Info.Name
+	if title == "" {
+		title = t.ID
+	}
+	if len(shown) > 0 {
+		title += " [found: " + strings.Join(shown, ", ") + "]"
+	}
+	r.found[id] = &finding.Finding{
+		ID: id, Kind: kind, Rule: t.ID, Severity: sev, Confidence: finding.ConfidenceMedium,
+		Engines: []string{Name}, CVE: t.Info.CVE, CWE: t.Info.CWE, OWASP: t.Info.OWASP,
+		Locations: []finding.Location{{URL: locURL}},
+		Title:     title, Reachable: finding.ReachableYes, Status: finding.StatusNew,
+	}
+}
+
+// requestPath reads the path and query of an interpolated URL, and the host
+// it names, refusing a URL whose host is not the target: the engine dials
+// only the one granted address, so a template cannot aim it elsewhere.
+func requestPath(urlStr, host, scheme string, port int) (path, named string, ok bool) {
+	s := urlStr
+	if i := strings.Index(s, "://"); i >= 0 {
+		s = s[i+3:]
+	} else {
+		// A bare path (no scheme or host) is taken as-is against the target.
+		if !strings.HasPrefix(urlStr, "/") {
+			return "", "", false
+		}
+		return urlStr, host, true
+	}
+	slash := strings.IndexByte(s, '/')
+	hostport := s
+	path = "/"
+	if slash >= 0 {
+		hostport = s[:slash]
+		path = s[slash:]
+	}
+	h := hostport
+	if i := strings.LastIndexByte(hostport, ':'); i >= 0 {
+		h = hostport[:i]
+	}
+	if !strings.EqualFold(h, host) {
+		return "", "", false
+	}
+	return path, host, true
+}
+
+// hostURL is the host for a location, with the port only when it is not the
+// default HTTPS port.
+func hostURL(host string, port int) string {
+	if port == httpsPort {
+		return host
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}

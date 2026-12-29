@@ -46,6 +46,11 @@ const (
 
 var teams = []string{TeamBlue, TeamRed}
 
+// redGrantVerbs are the red team's saved-permission commands. A grant sits
+// under the team, not under a type, because the permission governs every
+// active red step that reaches a target, not one kind of target.
+var redGrantVerbs = []string{"add", "list", "remove"}
+
 // providerVerbs are the verbs every provider has.
 var providerVerbs = []string{"add", "edit", "list", "remove", "rename", "show", "test", "check"}
 
@@ -105,6 +110,12 @@ func Leaves() []Leaf {
 	}
 	for _, team := range teams {
 		ls = append(ls, Leaf{[]string{team, "check"}, Key{Scope: team, Verb: "check"}})
+		if team == TeamRed {
+			for _, v := range redGrantVerbs {
+				ls = append(ls, Leaf{[]string{team, "grant", v}, Key{Scope: "grant", Verb: v}})
+			}
+			ls = append(ls, Leaf{[]string{team, "domain", "discover"}, Key{Scope: "domain", Verb: "discover"}})
+		}
 		for _, t := range types {
 			if t.team == team {
 				ls = append(ls, typeLeaves(t)...)

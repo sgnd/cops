@@ -107,10 +107,13 @@ var belowSafety = map[string]bool{
 	"blue check":    true,
 	"blue TYPE add": true, "blue TYPE edit": true, "blue TYPE rename": true, "blue TYPE list": true,
 	"blue TYPE show": true, "blue TYPE test": true, "blue TYPE check": true, "blue TYPE remove": true,
-	// Red: no check of an unsaved target, and no add or edit: those give the
-	// permission to touch a target.
+	// Red: no check of an unsaved target, and no grant add: those give the
+	// permission to touch a target. Listing grants only reads; removing one
+	// takes permission away and cannot be undone (dangerous), but no person's
+	// yes is forced by the tier (the handler is person-only on its own).
 	"red TYPE rename": true, "red TYPE list": true, "red TYPE show": true,
 	"red TYPE test": true, "red TYPE check": true, "red TYPE remove": true,
+	"grant list": true, "grant remove": true,
 	"project hook install": true, "project hook list": true, "image signature check": true,
 	// cops's own nouns.
 	"credential add": true, "credential edit": true, "credential rename": true,
@@ -218,7 +221,7 @@ func TestRemovingACheckIsAtLeastSafety(t *testing.T) {
 // safety tier or stricter to write.
 func TestAnAgentCannotGiveItselfARedTarget(t *testing.T) {
 	for path, least := range map[string]Tier{
-		"red check": TierPerson, "red site http add": TierSafety, "red site http edit": TierSafety,
+		"red check": TierPerson, "red grant add": TierSafety, "red grant remove": TierDangerous,
 	} {
 		l, ok := leafByCommand(path)
 		if !ok {

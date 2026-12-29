@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sgnd/cops/internal/engine/exposure"
+	"github.com/sgnd/cops/internal/engine/template"
 	"github.com/sgnd/cops/internal/finding"
 	"github.com/sgnd/cops/internal/out"
 )
@@ -239,12 +240,74 @@ func TestRedCheckOfThisMachine(t *testing.T) {
 	if len(got) != 1 || !got[0].OnlyLoopback {
 		t.Errorf("the engine got %+v, want it held to loopback", got)
 	}
-	if a.Team != "red" || len(a.Kinds) != 1 || a.Kinds[0].Kind != "service" || a.Kinds[0].Status != "ok" {
-		t.Errorf("answer = %+v", a)
+	// The red team checks service, web and tls of this machine; nothing
+	// answers on loopback here, so each ends ok with no finding.
+	if a.Team != "red" || len(a.Kinds) != 3 {
+		t.Fatalf("answer = %+v", a)
+	}
+	// The report lists the asked kinds in the fixed kind order: web, tls,
+	// then service.
+	for i, want := range []string{"web", "tls", "service"} {
+		if a.Kinds[i].Kind != want || a.Kinds[i].Status != "ok" {
+			t.Errorf("kind %d = %+v, want %s ok", i, a.Kinds[i], want)
+		}
 	}
 	// The kinds of the blue team are not asked for here, so they do not fail it.
 	if slices.Contains(a.Gate.FailedRules, "kind-skipped") {
 		t.Errorf("gate = %+v", a.Gate)
+	}
+}
+
+// --templates on a red check loads the folder's templates and hands them to a
+// second engine, held to the same egress scope as the built ones. The target
+// is this machine here, so that scope is loopback only.
+func TestRedCheckTemplatesWiring(t *testing.T) {
+	var got []template.Config
+	newTemplate = func(c template.Config) *template.Engine { got = append(got, c); return template.New(c) }
+	t.Cleanup(func() { newTemplate = template.New })
+	dir := tree(t, map[string]string{
+		"http.yaml": "id: header-probe\ninfo:\n  name: Header probe\n  severity: info\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/\"\n    matchers:\n      - type: word\n        words:\n          - \"cops\"\n",
+	})
+	_, a, _ := check(t, "red", "check", "127.0.0.1", "--templates", dir)
+	if len(got) != 1 {
+		t.Fatalf("the template engine was built %d times, want once", len(got))
+	}
+	if !got[0].OnlyLoopback || got[0].ScopeToTarget || got[0].Allow != nil {
+		t.Errorf("template scope = %+v, want loopback only", got[0])
+	}
+	if len(got[0].Templates) != 1 || got[0].Templates[0].ID != "header-probe" {
+		t.Errorf("templates = %+v, want the one that was loaded", got[0].Templates)
+	}
+	// The run still answers the three red kinds; nothing is on loopback here.
+	if a.Team != "red" || len(a.Kinds) != 3 {
+		t.Fatalf("answer = %+v", a)
+	}
+}
+
+// Without --templates no template engine is built, so an existing red check is
+// unchanged.
+func TestRedCheckWithoutTemplatesBuildsNoTemplateEngine(t *testing.T) {
+	built := false
+	newTemplate = func(c template.Config) *template.Engine { built = true; return template.New(c) }
+	t.Cleanup(func() { newTemplate = template.New })
+	check(t, "red", "check", "127.0.0.1")
+	if built {
+		t.Error("a template engine was built without --templates")
+	}
+}
+
+// A --templates folder that cannot be read, or that holds no template cops can
+// run, is a plain error, not a silent run with nothing to run.
+func TestRedCheckTemplatesFolderErrors(t *testing.T) {
+	r := run(t, true, "red", "check", "127.0.0.1", "--templates", filepath.Join(t.TempDir(), "nope"))
+	if e := decode(t, r.stdout); e.Error == nil || e.Error.Code != "NOT_FOUND" {
+		t.Errorf("missing folder: %+v", r)
+	}
+	// A code template is refused by the parser, so the folder has nothing to run.
+	empty := tree(t, map[string]string{"code.yaml": "id: x\ninfo:\n  name: x\ncode: []\n"})
+	r = run(t, true, "red", "check", "127.0.0.1", "--templates", empty)
+	if e := decode(t, r.stdout); e.Error == nil || e.Error.Code != "USAGE" {
+		t.Errorf("no runnable template: %+v", r)
 	}
 }
 
@@ -390,13 +453,14 @@ func TestSkipNamesTheKindsLeftOut(t *testing.T) {
 	if code != out.ExitOK || !a.Gate.Passed {
 		t.Errorf("exit %d, gate %+v", code, a.Gate)
 	}
-	// A kind that is coming soon is named once, under "not checked (coming soon)".
+	// web is a built red kind now (the passive web checks): named by --only
+	// and left out with --skip, it is reported under left_out, not coming soon.
 	_, a, stdout := check(t, "red", "check", "127.0.0.1", "--only", "service,web", "--skip", "web")
-	if len(a.LeftOut) != 0 || !slices.Contains(a.ComingSoon, "web") {
+	if !slices.Equal(a.LeftOut, []string{"web"}) || slices.Contains(a.ComingSoon, "web") {
 		t.Errorf("red: left_out = %v, coming_soon = %v", a.LeftOut, a.ComingSoon)
 	}
-	if !strings.Contains(stdout, `"left_out":[]`) {
-		t.Errorf("red: an empty left_out is not []: %s", stdout)
+	if !strings.Contains(stdout, `"left_out":["web"]`) {
+		t.Errorf("red: left_out is not [\"web\"] in the JSON: %s", stdout)
 	}
 }
 

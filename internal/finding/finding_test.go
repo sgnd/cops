@@ -17,7 +17,7 @@ import (
 
 func TestKindsAreTheClosedList(t *testing.T) {
 	// The closed list of kinds, in their fixed order.
-	want := []Kind{"secret", "code", "dependency", "package", "license", "iac", "image", "workflow", "posture", "web", "tls", "service", "crypto"}
+	want := []Kind{"secret", "code", "dependency", "package", "license", "iac", "image", "workflow", "posture", "web", "tls", "service", "crypto", "domain"}
 	if got := Kinds(); !reflect.DeepEqual(got, want) {
 		t.Errorf("Kinds() = %v, want %v", got, want)
 	}
