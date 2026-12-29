@@ -415,3 +415,35 @@ func TestMavenXHTMLEntities(t *testing.T) {
 		t.Errorf("an entity not defined: %v", err)
 	}
 }
+
+// A pom the walk meets is parsed once a scan: mavenPackages (through pomFrom)
+// and mavenGraph (through pom) share the sibling cache, so the pom is not read
+// and parsed a second time. The two find each other's parse whichever runs
+// first, so a pom in both paths is parsed only once.
+func TestPomParsedOncePerScan(t *testing.T) {
+	good := []byte(`<project><groupId>g</groupId><artifactId>a</artifactId><version>1</version></project>`)
+	c := newSiblings(func(rel string, _ *Summary) ([]byte, bool) {
+		if rel == "a/pom.xml" {
+			return good, true
+		}
+		return nil, false // b/pom.xml is read by nobody: only a seeded parse answers
+	})
+	var s Summary
+	// mavenGraph parses a/pom.xml first; the leaf reuses that parse, even when
+	// the content it holds would not parse on its own.
+	graphed, ok := c.pom("a/pom.xml", &s)
+	if !ok || graphed == nil {
+		t.Fatalf("pom did not parse: ok=%v", ok)
+	}
+	if leaf, ok := c.pomFrom("a/pom.xml", []byte("not a pom")); !ok || leaf != graphed {
+		t.Errorf("the leaf was parsed again: ok=%v same=%v", ok, leaf == graphed)
+	}
+	// The other order: the leaf parses b/pom.xml first, mavenGraph reuses it.
+	seeded, ok := c.pomFrom("b/pom.xml", good)
+	if !ok || seeded == nil {
+		t.Fatalf("leaf did not parse: ok=%v", ok)
+	}
+	if reused, ok := c.pom("b/pom.xml", &s); !ok || reused != seeded {
+		t.Errorf("mavenGraph parsed again: ok=%v same=%v", ok, reused == seeded)
+	}
+}

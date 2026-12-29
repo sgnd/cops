@@ -97,7 +97,10 @@ func composerPackages(src []byte, file string, s *Summary) ([]Package, error) {
 						continue
 					}
 				} else if _, err := parseVersionIn(ecosystemPackagist, want); err != nil {
-					continue // any version, or a range
+					if composerDevConstraint(want) {
+						s.Unresolved++ // a replaced package pinned to a branch head
+					}
+					continue // a development version, a range, or any version
 				}
 				if !composerName(other) {
 					s.Unresolved++
@@ -108,6 +111,16 @@ func composerPackages(src []byte, file string, s *Summary) ([]Package, error) {
 		}
 	}
 	return out, nil
+}
+
+// composerDevConstraint says whether a Composer version constraint names a
+// development version or a branch — 1.0.0-dev, 1.x-dev or dev-main — rather
+// than a range. Such a constraint names one branch head cops cannot order, so
+// a replace at it is unresolved, as the development version of a package is,
+// not a range that stands for no version and adds nothing.
+func composerDevConstraint(s string) bool {
+	s = strings.ToLower(strings.TrimSpace(s))
+	return strings.HasPrefix(s, "dev-") || strings.HasSuffix(s, "-dev")
 }
 
 // objectString returns the string at key of a JSON object, or "" when raw is
