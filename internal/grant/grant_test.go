@@ -229,3 +229,66 @@ func TestGrantRemoveIsNeverLostUnderConcurrency(t *testing.T) {
 		}
 	}
 }
+
+// The level is fail-closed: an empty or absent level is passive, so a grant
+// saved before the field, or one a person did not mark active, never allows an
+// active check. Only the exact value "active" does.
+func TestLevelFailsClosedToPassive(t *testing.T) {
+	g := ownedGrant("example.com") // no level set
+	if g.AllowsActive() {
+		t.Error("a grant with no level allows active; it must be passive")
+	}
+	g.Level = Passive
+	if g.AllowsActive() {
+		t.Error("a passive grant allows active")
+	}
+	g.Level = Active
+	if !g.AllowsActive() {
+		t.Error("an active grant does not allow active")
+	}
+}
+
+// Validate and Put both reject a level that is not empty, passive or active,
+// so a bad level can neither be loaded nor saved as something widening.
+func TestInvalidLevelIsRejected(t *testing.T) {
+	s := Open(t.TempDir())
+	g := ownedGrant("example.com")
+	g.Level = "root" // not a level
+	if err := Validate(g); err == nil {
+		t.Error("Validate accepted an unknown level")
+	}
+	if err := s.Put(g); err == nil {
+		t.Error("Put saved a grant with an unknown level")
+	}
+	if gs, err := s.List(); err != nil || len(gs) != 0 {
+		t.Errorf("after the refusal the store holds %v (err %v), want none", gs, err)
+	}
+	// Empty, passive and active all pass.
+	for _, lv := range []Level{"", Passive, Active} {
+		g.Level = lv
+		if err := Validate(g); err != nil {
+			t.Errorf("Validate rejected a valid level %q: %v", lv, err)
+		}
+		if err := s.Put(g); err != nil {
+			t.Errorf("Put rejected a valid level %q: %v", lv, err)
+		}
+	}
+}
+
+// A grant saved without a level (as every grant before this field was) reads
+// back as passive, so adding the field never silently widens an old grant.
+func TestLevellessGrantReadsAsPassive(t *testing.T) {
+	dir := t.TempDir()
+	s := Open(dir)
+	g := ownedGrant("example.com") // no level
+	if err := s.Put(g); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	got, ok, err := s.For("example.com")
+	if err != nil || !ok {
+		t.Fatalf("For: %v ok=%v", err, ok)
+	}
+	if got.AllowsActive() {
+		t.Error("a levelless grant read back as active; it must be passive")
+	}
+}

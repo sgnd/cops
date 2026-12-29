@@ -1,0 +1,363 @@
+package webactive
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sgnd/cops/internal/engine"
+	"github.com/sgnd/cops/internal/finding"
+	"github.com/sgnd/cops/internal/ratebudget"
+)
+
+// testBudget is a stand-in for the shared request budget (internal/ratebudget):
+// it holds its own small numbers so the engine can be tested with a tiny cap.
+// The engine itself defines none; it takes whatever the budget hands it. Its
+// Acquire has the same signature as *ratebudget.Budget's.
+type testBudget struct {
+	max   int
+	count atomic.Int64
+}
+
+var errTestSpent = errors.New("test budget spent")
+
+func newTestBudget(max int) *testBudget { return &testBudget{max: max} }
+
+func (b *testBudget) Acquire(ctx context.Context, _ string) (context.Context, func(), error) {
+	if int(b.count.Add(1)) > b.max {
+		return nil, func() {}, errTestSpent
+	}
+	return ctx, func() {}, nil
+}
+
+func (b *testBudget) Limits() ratebudget.Limits {
+	return ratebudget.Limits{
+		Rate: 5, Concurrency: 4, PerTarget: b.max, RunTotal: b.max,
+		RequestTimeout: 5 * time.Second, RunWallClock: time.Minute,
+	}
+}
+
+// --- the no-grant guarantee: refuse before the first packet ---
+
+// An active run with no active-level grant sends nothing: the engine refuses
+// before it resolves or dials, and the dialer is handed zero connections.
+func TestNoActiveGrantSendsNothing(t *testing.T) {
+	var dials atomic.Int64
+	e := New(Config{OnlyLoopback: true, Active: false}, newTestBudget(100))
+	e.resolve = countingResolve(t, &dials) // would count any dial attempt
+	res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
+	if err != errNeedsActive {
+		t.Fatalf("a run without an active grant: err = %v, want errNeedsActive", err)
+	}
+	if len(res.Findings) != 0 {
+		t.Errorf("findings without an active grant: %v", res.Findings)
+	}
+	if n := dials.Load(); n != 0 {
+		t.Errorf("the engine resolved/dialed %d times without an active grant; it must send nothing", n)
+	}
+}
+
+// countingResolve counts each call and then fails, so any attempt to reach the
+// target past the no-grant guard is seen.
+func countingResolve(t *testing.T, n *atomic.Int64) func(context.Context, string) ([]netip.Addr, error) {
+	return func(context.Context, string) ([]netip.Addr, error) {
+		n.Add(1)
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	}
+}
+
+// --- the egress gate still bounds an active run ---
+
+// An active run against a host outside the saved scope never reaches it: the
+// egress guard refuses the dial, so the server accepts zero connections.
+func TestActiveRunRefusesUngrantedHost(t *testing.T) {
+	srv, port, accepted := tlsServer(t, reflectHandler)
+	defer srv.Close()
+	// The scope allows a documentation range, not loopback, so 127.0.0.1 is out.
+	e := newEngine(t, Config{Allow: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}, Active: true}, newTestBudget(100), port)
+	res, _ := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
+	if len(res.Findings) != 0 {
+		t.Errorf("findings against an ungranted host: %v", res.Findings)
+	}
+	if n := accepted.Load(); n != 0 {
+		t.Errorf("the ungranted host was reached %d times", n)
+	}
+}
+
+// --- reflected XSS is proven against a known reflection ---
+
+// A page that reflects the request parameter verbatim is proven as reflected
+// XSS; a page that encodes it is not.
+func TestReflectedXSSProven(t *testing.T) {
+	srv, port, _ := tlsServer(t, reflectHandler)
+	defer srv.Close()
+	e := newEngine(t, Config{OnlyLoopback: true, Active: true}, newTestBudget(100), port)
+	res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !has(res, "web-xss-reflected") {
+		t.Errorf("a reflecting page was not proven as reflected XSS: %v", rules(res))
+	}
+	for _, f := range res.Findings {
+		if f.Kind != finding.KindWeb || f.Confidence != finding.ConfidenceHigh || f.CWE == "" || f.OWASP == "" ||
+			len(f.Engines) != 1 || f.Engines[0] != Name || f.Status != finding.StatusNew {
+			t.Errorf("finding is not well formed: %+v", f)
+		}
+	}
+}
+
+// A page that HTML-encodes the parameter is safe: the marker comes back
+// encoded, so there is no finding.
+func TestEncodedReflectionIsNotAFinding(t *testing.T) {
+	srv, port, _ := tlsServer(t, encodeHandler)
+	defer srv.Close()
+	e := newEngine(t, Config{OnlyLoopback: true, Active: true}, newTestBudget(100), port)
+	res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if has(res, "web-xss-reflected") || has(res, "web-xss-dom") {
+		t.Errorf("an encoded reflection was wrongly flagged: %v", rules(res))
+	}
+}
+
+// A page that reflects the parameter inside a <script> block is proven as a
+// DOM/script-sink XSS.
+func TestDOMXSSProven(t *testing.T) {
+	srv, port, _ := tlsServer(t, scriptReflectHandler)
+	defer srv.Close()
+	e := newEngine(t, Config{OnlyLoopback: true, Active: true}, newTestBudget(100), port)
+	res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !has(res, "web-xss-dom") {
+		t.Errorf("a script-context reflection was not proven as DOM XSS: %v", rules(res))
+	}
+}
+
+// --- the kill switch stops the run at its budget ---
+
+// A run against a server with a tiny budget stops when the budget is spent,
+// and never sends more requests than the budget allows.
+func TestBudgetStopsTheRun(t *testing.T) {
+	srv, port, accepted := tlsServer(t, reflectHandler)
+	defer srv.Close()
+	b := newTestBudget(1) // one request, then the kill switch
+	e := newEngine(t, Config{OnlyLoopback: true, Active: true}, b, port)
+	_, _ = e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
+	if n := accepted.Load(); n > 1 {
+		t.Errorf("the server was reached %d times on a budget of 1", n)
+	}
+}
+
+// --- the "never" column, proven by test ---
+
+// The probe set contains no executing payload: no <script> that runs, no event
+// handler, no javascript: URL, no cookie or document read, no network call.
+// The marker is an inert unknown element.
+func TestProbesNeverExecute(t *testing.T) {
+	m := newMarker()
+	banned := []string{"<script", "javascript:", "onerror", "onload", "onmouseover", "document.cookie",
+		"document.", "fetch(", "xmlhttprequest", "alert(", "eval(", "window.", "="}
+	for _, p := range probeParams {
+		val := p + "=" + m.probe
+		low := strings.ToLower(val)
+		for _, b := range banned {
+			// '=' appears as the query separator; the probe VALUE must not add one.
+			if b == "=" {
+				if strings.Contains(strings.ToLower(m.probe), "=") {
+					t.Errorf("the marker contains '=', which could form an attribute: %q", m.probe)
+				}
+				continue
+			}
+			if strings.Contains(low, b) {
+				t.Errorf("probe %q contains the banned token %q", val, b)
+			}
+		}
+	}
+	// The marker is only an unknown element with a token inside: angle brackets
+	// and cops's token, nothing more.
+	if !strings.HasPrefix(m.probe, "<cops") || !strings.HasSuffix(m.probe, ">") || strings.ContainsAny(m.probe, " \"'/;") {
+		t.Errorf("the marker is not the inert element it must be: %q", m.probe)
+	}
+}
+
+// The engine only ever sends GET, HEAD or OPTIONS: never a method that writes,
+// changes state, or is destructive. The server records every method it sees.
+func TestOnlySafeMethodsAreSent(t *testing.T) {
+	var methods sync.Map
+	h := func(w http.ResponseWriter, r *http.Request) {
+		methods.Store(r.Method, true)
+		reflectHandler(w, r)
+	}
+	srv, port, _ := tlsServer(t, h)
+	defer srv.Close()
+	e := newEngine(t, Config{OnlyLoopback: true, Active: true}, newTestBudget(100), port)
+	if _, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	methods.Range(func(k, _ any) bool {
+		switch k.(string) {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+		default:
+			t.Errorf("the engine sent a method that is not GET/HEAD/OPTIONS: %q", k)
+		}
+		return true
+	})
+}
+
+// No probe writes or persists anything: the engine sends no request body, so
+// nothing can be stored on the target in this slice.
+func TestNoRequestCarriesABody(t *testing.T) {
+	var sawBody atomic.Bool
+	h := func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength > 0 {
+			sawBody.Store(true)
+		}
+		reflectHandler(w, r)
+	}
+	srv, port, _ := tlsServer(t, h)
+	defer srv.Close()
+	e := newEngine(t, Config{OnlyLoopback: true, Active: true}, newTestBudget(100), port)
+	if _, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if sawBody.Load() {
+		t.Error("a probe carried a request body; this slice writes nothing")
+	}
+}
+
+// Evidence holds no data the service returned: a finding's location is the URL
+// only, and its text is the engine's own fixed text, never the response body.
+func TestEvidenceHoldsNoReturnedData(t *testing.T) {
+	const secret = "TOP-SECRET-PAGE-DATA-9f3c"
+	h := func(w http.ResponseWriter, r *http.Request) {
+		// A page that both reflects the marker and holds secret data.
+		q := r.URL.Query()
+		for _, p := range probeParams {
+			if v := q.Get(p); v != "" {
+				_, _ = w.Write([]byte("<html>" + v + " " + secret + "</html>"))
+				return
+			}
+		}
+		_, _ = w.Write([]byte(secret))
+	}
+	srv, port, _ := tlsServer(t, h)
+	defer srv.Close()
+	e := newEngine(t, Config{OnlyLoopback: true, Active: true}, newTestBudget(100), port)
+	res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, f := range res.Findings {
+		blob := f.Title + " " + f.Fix
+		for _, l := range f.Locations {
+			blob += " " + l.URL + " " + l.File
+		}
+		if strings.Contains(blob, secret) {
+			t.Errorf("a finding carried data the service returned: %+v", f)
+		}
+	}
+}
+
+// --- helpers ---
+
+var webKind = []finding.Kind{finding.KindWeb}
+
+func newEngine(t *testing.T, cfg Config, b Budget, port int) *Engine {
+	t.Helper()
+	e := New(cfg, b)
+	e.port = port
+	return e
+}
+
+func has(res engine.Result, rule string) bool {
+	for _, f := range res.Findings {
+		if f.Rule == rule {
+			return true
+		}
+	}
+	return false
+}
+
+func rules(res engine.Result) []string {
+	var rs []string
+	for _, f := range res.Findings {
+		rs = append(rs, f.Rule)
+	}
+	return rs
+}
+
+// reflectHandler echoes any probe parameter straight into the HTML body: a
+// vulnerable, reflecting page.
+func reflectHandler(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	for _, p := range probeParams {
+		if v := q.Get(p); v != "" {
+			_, _ = w.Write([]byte("<html><body>you searched for " + v + "</body></html>"))
+			return
+		}
+	}
+	_, _ = w.Write([]byte("<html><body>home</body></html>"))
+}
+
+// encodeHandler reflects the parameter but HTML-encodes it: a safe page.
+func encodeHandler(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	for _, p := range probeParams {
+		if v := q.Get(p); v != "" {
+			enc := strings.NewReplacer("<", "&lt;", ">", "&gt;").Replace(v)
+			_, _ = w.Write([]byte("<html><body>you searched for " + enc + "</body></html>"))
+			return
+		}
+	}
+	_, _ = w.Write([]byte("<html><body>home</body></html>"))
+}
+
+// scriptReflectHandler reflects the parameter inside a <script> block.
+func scriptReflectHandler(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	for _, p := range probeParams {
+		if v := q.Get(p); v != "" {
+			_, _ = w.Write([]byte("<html><script>var x = " + v + ";</script></html>"))
+			return
+		}
+	}
+	_, _ = w.Write([]byte("<html>home</html>"))
+}
+
+// tlsServer starts an HTTPS test server on loopback whose listener counts
+// accepted connections, so a test can prove how many times the host was
+// reached.
+func tlsServer(t *testing.T, h http.HandlerFunc) (*httptest.Server, int, *atomic.Int64) {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(h)
+	accepted := &atomic.Int64{}
+	srv.Listener = countingListener{srv.Listener, accepted}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv, srv.Listener.Addr().(*net.TCPAddr).Port, accepted
+}
+
+type countingListener struct {
+	net.Listener
+	n *atomic.Int64
+}
+
+func (c countingListener) Accept() (net.Conn, error) {
+	conn, err := c.Listener.Accept()
+	if err == nil {
+		c.n.Add(1)
+	}
+	return conn, err
+}
