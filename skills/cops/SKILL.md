@@ -32,8 +32,11 @@ Flags of the checks: `--only KINDS`, `--skip KINDS` (kinds separated by
 commas) and `--timeout DURATION`. The blue check also takes `--history`
 (every version of every file in the git history, for secrets that were
 taken out of a file but are still in a commit) and `--advisories FOLDER`
-(OSV files in place of the fetched data). `scan` is a plain synonym for
-`check`.
+(OSV files in place of the fetched data). The red check also takes
+`--templates FOLDER` (open-format templates whose data-only checks — http,
+tls, dns and tcp — run beside the built engines, inside the same permission
+and egress scope; a code or browser template is refused). `scan` is a plain
+synonym for `check`.
 
 The first blue check on a machine without advisory data fails the gate:
 run `cops update --data` once, or leave packages out on purpose with
