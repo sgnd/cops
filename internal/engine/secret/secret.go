@@ -199,23 +199,24 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 // Summary counts what a scan read, skipped and dropped. It holds numbers
 // only.
 type Summary struct {
-	Files       int `json:"files"`        // files read and checked
-	TooLarge    int `json:"too_large"`    // files over the size limit, not read
-	Binary      int `json:"binary"`       // binary files, not checked
-	NotRegular  int `json:"not_regular"`  // symbolic links, devices and the like
-	Unreadable  int `json:"unreadable"`   // text files with a NUL byte, not checked
-	Unsupported int `json:"unsupported"`  // text in UTF-32, not checked
-	OutOfRoot   int `json:"out_of_root"`  // links whose target is out of the scan root, not followed
-	VenvLinks   int `json:"venv_links"`   // links to the interpreter of a Python virtual environment, out of the scan root, not followed
-	Installed   int `json:"installed"`    // folders a package manager installed packages into, not walked
-	Capped      int `json:"capped"`       // findings over the cap of a rule in a file
-	Allowed     int `json:"allowed"`      // matches, and files and links by path, an allowlist let through
-	Ignored     int `json:"ignored"`      // findings .gitleaksignore dropped
-	IgnoreOther int `json:"ignore_other"` // .gitleaksignore lines for history or not understood
-	UnknownKeys int `json:"unknown_keys"` // keys of the rule file that were ignored
-	Commits     int `json:"commits"`      // commits of the history
-	Versions    int `json:"versions"`     // versions of files in the history, read and checked
-	Missing     int `json:"missing"`      // objects of the history that are not here
+	Files        int `json:"files"`         // files read and checked
+	TooLarge     int `json:"too_large"`     // files over the size limit, not read
+	Binary       int `json:"binary"`        // binary files, not checked
+	NotRegular   int `json:"not_regular"`   // symbolic links, devices and the like
+	Unreadable   int `json:"unreadable"`    // text files with a NUL byte, not checked
+	Unsupported  int `json:"unsupported"`   // text in UTF-32, not checked
+	OutOfRoot    int `json:"out_of_root"`   // links whose target is out of the scan root, not followed
+	VenvLinks    int `json:"venv_links"`    // links to the interpreter of a Python virtual environment, out of the scan root, not followed
+	Installed    int `json:"installed"`     // folders a package manager installed packages into, not walked
+	Capped       int `json:"capped"`        // findings over the cap of a rule in a file
+	Allowed      int `json:"allowed"`       // matches an allowlist let through
+	AllowedFiles int `json:"allowed_files"` // whole files and links an allowlist let through by path
+	Ignored      int `json:"ignored"`       // findings .gitleaksignore dropped
+	IgnoreOther  int `json:"ignore_other"`  // .gitleaksignore lines for history or not understood
+	UnknownKeys  int `json:"unknown_keys"`  // keys of the rule file that were ignored
+	Commits      int `json:"commits"`       // commits of the history
+	Versions     int `json:"versions"`      // versions of files in the history, read and checked
+	Missing      int `json:"missing"`       // objects of the history that are not here
 }
 
 // counts are the Summary as the run report's counts; a zero is left out.
@@ -223,7 +224,7 @@ func (s Summary) counts() map[engine.Count]int {
 	all := map[engine.Count]int{
 		engine.CountFiles: s.Files, engine.CountTooLarge: s.TooLarge,
 		engine.CountBinary: s.Binary, engine.CountNotRegular: s.NotRegular,
-		engine.CountCapped: s.Capped, engine.CountAllowed: s.Allowed,
+		engine.CountCapped: s.Capped, engine.CountAllowed: s.Allowed, engine.CountAllowedFiles: s.AllowedFiles,
 		engine.CountIgnored: s.Ignored, engine.CountIgnoreOther: s.IgnoreOther,
 		engine.CountUnknownKeys: s.UnknownKeys, engine.CountUnreadable: s.Unreadable, engine.CountUnsupported: s.Unsupported, engine.CountOutOfRoot: s.OutOfRoot,
 		engine.CountVenvLinks: s.VenvLinks, engine.CountInstalled: s.Installed, engine.CountCommits: s.Commits, engine.CountVersions: s.Versions, engine.CountMissing: s.Missing,

@@ -86,36 +86,37 @@ type Count string
 
 // The counts. An engine reports those that apply to it.
 const (
-	CountFiles       Count = "files"        // files read and checked
-	CountTooLarge    Count = "too_large"    // files over the size limit, not read
-	CountBinary      Count = "binary"       // binary files, not checked
-	CountNotRegular  Count = "not_regular"  // links, devices and the like, not read
-	CountCapped      Count = "capped"       // findings over a cap, not reported, and findings whose places past a cap are not listed
-	CountAllowed     Count = "allowed"      // matches, or files, an allowlist let through
-	CountIgnored     Count = "ignored"      // findings an ignore file dropped
-	CountIgnoreOther Count = "ignore_other" // lines of an ignore file that did not apply
-	CountUnknownKeys Count = "unknown_keys" // keys of a rule file that were ignored
-	CountPackages    Count = "packages"     // packages read from lockfiles
-	CountNotRegistry Count = "not_registry" // packages from a folder, a link or git, not matched
-	CountAdvisories  Count = "advisories"   // advisories read from a data pack
-	CountUnreadable  Count = "unreadable"   // files of a data pack that did not parse, not used; text files with a NUL byte, not checked
-	CountUnsupported Count = "unsupported"  // manifests, lockfiles, CI and infrastructure files and UTF-32 text no engine reads yet
-	CountUnresolved  Count = "unresolved"   // dependencies a manifest names without a version cops can tell, so not matched
-	CountRequests    Count = "requests"     // requests and connections made to the target
-	CountNoAnswer    Count = "no_answer"    // of those, the ones nothing answered at all
-	CountNotSeen     Count = "not_seen"     // ports that could not be judged: no way there, or a host that is silent
-	CountCommits     Count = "commits"      // commits of the git history that were read
-	CountVersions    Count = "versions"     // versions of files in the git history read and checked
-	CountMissing     Count = "missing"      // parts of the git history that are not here, as in a shallow clone
-	CountNotFound    Count = "not_found"    // 1 when the scan root has no file the engine reads, and none it could not
-	CountOutOfRoot   Count = "out_of_root"  // links whose target is out of the scan root, not followed
-	CountVenvLinks   Count = "venv_links"   // links to the interpreter of a Python virtual environment, out of the scan root, not followed
-	CountInstalled   Count = "installed"    // folders a package manager installed packages into, not walked
+	CountFiles        Count = "files"         // files read and checked
+	CountTooLarge     Count = "too_large"     // files over the size limit, not read
+	CountBinary       Count = "binary"        // binary files, not checked
+	CountNotRegular   Count = "not_regular"   // links, devices and the like, not read
+	CountCapped       Count = "capped"        // findings over a cap, not reported, and findings whose places past a cap are not listed
+	CountAllowed      Count = "allowed"       // matches an allowlist let through
+	CountAllowedFiles Count = "allowed_files" // whole files and links an allowlist let through by path
+	CountIgnored      Count = "ignored"       // findings an ignore file dropped
+	CountIgnoreOther  Count = "ignore_other"  // lines of an ignore file that did not apply
+	CountUnknownKeys  Count = "unknown_keys"  // keys of a rule file that were ignored
+	CountPackages     Count = "packages"      // packages read from lockfiles
+	CountNotRegistry  Count = "not_registry"  // packages from a folder, a link or git, not matched
+	CountAdvisories   Count = "advisories"    // advisories read from a data pack
+	CountUnreadable   Count = "unreadable"    // files of a data pack that did not parse, not used; text files with a NUL byte, not checked
+	CountUnsupported  Count = "unsupported"   // manifests, lockfiles, CI and infrastructure files and UTF-32 text no engine reads yet
+	CountUnresolved   Count = "unresolved"    // dependencies a manifest names without a version cops can tell, so not matched
+	CountRequests     Count = "requests"      // requests and connections made to the target
+	CountNoAnswer     Count = "no_answer"     // of those, the ones nothing answered at all
+	CountNotSeen      Count = "not_seen"      // ports that could not be judged: no way there, or a host that is silent
+	CountCommits      Count = "commits"       // commits of the git history that were read
+	CountVersions     Count = "versions"      // versions of files in the git history read and checked
+	CountMissing      Count = "missing"       // parts of the git history that are not here, as in a shallow clone
+	CountNotFound     Count = "not_found"     // 1 when the scan root has no file the engine reads, and none it could not
+	CountOutOfRoot    Count = "out_of_root"   // links whose target is out of the scan root, not followed
+	CountVenvLinks    Count = "venv_links"    // links to the interpreter of a Python virtual environment, out of the scan root, not followed
+	CountInstalled    Count = "installed"     // folders a package manager installed packages into, not walked
 )
 
 var counts = []Count{
 	CountFiles, CountTooLarge, CountBinary, CountNotRegular, CountCapped,
-	CountAllowed, CountIgnored, CountIgnoreOther, CountUnknownKeys,
+	CountAllowed, CountAllowedFiles, CountIgnored, CountIgnoreOther, CountUnknownKeys,
 	CountPackages, CountNotRegistry, CountAdvisories, CountUnreadable, CountUnsupported, CountUnresolved,
 	CountRequests, CountNoAnswer, CountNotSeen, CountCommits, CountVersions, CountMissing, CountNotFound, CountOutOfRoot,
 	CountVenvLinks, CountInstalled,

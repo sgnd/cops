@@ -109,7 +109,7 @@ func (e *Engine) scan(ctx context.Context, root string) ([]finding.Finding, Summ
 		// The skip rules come first, so a link they skip is allowed as a
 		// file there is, wherever it points.
 		if e.rules.skipsFile(rel) {
-			sum.Allowed++
+			sum.AllowedFiles++
 			return nil
 		}
 		if !d.Type().IsRegular() {
@@ -318,7 +318,7 @@ func (e *Engine) scanHistory(ctx context.Context, root string, s *tally) error {
 	}
 	st, err := repo.Each(ctx, pass, func(v githistory.Version) error {
 		if e.rules.skipsFile(v.Path) {
-			s.sum.Allowed++
+			s.sum.AllowedFiles++
 			return nil
 		}
 		content, ok, err := v.Read(e.maxSize, binaryWindow)
@@ -586,7 +586,7 @@ func (e *Engine) checkRule(r *rule, at place, content, lower []byte, s *tally) e
 	if r.regex == nil {
 		// A rule with a path only: the file is the finding.
 		if e.rules.allows(r, at, nil, nil, nil) {
-			s.sum.Allowed++
+			s.sum.AllowedFiles++
 			return nil
 		}
 		return e.add(r, at, 1, nil, new(int), s)

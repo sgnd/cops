@@ -335,7 +335,7 @@ func TestSkippedLinkIsAllowed(t *testing.T) {
 	}
 	rules := "[allowlist]\npaths = ['''^\\.venv/''']\n" + testRules
 	_, sum := scan(t, Config{Rules: []byte(rules)}, root)
-	if want := (Summary{Files: 1, Allowed: 4, OutOfRoot: 1}); sum != want {
+	if want := (Summary{Files: 1, AllowedFiles: 4, OutOfRoot: 1}); sum != want {
 		t.Errorf("summary %+v, want %+v", sum, want)
 	}
 }
@@ -756,8 +756,11 @@ regex = '''oth_([a-z0-9]{12,})'''
 	if got := where(fs); !slices.Equal(got, want) {
 		t.Errorf("found %v, want %v", got, want)
 	}
-	if sum.Allowed != 2 {
-		t.Errorf("allowed = %d, want 2", sum.Allowed)
+	// The whole file under vendor/ is a file let through by path; the match
+	// the stopword drops is a single match let through. The two are counted
+	// apart.
+	if sum.AllowedFiles != 1 || sum.Allowed != 1 {
+		t.Errorf("allowed_files = %d, allowed = %d; want 1 and 1", sum.AllowedFiles, sum.Allowed)
 	}
 }
 
