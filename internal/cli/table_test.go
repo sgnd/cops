@@ -29,7 +29,7 @@ func TestEveryVerbIsInTheClosedVocabulary(t *testing.T) {
 	closed := []string{
 		"add", "create", "edit", "list", "show", "rename", "remove", "test", "check",
 		"install", "uninstall", "start", "stop", "status", "export", "import",
-		"get", "set", "update", "version", "schema", "doctor",
+		"get", "set", "update", "version", "schema", "doctor", "discover",
 	}
 	for _, l := range Leaves() {
 		if !slices.Contains(closed, l.Key.Verb) {

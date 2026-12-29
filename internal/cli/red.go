@@ -7,7 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/engine/exposure"
+	"github.com/sgnd/cops/internal/engine/template"
 	"github.com/sgnd/cops/internal/engine/web"
 	"github.com/sgnd/cops/internal/engine/webactive"
 	"github.com/sgnd/cops/internal/finding"
@@ -25,17 +27,20 @@ const (
 )
 
 // redFlags are the red check's flags: every check's, plus the mode and the
-// request rate an active run may use.
+// request rate an active run may use, and a folder of open-format templates
+// whose data-only checks run beside the built engines on a passive run.
 type redFlags struct {
 	*checkFlags
-	mode string
-	rate int
+	mode      string
+	rate      int
+	templates string
 }
 
 func newRedFlags() *redFlags {
 	f := &redFlags{checkFlags: newCheckFlags()}
 	f.set.StringVar(&f.mode, "mode", modePassive, "how intrusive to be: `MODE` passive (read only) or active (proof-only web checks; needs a grant marked active)")
 	f.set.IntVar(&f.rate, "rate", 0, "the most requests a second an active run may send, up to the ceiling; 0 uses the ceiling")
+	f.set.StringVar(&f.templates, "templates", "", "also run the data-only checks in this `FOLDER` of open-format templates (http, tls, dns and tcp; a code or browser template is refused)")
 	return f
 }
 
@@ -88,9 +93,34 @@ func runRedCheck(c call) (Result, *out.Error) {
 	if f.mode == modeActive {
 		return runActiveRedCheck(c, f, host, kinds, leftOut)
 	}
+	tmpls, uerr := loadTemplates(f.templates)
+	if uerr != nil {
+		return Result{}, uerr
+	}
+	// engines builds the engines a red check runs under one egress scope: the
+	// service (port) and passive web and tls engines always, and the template
+	// engine when a person passed --templates. Every engine shares the one
+	// scope, so a template reaches only what the built checks may.
+	engines := func(onlyLoopback, scopeToTarget bool, allow []netip.Prefix) []engine.Engine {
+		es := []engine.Engine{
+			newExposure(exposure.Config{OnlyLoopback: onlyLoopback, ScopeToTarget: scopeToTarget, Allow: allow}),
+			newWeb(web.Config{OnlyLoopback: onlyLoopback, ScopeToTarget: scopeToTarget, Allow: allow}),
+		}
+		if len(tmpls) > 0 {
+			es = append(es, newTemplate(template.Config{
+				Templates:     tmpls,
+				OnlyLoopback:  onlyLoopback,
+				ScopeToTarget: scopeToTarget,
+				Allow:         allow,
+				Person:        c.confirm != nil && !c.agent,
+				Agent:         c.agent,
+			}))
+		}
+		return es
+	}
 	if own {
 		return runCheck(TeamRed, host, false, f.checkFlags, kinds, leftOut, redComingSoon, nil,
-			newExposure(exposure.Config{OnlyLoopback: true}), newWeb(web.Config{OnlyLoopback: true}))
+			engines(true, false, nil)...)
 	}
 	// A saved, scoped permission lets the check run without asking, inside the
 	// scope it allows. It reads before a person confirms, so an agent the
@@ -108,7 +138,7 @@ func runRedCheck(c call) (Result, *out.Error) {
 			return Result{}, out.NeedsPerson("the saved permission for %s allows no address; a person must set its scope again", host)
 		}
 		return runCheck(TeamRed, host, false, f.checkFlags, kinds, leftOut, redComingSoon, []string{grantNote(host, g)},
-			newExposure(exposure.Config{Allow: prefixes}), newWeb(web.Config{Allow: prefixes}))
+			engines(false, false, prefixes)...)
 	}
 	// No saved permission: only a person at the terminal may allow this one
 	// run. The host is not repeated in the refusal: an agent typed it.
@@ -119,7 +149,7 @@ func runRedCheck(c call) (Result, *out.Error) {
 		return Result{}, out.NeedsPerson("not confirmed, so nothing was sent")
 	}
 	return runCheck(TeamRed, host, false, f.checkFlags, kinds, leftOut, redComingSoon, nil,
-		newExposure(exposure.Config{ScopeToTarget: true}), newWeb(web.Config{ScopeToTarget: true}))
+		engines(false, true, nil)...)
 }
 
 // runActiveRedCheck runs the proof-only active web checks. Active proof always
@@ -155,6 +185,23 @@ func runActiveRedCheck(c call, f *redFlags, host string, kinds, leftOut []findin
 		newWebActive(webactive.Config{Allow: prefixes, Active: true}, budget))
 }
 
+// loadTemplates reads the --templates folder, if one was given. It fails when
+// the folder cannot be read, or has no template cops can run (so a typo is not
+// a silent no-op). The folder a person typed is never echoed in the error.
+func loadTemplates(dir string) ([]*template.Template, *out.Error) {
+	if dir == "" {
+		return nil, nil
+	}
+	tmpls, _, err := template.LoadDir(dir)
+	if err != nil {
+		return nil, out.Errf(out.ExitNotFound, "NOT_FOUND", "give a folder of template files that can be read", "the templates folder could not be read")
+	}
+	if len(tmpls) == 0 {
+		return nil, out.Usage("the templates folder has no open-format template cops can run")
+	}
+	return tmpls, nil
+}
+
 // grantFor reads the saved permission for host, if there is one.
 func grantFor(host string) (grant.Grant, bool, *out.Error) {
 	dir, err := home.Dir()
@@ -176,12 +223,13 @@ func grantNote(host string, g grant.Grant) string {
 	return fmt.Sprintf("red: ran under the saved permission for %s, marked owned", host)
 }
 
-// newExposure and newWeb are variables so a test can read the settings they
-// get.
+// newExposure, newWeb, newWebActive and newTemplate are variables so a test can
+// read the settings they get.
 var (
 	newExposure  = exposure.New
 	newWeb       = web.New
 	newWebActive = webactive.New
+	newTemplate  = template.New
 )
 
 func redQuestion(host string) string {
