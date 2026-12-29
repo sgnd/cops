@@ -111,9 +111,9 @@ type pomDep struct {
 // knows them. A pom that has a document type, that is not XML, is deeper
 // than maxMavenDepth or has a long coordinate or property is an error.
 func mavenPackages(src []byte, file string, sib *siblings, s *Summary) ([]Package, error) {
-	leaf, err := parsePom(src)
-	if err != nil {
-		return nil, err
+	leaf, ok := sib.pomFrom(file, src)
+	if !ok {
+		return nil, errMaven
 	}
 	chain := []*pomDoc{leaf}
 	var parents []string // the files of chain[1:]

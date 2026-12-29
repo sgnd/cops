@@ -76,6 +76,27 @@ func (c *siblings) pom(rel string, s *Summary) (*pomDoc, bool) {
 	})
 }
 
+// pomFrom is the pom at rel, parsed from src, the content the walk read, when
+// the scan has not parsed it yet, so a pom the walk meets is parsed once and
+// its parse is reused by mavenGraph instead of read and parsed a second time.
+// What reading rel costs is the walk's to count, so none is added here.
+func (c *siblings) pomFrom(rel string, src []byte) (*pomDoc, bool) {
+	parse := func() *sibling[*pomDoc] {
+		doc, err := parsePom(src)
+		return &sibling[*pomDoc]{parsed: doc, ok: err == nil}
+	}
+	if c == nil {
+		f := parse()
+		return f.parsed, f.ok
+	}
+	f, ok := c.poms[rel]
+	if !ok {
+		f = parse()
+		c.poms[rel] = f
+	}
+	return f.parsed, f.ok
+}
+
 // requirements is the file of requirements at rel, or false when it is not
 // read.
 func (c *siblings) requirements(rel string, s *Summary) (*reqFile, bool) {
