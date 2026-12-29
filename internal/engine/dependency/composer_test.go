@@ -112,6 +112,34 @@ func TestComposerLockDevSuffixIsUnresolved(t *testing.T) {
 	}
 }
 
+// A replace at an exact version names a package the lock does not list on its
+// own and stands for it, so an exact development version or a branch given
+// there names a branch head cops cannot order: it is counted unresolved, as
+// the development version of a package is. A range or a wildcard, by contrast,
+// names no one version of the replaced package, so it adds nothing and is not
+// counted.
+func TestComposerReplaceAtDevVersionIsUnresolved(t *testing.T) {
+	for name, c := range map[string]struct {
+		src  string
+		want []string
+		unr  int
+	}{
+		"a dev suffix":       {`{"packages": [{"name": "a/b", "version": "1.0.0", "replace": {"c/d": "1.0.0-dev"}}]}`, []string{"a/b@1.0.0"}, 1},
+		"a branch alias":     {`{"packages": [{"name": "a/b", "version": "1.0.0", "replace": {"c/d": "1.0.x-dev"}}]}`, []string{"a/b@1.0.0"}, 1},
+		"a named branch":     {`{"packages": [{"name": "a/b", "version": "1.0.0", "replace": {"c/d": "dev-main"}}]}`, []string{"a/b@1.0.0"}, 1},
+		"capitals":           {`{"packages": [{"name": "a/b", "version": "1.0.0", "replace": {"c/d": "DEV-main"}}]}`, []string{"a/b@1.0.0"}, 1},
+		"a caret range":      {`{"packages": [{"name": "a/b", "version": "1.0.0", "replace": {"c/d": "^2.0"}}]}`, []string{"a/b@1.0.0"}, 0},
+		"any version":        {`{"packages": [{"name": "a/b", "version": "1.0.0", "replace": {"c/d": "*"}}]}`, []string{"a/b@1.0.0"}, 0},
+		"a bounded range":    {`{"packages": [{"name": "a/b", "version": "1.0.0", "replace": {"c/d": ">=1.0 <3"}}]}`, []string{"a/b@1.0.0"}, 0},
+		"a resolved version": {`{"packages": [{"name": "a/b", "version": "1.0.0", "replace": {"c/d": "2.0.0"}}]}`, []string{"a/b@1.0.0", "c/d@2.0.0"}, 0},
+	} {
+		got, s := lockPkgs(t, composerPackages, c.src)
+		if !slices.Equal(got, c.want) || s.Unresolved != c.unr {
+			t.Errorf("%s: %v, %d unresolved; want %v, %d", name, got, s.Unresolved, c.want, c.unr)
+		}
+	}
+}
+
 // Anything that does not read as a Composer lock fails: a lock that is not
 // one must not look like a clean one.
 func TestComposerLockRefused(t *testing.T) {
