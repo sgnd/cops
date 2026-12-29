@@ -23,10 +23,13 @@ You will be credited in the advisory unless you ask not to be.
 | Version | Supported |
 |---|---|
 | 1.0.x | yes |
-| < 1.0.0 (release candidates) | no |
+| the newest release candidate (until v1.0.0) | yes |
+| an older release candidate | no |
 
-Security fixes land in the next release on the 1.0.x line. There is no
-separate branch for older versions.
+Until v1.0.0 is released, the newest release candidate is the only download,
+and a security fix lands in the next release candidate. Once v1.0.0 is out,
+fixes land in the next release on the 1.0.x line, and older candidates are no
+longer supported. There is no separate branch for older versions.
 
 ## Scope
 

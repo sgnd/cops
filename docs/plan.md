@@ -36,7 +36,9 @@ A tag `vX.Y.Z` of a commit on main makes a release: the gate runs and the macOS 
 |---|---|
 | `cops blue check` | Checks a folder, the current one unless you name another, for leaked secrets; packages with known vulnerabilities or reported malware, from the lockfiles and manifests of Go, npm, pnpm, Yarn, Maven, pip, Composer and Cargo; Dockerfiles; GitHub Actions workflows; and GitLab CI files. With `--history` it also checks every version of every file in the git history and names the commit that held a secret. |
 | `cops update --data` | Fetches the public advisory data that packages are looked up in: OSV, the list of vulnerabilities known to be exploited (CISA), and exploit scores (EPSS). It downloads whole files, so nobody learns which packages you have. |
-| `cops red check HOST` | Asks the services on a short list of ports of one host what they are, one harmless question each, and a second one over TLS where the first gets no clear answer. It reports the services that should not be reachable, above all those that answer without a login. It also looks at the HTTPS service passively (the `web` and `tls` kinds): the TLS configuration (certificate validity and expiry, obsolete protocols, weak ciphers) and the response's security headers and content security policy. It tries no login, sends no attack payload, reads no data and changes nothing. |
+| `cops red check HOST` | Asks the services on a short list of ports of one host what they are, one harmless question each, and a second one over TLS where the first gets no clear answer. It reports the services that should not be reachable, above all those that answer without a login. It also looks at the HTTPS service passively (the `web` and `tls` kinds): the TLS configuration (certificate validity and expiry, obsolete protocols, weak ciphers) and the response's security headers and content security policy. By default it tries no login, sends no attack payload, reads no data and changes nothing. With `--templates FOLDER` it also runs the data-only checks in a folder of open-format templates (http, tls, dns and tcp; a code or browser template is refused), inside the same permission and egress scope. |
+| `cops red check HOST --mode active` | The proof-only active web checks: it proves common web weaknesses (reflected and DOM cross-site scripting, and a server misconfiguration) and stops there, reading no data out and changing nothing. It is opt-in and person-only: it runs only inside a saved permission marked active (`cops red grant add HOST --active`), and an agent is refused. `--rate` lowers the requests a second, up to a fixed ceiling. |
+| `cops red domain discover HOST` | Maps the external attack surface of a domain from its TLS certificate and name resolution, reporting each discovered host as an asset. It runs under the same permission and egress scope as a red check; a discovered host outside the scope is reported as found, not checked, and needs its own permission. Discovery never widens the scope. |
 | `cops version` | Prints the version of Cops and the commit it was built from. A build from source without a version says it is a development build. |
 | `cops schema` | Lists the commands that work, with their safety tier. With `--coming-soon` it lists every command of the table, each marked built or not. |
 
@@ -64,7 +66,7 @@ The command table holds more commands than work today. Each has its safety tier,
 | Across teams | `export` `import` `status` |
 | About Cops | `agent` `audit` `doctor` |
 
-Under the two teams, `check` is built, and on the red team the saved permissions `cops red grant add`, `list` and `remove` are built too. The blue team also has the types project, image, cloud and cluster, and the red team has the type site; those answer `COMING_SOON`. Plain synonyms: `ls` for `list`, `rm` for `remove`.
+Under the two teams, `check` is built, and on the red team the saved permissions `cops red grant add`, `list` and `remove`, and attack-surface discovery `cops red domain discover`, are built too. The blue team also has the types project, image, cloud and cluster, and the red team has the type site; those answer `COMING_SOON`. Plain synonyms: `ls` for `list`, `rm` for `remove`.
 
 ## Comes next
 
@@ -94,10 +96,10 @@ Old keys and open services are what attackers try first.
 
 ### 4. The web, with permission first
 
-- Permission per target: you mark a target as yours, or as allowed in writing until a date, with a reference to the letter or contract. Cops checks every address against it before it connects, and stops on that date.
-- Passive web and TLS checks, built: the TLS configuration (certificate, obsolete protocols, weak ciphers) and the response's security headers and content security policy, read without sending any attack payload, all under the same permission.
-- Web and TLS checks that read the Nuclei template format. A template that would run code on your machine is refused.
-- Active checks for cross-site scripting and SQL injection, for proof only, started by a person.
+Permission per target, passive web and TLS checks, attack-surface discovery, open-format templates and the first active proof checks all work today (see "Works today"). What is left:
+
+- Active checks for SQL injection, and more cross-site-scripting cases, for proof only, started by a person.
+- Web and TLS checks that read more of the Nuclei template format, beyond the data-only http, tls, dns and tcp checks that work today. A template that would run code on your machine is refused.
 - Access between accounts: with two test accounts of your own, Cops repeats the requests of one as the other, to find records and functions the second should not reach. By default it only reads.
 
 ### 5. AI and agents, on top of the checks
