@@ -94,9 +94,10 @@ func (e *Engine) scan(ctx context.Context, root string) ([]finding.Finding, Summ
 		}
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			// Only the root's own .git: a .git folder deeper down is
-			// ordinary content another tool would not see either.
-			if d.Name() == ".git" && filepath.Dir(p) == filepath.Clean(root) {
+			// Only the root's own git folder: a .git folder deeper down is
+			// ordinary content another tool would not see either, and a folder
+			// merely named .git with no HEAD is content a tool would see.
+			if d.Name() == ".git" && filepath.Dir(p) == filepath.Clean(root) && isGitDir(p) {
 				return fs.SkipDir
 			}
 			if installed.Folder(p, rel) {
@@ -181,6 +182,14 @@ func (v venvs) interpreter(root, rel string) bool {
 // digits says whether s is one or more ASCII digits.
 func digits(s string) bool {
 	return s != "" && strings.Trim(s, "0123456789") == ""
+}
+
+// isGitDir says whether the folder dir is a git repository's metadata, by the
+// HEAD file git keeps at its top. A folder merely named .git, with no HEAD, is
+// content, so it is walked and its files are scanned.
+func isGitDir(dir string) bool {
+	info, err := os.Lstat(filepath.Join(dir, "HEAD"))
+	return err == nil && info.Mode().IsRegular()
 }
 
 // isVenv says whether the folder dir is a Python virtual environment: it

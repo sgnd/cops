@@ -51,6 +51,7 @@ func TestSameValueTwiceIsOneFinding(t *testing.T) {
 
 func TestWalkSkips(t *testing.T) {
 	root := writeTree(t, map[string]string{
+		".git/HEAD":         "ref: refs/heads/main\n", // the root's own git folder is skipped
 		".git/config":       tok("0001"),
 		"sub/.git/x":        tok("0002"),
 		"bin.dat":           "abc\x00" + tok("0003"),
@@ -336,6 +337,30 @@ func TestSkippedLinkIsAllowed(t *testing.T) {
 	_, sum := scan(t, Config{Rules: []byte(rules)}, root)
 	if want := (Summary{Files: 1, Allowed: 4, OutOfRoot: 1}); sum != want {
 		t.Errorf("summary %+v, want %+v", sum, want)
+	}
+}
+
+// The root's own .git folder is skipped only when it is a git repository,
+// which the HEAD file marks. A folder merely named .git with no HEAD is
+// content, and its files are scanned.
+func TestRootGitFolderIsSkippedOnlyWithHead(t *testing.T) {
+	secret := tok("0001")
+	withHead := writeTree(t, map[string]string{
+		".git/HEAD":  "ref: refs/heads/main\n",
+		".git/c.txt": secret + "\n",
+		"a.txt":      secret + "\n",
+	})
+	fs, _ := scan(t, Config{Rules: []byte(testRules)}, withHead)
+	if got := where(fs); !slices.Equal(got, []string{"test-token@a.txt:1"}) {
+		t.Errorf("a real .git: found %v, want only a.txt", got)
+	}
+	noHead := writeTree(t, map[string]string{
+		".git/c.txt": secret + "\n",
+		"a.txt":      secret + "\n",
+	})
+	fs, _ = scan(t, Config{Rules: []byte(testRules)}, noHead)
+	if got := where(fs); !slices.Equal(got, []string{"test-token@.git/c.txt:1", "test-token@a.txt:1"}) {
+		t.Errorf("a .git with no HEAD: found %v, want both", got)
 	}
 }
 
