@@ -44,6 +44,8 @@ var handlers = map[Key]handler{
 	{Scope: "grant", Verb: "add"}:    runRedGrantAdd,
 	{Scope: "grant", Verb: "list"}:   runRedGrantList,
 	{Scope: "grant", Verb: "remove"}: runRedGrantRemove,
+
+	{Scope: "domain", Verb: "discover"}: runRedDiscover,
 }
 
 // asksItself are the built commands above change tier whose own code stops
@@ -56,6 +58,10 @@ var asksItself = map[Key]bool{
 	// handler lets only a person do it, and refuses an agent itself.
 	{Scope: "grant", Verb: "add"}:    true,
 	{Scope: "grant", Verb: "remove"}: true,
+
+	// Discovery reaches a target; the handler runs without asking on this
+	// machine or inside a saved permission, and refuses an agent otherwise.
+	{Scope: "domain", Verb: "discover"}: true,
 }
 
 func comingSoon(c call) (Result, *out.Error) {

@@ -25,6 +25,7 @@ If `cops` is not installed, stop and ask the human to install it.
 |---|---|
 | `cops blue check [FOLDER]` | Check the current folder, or the one you name. Reads files, makes no network call. Kinds: `secret`, `dependency`, `iac`, `workflow` |
 | `cops red check HOST` | Look at the services of a host that others can reach. Sends requests: only with permission, see the rules |
+| `cops red domain discover HOST` | Map a domain's attack surface from its TLS certificate and name resolution. Reaches hosts under the same permission as a red check, and never a host outside the scope |
 | `cops update --data` | Fetch the public advisory data that packages are looked up in (about 300 MB, once, then when you want newer data) |
 
 Flags of the checks: `--only KINDS`, `--skip KINDS` (kinds separated by
@@ -113,16 +114,18 @@ over by cops itself, counted as `installed` and named in
    turn a failing run into a passing one, and do not change a setting that
    decides the gate. `--skip` is for a kind the human told you to leave out;
    say so in your report.
-4. **Never grant yourself a red target.** `cops red check` touches a host.
-   Your own machine needs no permission. Any other host needs a saved, scoped
-   permission that a person set with `cops red grant add HOST`, or a person
-   confirming one run at the terminal. You may run `cops red check` against a
-   host a person already saved a permission for, and only inside the scope it
-   allows. You can never save or remove a permission yourself: those are
-   person-only, and you get `NEEDS_PERSON` (exit 6). Never work around that,
-   and never check a host the person does not own or may not test in writing.
-   Where there is no permission, ask the human to save one or to run it
-   themselves.
+4. **Never grant yourself a red target.** `cops red check` and
+   `cops red domain discover` touch a host. Your own machine needs no
+   permission. Any other host needs a saved, scoped permission that a person
+   set with `cops red grant add HOST`, or a person confirming one run at the
+   terminal. You may run them against a host a person already saved a
+   permission for, and only inside the scope it allows. Discovery never widens
+   that scope: a discovered host outside it is reported as found, not checked,
+   and needs its own permission before you may look at it. You can never save
+   or remove a permission yourself: those are person-only, and you get
+   `NEEDS_PERSON` (exit 6). Never work around that, and never check a host the
+   person does not own or may not test in writing. Where there is no
+   permission, ask the human to save one or to run it themselves.
 5. **Do not fetch on your own.** `cops update --data` is allowed when the
    gate fails for lack of data or the human asks. A check never fetches by
    itself.
