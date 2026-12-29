@@ -114,6 +114,7 @@ func Leaves() []Leaf {
 			for _, v := range redGrantVerbs {
 				ls = append(ls, Leaf{[]string{team, "grant", v}, Key{Scope: "grant", Verb: v}})
 			}
+			ls = append(ls, Leaf{[]string{team, "domain", "discover"}, Key{Scope: "domain", Verb: "discover"}})
 		}
 		for _, t := range types {
 			if t.team == team {
