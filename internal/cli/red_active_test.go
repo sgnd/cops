@@ -150,3 +150,82 @@ func TestUnknownModeIsRefused(t *testing.T) {
 }
 
 func yes(string, string) bool { return true }
+
+// TestGrantAddAsksButAPersonLikeCallerPasses pins today's TRUE behaviour, not
+// the goal: grant add's only gate is the agent bool plus a confirm. A caller
+// that is not marked as an agent and answers the confirm true is
+// indistinguishable from a person (a program that allocates a pty achieves
+// exactly this), and it still saves the grant. This test must go red the day
+// someone believes they closed that gap without adding an un-fakeable,
+// OS-level person check: if the add then still passes here, the gate did not
+// really change.
+func TestGrantAddAsksButAPersonLikeCallerPasses(t *testing.T) {
+	const host = "person-like-add.example"
+	removeGrant(t, host)
+	t.Cleanup(func() { removeGrant(t, host) })
+	asked := false
+	confirm := func(string, string) bool { asked = true; return true }
+	_, err := runRedGrantAdd(call{rest: []string{host, "--scope", "127.0.0.1"}, agent: false, confirm: confirm})
+	if err != nil {
+		t.Fatalf("a person-like caller that confirms true: err = %v, want a saved grant", err)
+	}
+	if !asked {
+		t.Error("grant add did not ask at the terminal; the confirm must be called")
+	}
+	if _, found, _ := grantFor(host); !found {
+		t.Error("grant add did not save the grant for a confirming, non-agent caller")
+	}
+}
+
+// TestGrantRemoveAsksButAPersonLikeCallerPasses is the same honest limit for
+// remove: a non-agent caller that confirms true can still delete a grant.
+func TestGrantRemoveAsksButAPersonLikeCallerPasses(t *testing.T) {
+	const host = "person-like-remove.example"
+	removeGrant(t, host)
+	t.Cleanup(func() { removeGrant(t, host) })
+	saveGrant(t, passiveGrant(host))
+	asked := false
+	confirm := func(string, string) bool { asked = true; return true }
+	_, err := runRedGrantRemove(call{rest: []string{host}, agent: false, confirm: confirm})
+	if err != nil {
+		t.Fatalf("a person-like caller that confirms true: err = %v, want the grant removed", err)
+	}
+	if !asked {
+		t.Error("grant remove did not ask at the terminal; the confirm must be called")
+	}
+	if _, found, _ := grantFor(host); found {
+		t.Error("grant remove did not delete the grant for a confirming, non-agent caller")
+	}
+}
+
+// TestGrantAddRefusesWhenNotConfirmed: a person-like caller that answers the
+// confirm no saves nothing, like the one-off check.
+func TestGrantAddRefusesWhenNotConfirmed(t *testing.T) {
+	const host = "unconfirmed-add.example"
+	removeGrant(t, host)
+	t.Cleanup(func() { removeGrant(t, host) })
+	no := func(string, string) bool { return false }
+	_, err := runRedGrantAdd(call{rest: []string{host, "--scope", "127.0.0.1"}, agent: false, confirm: no})
+	if err == nil || err.Code != "NEEDS_PERSON" {
+		t.Fatalf("add with a no answer: err = %v, want NEEDS_PERSON", err)
+	}
+	if _, found, _ := grantFor(host); found {
+		t.Error("a declined confirm still saved the grant")
+	}
+}
+
+// TestGrantRemoveRefusesWhenNotConfirmed: a declined confirm removes nothing.
+func TestGrantRemoveRefusesWhenNotConfirmed(t *testing.T) {
+	const host = "unconfirmed-remove.example"
+	removeGrant(t, host)
+	t.Cleanup(func() { removeGrant(t, host) })
+	saveGrant(t, passiveGrant(host))
+	no := func(string, string) bool { return false }
+	_, err := runRedGrantRemove(call{rest: []string{host}, agent: false, confirm: no})
+	if err == nil || err.Code != "NEEDS_PERSON" {
+		t.Fatalf("remove with a no answer: err = %v, want NEEDS_PERSON", err)
+	}
+	if _, found, _ := grantFor(host); !found {
+		t.Error("a declined confirm still removed the grant")
+	}
+}

@@ -57,6 +57,9 @@ func runRedGrantAdd(c call) (Result, *out.Error) {
 	if !ok {
 		return Result{}, out.Usage("the target is not one host name or address; give it without a scheme, a port, a path or a range")
 	}
+	if !c.confirm(host, grantAddQuestion(host)) {
+		return Result{}, out.NeedsPerson("not confirmed, so nothing was saved")
+	}
 	g := grant.Grant{Target: host, By: grant.Person, Granted: time.Now().UTC().Format(time.RFC3339)}
 	if f.until != "" {
 		end, err := parseUntil(f.until)
@@ -121,6 +124,9 @@ func runRedGrantRemove(c call) (Result, *out.Error) {
 	host, _, ok := parseHost(target)
 	if !ok {
 		return Result{}, out.Usage("the target is not one host name or address; give it without a scheme, a port, a path or a range")
+	}
+	if !c.confirm(host, grantRemoveQuestion(host)) {
+		return Result{}, out.NeedsPerson("not confirmed, so nothing was removed")
 	}
 	dir, herr := homeDir()
 	if herr != nil {
@@ -223,6 +229,19 @@ func resolveAddrs(host string) ([]netip.Addr, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
+// grantAddQuestion is what cops asks at the terminal before it saves a
+// standing permission to test a host. The confirm, like the one-off check's,
+// is answered by a person at a terminal; a program with no terminal is refused
+// by the agent guard above.
+func grantAddQuestion(host string) string {
+	return fmt.Sprintf("cops will save a standing permission to test %s: later red checks of this host will run without asking again, inside the saved egress scope.\nSave it only when the host is yours, or its owner allowed this test in writing.", host)
+}
+
+// grantRemoveQuestion is what cops asks before it deletes a saved permission.
+func grantRemoveQuestion(host string) string {
+	return fmt.Sprintf("cops will delete the saved permission for %s: later red checks of this host will ask again.", host)
 }
 
 func addText(g grant.Grant) string {
