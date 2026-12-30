@@ -9,20 +9,29 @@
 # It works in a temporary folder of its own, with its own HOME and
 # COPS_HOME, and removes only that. Nothing leaves this machine: the red
 # checks look at 127.0.0.1 and at this machine's own address, where a small
-# listener answers as Redis does. cops treats the second as another machine,
-# so it shows both that a refused check sends nothing and that a permitted
-# one arrives. The advisory data is one made-up file; none is fetched.
+# listener answers on port 6379 as Redis does. cops treats the second as
+# another machine. There the listener watches every TCP port a red check and
+# discovery ask, so it shows both that a refused command connects to none of
+# them and that a permitted check arrives. The advisory data is one made-up
+# file; none is fetched.
 #
 # It cannot pass by doing nothing: it counts its checks and compares the
 # number with $planned, and every command that cops schema lists must have
-# been run. A new command needs a check here.
+# done its work at least once: help, a usage error and a refusal do not
+# count. The one exception is update, which would download data; only its
+# usage error is checked. A new command needs a check here.
 #
-# Needs jq, git and python3, and port 6379 free. Exit 0: every check passed.
-# Exit 1: one failed, or the script could not run to its end. Exit 2: wrong
-# use.
+# Needs jq, git and python3, the ports in $ports free, and the right to
+# listen on 443 (on Linux: sysctl net.ipv4.ip_unprivileged_port_start=443).
+# Exit 0: every check passed. Exit 1: one failed, or the script could not run
+# to its end. Exit 2: wrong use.
 set -eu
 
-planned=44 # the checks below; change it with them
+planned=48 # the checks below; change it with them
+
+# The ports of the service check, and 443 of the web and tls checks and of
+# discovery. A check below fails when the service check asks one more.
+ports='443 2375 2376 2379 3000 3306 5432 5672 6379 8001 8080 9000 9090 9092 9200 9443 10250 15672 27017'
 
 usage() {
 	echo "usage: built-binary-e2e.sh COPS (the path of the built program)" >&2
@@ -45,7 +54,7 @@ mkdir "$work/home"
 export HOME="$work/home" COPS_HOME="$work/cops-home"
 export GIT_CONFIG_NOSYSTEM=1
 unset COPS_AGENT GIT_DIR GIT_WORK_TREE XDG_CONFIG_HOME
-: >"$work/ran"
+: >"$work/worked"
 
 checks=0
 failed=0
@@ -63,13 +72,12 @@ result() {
 
 # want LABEL EXIT FILTER ARG...: runs cops with ARG... as a program does. It
 # must end with EXIT and print one JSON envelope for which the jq FILTER
-# holds.
+# holds. A command that answered ok, and not with its help, did its work.
 want() {
 	label=$1 exit=$2 filter=$3
 	shift 3
 	code=0
 	"$cops" "$@" </dev/null >"$work/out" 2>"$work/err" || code=$?
-	jq -r '.command // empty' "$work/out" >>"$work/ran" 2>/dev/null || :
 	bad=0
 	[ "$code" -eq "$exit" ] || bad=1
 	jq -es "length == 1 and (.[0] | .meta.contract == 1 and ($filter))" "$work/out" >/dev/null 2>"$work/jq" || bad=1
@@ -77,11 +85,15 @@ want() {
 	if [ "$bad" -ne 0 ]; then
 		echo "      exit $code, want $exit; want $filter"
 		sed 's/^/      /' "$work/jq" "$work/out" "$work/err"
+		return
 	fi
+	case " $* " in *' --help '*) return ;; esac
+	jq -r 'select(.ok) | .command' "$work/out" >>"$work/worked"
 }
 
 # person LABEL EXIT ANSWER ARG...: runs cops with ARG... at a terminal of its
-# own, types ANSWER there, and checks the exit code.
+# own, types ANSWER there, and checks the exit code. ARG... is a command of
+# three words, such as red grant add, and a host.
 person() {
 	label=$1 exit=$2
 	shift 2
@@ -93,6 +105,8 @@ person() {
 	if [ "$bad" -ne 0 ]; then
 		echo "      exit $code, want $exit"
 		sed 's/^/      /' "$work/out"
+	elif [ "$exit" -eq 0 ]; then
+		echo "$2 $3 $4" >>"$work/worked"
 	fi
 }
 
@@ -125,13 +139,15 @@ while True:
 sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 PY
 
-# Answers PING as a Redis without a login does, on loopback and on this
-# machine's own address. Each connection is logged in the order they came,
-# before it is answered.
+# Answers PING on port 6379 as a Redis without a login does, on loopback and
+# on this machine's own address. On the own address it also takes connections
+# on the other ports, and closes them at once. There each connection is logged
+# by its port, in the order they came at that port, before it is answered or
+# closed.
 cat >"$work/listener.py" <<'PY'
 import os, socket, socketserver, sys, threading
 
-work = sys.argv[1]
+work, ports = sys.argv[1], [int(p) for p in sys.argv[2:]]
 # Choosing a route for a datagram socket gives the address and sends nothing.
 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
     s.connect(("192.0.2.1", 9))
@@ -142,6 +158,8 @@ if own.startswith("127."):
 
 class Answer(socketserver.BaseRequestHandler):
     def handle(self):
+        if self.server.server_address[1] != 6379:
+            return
         self.request.settimeout(5)
         try:
             if self.request.recv(64).startswith(b"PING"):
@@ -155,12 +173,14 @@ class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
     def process_request(self, request, client):
-        with open(os.path.join(work, "hits-" + self.server_address[0]), "a") as f:
-            f.write("connection\n")
+        address, port = self.server_address
+        if address == own:
+            with open(os.path.join(work, "hits"), "a") as f:
+                f.write("%d\n" % port)
         super().process_request(request, client)
 
 
-servers = [Server((a, 6379), Answer) for a in ("127.0.0.1", own)]
+servers = [Server(("127.0.0.1", 6379), Answer)] + [Server((own, p), Answer) for p in ports]
 for server in servers:
     threading.Thread(target=server.serve_forever).start()
 with open(os.path.join(work, "own.part"), "w") as f:
@@ -168,13 +188,27 @@ with open(os.path.join(work, "own.part"), "w") as f:
 os.rename(os.path.join(work, "own.part"), os.path.join(work, "own"))
 PY
 
-# knock ADDRESS: one connection to the listener that is answered.
-knock() {
+# quiet LABEL: nothing has connected to a port of $ports on the own address
+# since $work/hits was emptied. It connects to each port once and waits until
+# that is answered or closed. The listener logs a port's connections in the
+# order they came, so it has then logged any that cops made before. Only the
+# ones made here may be there.
+quiet() {
+	# shellcheck disable=SC2086 # one word for each port
 	python3 -I -c '
 import socket, sys
-with socket.create_connection((sys.argv[1], 6379), 5) as s:
-    s.sendall(b"PING\r\n")
-    sys.exit(s.recv(5) != b"+PONG")' "$1"
+for port in sys.argv[2:]:
+    with socket.create_connection((sys.argv[1], int(port)), 5) as s:
+        try:
+            s.sendall(b"PING\r\n")
+            s.recv(5)
+        except ConnectionError:
+            pass  # closed before it was read' "$own" $ports
+	# shellcheck disable=SC2086
+	printf '%s\n' $ports | sort >"$work/knocks"
+	bad=0
+	sort "$work/hits" | cmp -s - "$work/knocks" || bad=1
+	result "$1" "$bad"
 }
 
 # --- version, help, schema, update, usage errors
@@ -269,7 +303,8 @@ want "a workflow file is checked" 9 '.ok and .data.gate.failed_rules == ["severi
 
 # --- red: this machine, which needs no permission
 
-python3 -I "$work/listener.py" "$work" 2>"$work/listener.err" &
+# shellcheck disable=SC2086 # one word for each port
+python3 -I "$work/listener.py" "$work" $ports 2>"$work/listener.err" &
 listener=$!
 tries=0
 until [ -f "$work/own" ]; do
@@ -292,39 +327,51 @@ want "a templates folder that is not there is not found" 3 '(.ok | not) and .err
 # --- red: another machine, with no person there
 
 refused='(.ok | not) and (has("data") | not) and .error.code == "NEEDS_PERSON"'
+: >"$work/hits"
 want "a red check of another machine is refused" 6 "$refused" red check "$own"
 want "an active check is refused" 6 "$refused" red check "$own" --mode active
 want "discovery of another machine is refused" 6 "$refused" red domain discover "$own"
 want "saving a permission is refused" 6 "$refused" red grant add "$own"
 want "removing a permission is refused" 6 "$refused" red grant remove "$own"
 want "no permission was saved" 0 '.ok and .data.grants == []' red grant list
-# The listener logs in the order of arrival, so once it has logged this
-# connection it has logged any that cops made before. Only this one may be
-# there.
-knock "$own"
-sent=0
-[ "$(wc -l <"$work/hits-$own")" -eq 1 ] || sent=1
-result "the refused checks sent nothing to the service" "$sent"
+quiet "the refused commands connected to no watched port"
 
 # --- red: another machine, inside a permission a person saved
 
-person "a person who types another name saves nothing" 6 no red grant add "$own"
+person "a person who types another name is refused" 6 no red grant add "$own"
+saved=0
+[ ! -e "$COPS_HOME/grants.json" ] || saved=1
+result "that wrote no permission file" "$saved"
+want "that saved no permission" 0 '.ok and .data.grants == []' red grant list
 person "a person saves a permission" 0 "$own" red grant add "$own"
 want "the permission is listed" 0 '.ok and (.data.grants | length == 1) and .data.grants[0].target == "'"$own"'" and .data.grants[0].scope == ["'"$own"'"]' red grant list
+: >"$work/hits"
 want "the check runs inside the permission" 9 '.ok and .data.gate.failed_rules == ["severity-high"] and any(.data.findings[]; .rule == "redis-no-login" and .locations[0].url == "tcp://'"$own"':6379")' red check "$own"
+# cops counts the connections of its service check. When the listener saw as
+# many, there is no port it does not watch; and it saw each port it watches.
+arrived=$(grep -vxc 443 "$work/hits" || :)
+unwatched=0
+jq -e --argjson n "$arrived" '[.data.kinds[] | select(.kind == "service") | .counts.requests] == [$n]' "$work/out" >/dev/null || unwatched=1
+# shellcheck disable=SC2086 # one word for each port
+printf '%s\n' $ports | sort >"$work/watched"
+sort -u "$work/hits" | cmp -s - "$work/watched" || unwatched=1
+result "the listener saw the check at every port it asks" "$unwatched"
 person "a person removes the permission" 0 "$own" red grant remove "$own"
+: >"$work/hits"
 want "the check is refused again" 6 "$refused" red check "$own"
+quiet "that check connected to no watched port"
 
-# --- every built command was run
+# --- every built command did its work, but update
 
 jq -r '.data.commands[].command' "$work/schema" | sort -u >"$work/built"
-sort -u "$work/ran" >"$work/ran.sorted"
-missing=$(comm -23 "$work/built" "$work/ran.sorted")
+echo update >>"$work/worked" # the exception: it would download data
+sort -u "$work/worked" >"$work/worked.sorted"
+missing=$(comm -23 "$work/built" "$work/worked.sorted")
 [ -s "$work/built" ] || missing="(cops schema lists none)"
 none=0
 [ -z "$missing" ] || none=1
-result "every built command was run" "$none"
-[ -z "$missing" ] || printf '      add a check for:\n%s\n' "$missing"
+result "every built command did its work, but update (usage error only)" "$none"
+[ -z "$missing" ] || printf '      add a check that succeeds for:\n%s\n' "$missing"
 
 echo "$checks checks ran, $failed failed"
 if [ "$checks" -ne "$planned" ]; then
