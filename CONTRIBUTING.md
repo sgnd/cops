@@ -38,10 +38,10 @@ cops links code of others only under MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause
 1. Use the standard library first. Add a module only when it saves real work.
 2. Add it with a pinned version (`go get example.com/mod@v1.2.3`), then `go mod tidy`. Commit `go.mod` and `go.sum`.
 3. Run `make notices` and commit `THIRD_PARTY_NOTICES`. It lists every module of the tree, direct and indirect, with its licence text and copyright lines.
-4. Run `make gate`. `make notices-check` reads every licence file in every folder of every module. It fails when one of them is off the allow list or not recognised, when a module has no licence file, when `go.sum` is missing or `go mod verify` fails, when a `vendor` folder, a `go.work` file or a `replace` directive is in use, and when the committed file is stale.
+4. Run `make gate`. `make notices-check` reads every licence and NOTICE file in every folder of every module, and the SPDX headers of its source files. It fails when one of them names a licence that is off the allow list or not recognised, when a module has no licence file, when `go.sum` is missing or `go mod verify` fails, when a `vendor` folder, a `go.work` file or a `replace` directive is in use, and when the committed file is stale.
 5. In the pull request, name the library, its version and licence, and say why cops needs it.
 
-A module that fails the check is not added. Do not edit the notices file or the allow list to make it pass; a change to the allow list is a policy change of its own.
+A module that fails the check is not added. Do not edit the notices file or the allow list to make it pass; a change to the allow list, or to the list of licence fixtures beside it, is a policy change of its own.
 
 ## Security problems
 

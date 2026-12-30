@@ -472,3 +472,103 @@ func TestNoticeFileNamingADeniedLicenceFails(t *testing.T) {
 		t.Errorf("error = %v, want %q", err, want)
 	}
 }
+
+// moduleWith returns a module with an MIT licence file and the given files.
+func moduleWith(t *testing.T, files map[string]string) Module {
+	t.Helper()
+	dir := t.TempDir()
+	mit, err := os.ReadFile("testdata/modcache/example.com/mit@v1.0.0/LICENSE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := map[string]string{"LICENSE": string(mit)}
+	for name, text := range files {
+		all[name] = text
+	}
+	for name, text := range all {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return Module{Path: "example.com/headers", Version: "v1.0.0", Dir: dir}
+}
+
+// A source file whose SPDX header names a licence that is not allowed fails
+// the module, whatever its licence file says.
+func TestSourceHeaderWithADeniedLicenceFails(t *testing.T) {
+	cases := []struct{ name, file, text, want string }{
+		{"GPL in a Go file", "a.go", "// SPDX-License-Identifier: GPL-3.0-or-later\n\npackage a\n", "GPL"},
+		{"in a deeper folder", "internal/b/b.go", "// SPDX-License-Identifier: AGPL-3.0-only\npackage b\n", "AGPL"},
+		{"in a test file", "a_test.go", "// SPDX-License-Identifier: GPL-2.0\npackage a\n", "GPL"},
+		{"under a licence word", "license.go", "// SPDX-License-Identifier: LGPL-2.1\npackage a\n", "LGPL"},
+		{"block comment in C", "a.c", "/* SPDX-License-Identifier: GPL-2.0 */\n", "GPL"},
+		{"assembly", "a_amd64.S", "// SPDX-License-Identifier: MPL-2.0\n", "MPL"},
+		{"below a copyright line", "a.go", "// Copyright 2024 Example\r\n// spdx-license-identifier: gpl-3.0\r\npackage a\r\n", "GPL"},
+		{"one side of OR", "a.go", "// SPDX-License-Identifier: (MIT OR GPL-3.0-only)\npackage a\n", "GPL"},
+		{"second header", "a.go", "// SPDX-License-Identifier: MIT\n// SPDX-License-Identifier: GPL-3.0-only\npackage a\n", "GPL"},
+		{"an exception", "a.go", "// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception\npackage a\n", idUnknown},
+		{"another licence", "a.go", "// SPDX-License-Identifier: LicenseRef-Paid\npackage a\n", idUnknown},
+		{"no id", "a.go", "// SPDX-License-Identifier:\npackage a\n", idUnknown},
+		{"NOTICE file", "NOTICE", "SPDX-License-Identifier: GPL-3.0-only\n", "GPL"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := generate([]Module{moduleWith(t, map[string]string{c.file: c.text})}, "testdata/pass")
+			want := `module "example.com/headers" v1.0.0: licence ` + c.want + ` is not on the allow list`
+			if err == nil || err.Error() != want {
+				t.Errorf("error = %v, want %q", err, want)
+			}
+		})
+	}
+}
+
+// Allowed headers pass, and the notices name a licence that only a header
+// names. A file that is not compiled is not read for headers.
+func TestSourceHeaderWithAnAllowedLicencePasses(t *testing.T) {
+	m := moduleWith(t, map[string]string{
+		"a.go":      "// SPDX-License-Identifier: MIT\npackage a\n",
+		"b.h":       "/* SPDX-License-Identifier: mit OR apache-2.0 */\n",
+		"README.md": "SPDX-License-Identifier: GPL-3.0-only\n",
+	})
+	out, err := generate([]Module{m}, "testdata/pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "\nLicence: Apache-2.0, MIT\n") {
+		t.Error("the notices do not name both licences")
+	}
+}
+
+// Only the exact file of the exact version is passed over, and only under
+// testdata.
+func TestFixtureListIsExact(t *testing.T) {
+	const gpl = "// SPDX-License-Identifier: GPL-3.0-only\npackage a\n"
+	saved := fixtureFiles
+	t.Cleanup(func() { fixtureFiles = saved })
+	cases := []struct {
+		name, key string
+		file      string
+		pass      bool
+	}{
+		{"the file", "example.com/headers@v1.0.0/x/testdata/a.go", "x/testdata/a.go", true},
+		{"a licence file", "example.com/headers@v1.0.0/testdata/COPYING", "testdata/COPYING", true},
+		{"another file", "example.com/headers@v1.0.0/testdata/b.go", "testdata/a.go", false},
+		{"the folder", "example.com/headers@v1.0.0/testdata", "testdata/a.go", false},
+		{"another version", "example.com/headers@v1.0.1/testdata/a.go", "testdata/a.go", false},
+		{"another module", "example.com/other@v1.0.0/testdata/a.go", "testdata/a.go", false},
+		{"not under testdata", "example.com/headers@v1.0.0/a.go", "a.go", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fixtureFiles = map[string]string{c.key: "a fixture of this test"}
+			_, err := generate([]Module{moduleWith(t, map[string]string{c.file: gpl})}, "testdata/pass")
+			if (err == nil) != c.pass {
+				t.Errorf("error = %v, want pass %v", err, c.pass)
+			}
+		})
+	}
+}

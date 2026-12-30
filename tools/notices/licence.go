@@ -241,3 +241,46 @@ func deniedIn(text []byte) string {
 	}
 	return ""
 }
+
+// spdxTag is the SPDX header of a source file, up to the end of its line.
+var spdxTag = regexp.MustCompile(`(?i)SPDX-License-Identifier:([^\r\n]*)`)
+
+// spdxIDs returns the licence ids that the SPDX headers in text name. Every
+// id of an expression counts, also in "MIT OR GPL-3.0-only", so one that is
+// not allowed fails the module. An expression with WITH, or of another shape
+// than ids joined by AND or OR, gives idUnknown.
+func spdxIDs(text []byte) []string {
+	var ids []string
+	for _, m := range spdxTag.FindAllSubmatch(text, -1) {
+		expr, _, _ := strings.Cut(string(m[1]), "*/")
+		words := strings.FieldsFunc(expr, func(r rune) bool { return unicode.IsSpace(r) || r == '(' || r == ')' })
+		if len(words)%2 == 0 {
+			ids = append(ids, idUnknown)
+		}
+		for i, w := range words {
+			switch {
+			case i%2 == 0:
+				ids = append(ids, spdxID(w))
+			case !strings.EqualFold(w, "AND") && !strings.EqualFold(w, "OR"):
+				ids = append(ids, idUnknown)
+			}
+		}
+	}
+	return ids
+}
+
+// spdxID returns the allowed id that w is, else the family of a denied
+// licence, else idUnknown. It never returns the text of the file.
+func spdxID(w string) string {
+	for id := range allowed {
+		if strings.EqualFold(w, id) {
+			return id
+		}
+	}
+	for _, d := range denied {
+		if strings.HasPrefix(strings.ToUpper(w), d.id) {
+			return d.id
+		}
+	}
+	return idUnknown
+}
