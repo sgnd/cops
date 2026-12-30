@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -119,7 +120,8 @@ func resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 }
 
-// Run runs every template against the host named by t.Root.
+// Run runs the templates against the host named by t.Root, and of each only
+// the requests of a kind in t.Kinds.
 func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error) {
 	addrs, err := e.resolve(ctx, t.Root)
 	if err != nil || len(addrs) == 0 {
@@ -139,6 +141,7 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 		ctx:     ctx,
 		guard:   egress.Guard(e.dial, e.scope.Allowed(addrs)),
 		host:    t.Root,
+		kinds:   t.Kinds,
 		addr:    addrs[0],
 		port:    e.port,
 		dnsPort: e.dnsPort,
@@ -165,6 +168,7 @@ type run struct {
 	ctx     context.Context
 	guard   egress.DialFunc
 	host    string
+	kinds   []finding.Kind // the kinds asked for: a request of another kind is not sent
 	addr    netip.Addr
 	port    int
 	dnsPort int
@@ -186,7 +190,8 @@ func (r *run) findings() []finding.Finding {
 
 // runTemplate runs one template's protocols. A scripted template is refused
 // unless a person is present and its signature verifies; an agent never runs
-// one. A refused template is counted, never run.
+// one. A refused template is counted, never run. A protocol whose kind was not
+// asked for (--only, --skip) sends nothing.
 func (r *run) runTemplate(t *Template) error {
 	if t.Scripted {
 		if !r.scriptedAllowed(t) {
@@ -195,24 +200,32 @@ func (r *run) runTemplate(t *Template) error {
 		}
 	}
 	v := baseVars(r.scheme, r.host, r.port)
-	for i := range t.HTTP {
-		if err := r.runHTTP(t, &t.HTTP[i], v); err != nil {
-			return err
+	if slices.Contains(r.kinds, finding.KindWeb) {
+		for i := range t.HTTP {
+			if err := r.runHTTP(t, &t.HTTP[i], v); err != nil {
+				return err
+			}
 		}
 	}
-	for i := range t.TCP {
-		if err := r.runNet(t, "tcp", finding.KindService, &t.TCP[i], v); err != nil {
-			return err
+	if slices.Contains(r.kinds, finding.KindService) {
+		for i := range t.TCP {
+			if err := r.runNet(t, "tcp", finding.KindService, &t.TCP[i], v); err != nil {
+				return err
+			}
 		}
 	}
-	for i := range t.SSL {
-		if err := r.runSSL(t, &t.SSL[i], v); err != nil {
-			return err
+	if slices.Contains(r.kinds, finding.KindTLS) {
+		for i := range t.SSL {
+			if err := r.runSSL(t, &t.SSL[i], v); err != nil {
+				return err
+			}
 		}
 	}
-	for i := range t.DNS {
-		if err := r.runNet(t, "dns", finding.KindService, &t.DNS[i], v); err != nil {
-			return err
+	if slices.Contains(r.kinds, finding.KindService) {
+		for i := range t.DNS {
+			if err := r.runNet(t, "dns", finding.KindService, &t.DNS[i], v); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

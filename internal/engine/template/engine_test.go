@@ -256,6 +256,21 @@ func TestRunStopsWhenBudgetRefuses(t *testing.T) {
 	}
 }
 
+// Only the requests of a kind that was asked for are sent: with --skip web, an
+// http template reaches nothing.
+func TestOnlyAskedKindsAreSent(t *testing.T) {
+	port, accepted := serveTLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+	e := New(Config{OnlyLoopback: true, Templates: []*Template{mustParse(t, httpTmpl)}})
+	e.port = port
+	res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: []finding.Kind{finding.KindTLS, finding.KindService}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if n := accepted.Load(); n != 0 || res.Counts[engine.CountRequests] != 0 {
+		t.Errorf("an http template reached the host %d times, counted %d, with the web kind left out", n, res.Counts[engine.CountRequests])
+	}
+}
+
 func TestSpecCoversWebTLSAndService(t *testing.T) {
 	s := New(Config{}).Spec()
 	if s.Name != Name || !s.Network {

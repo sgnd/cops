@@ -3,9 +3,12 @@ package cli
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sgnd/cops/internal/engine/exposure"
 	"github.com/sgnd/cops/internal/engine/webactive"
 	"github.com/sgnd/cops/internal/grant"
 	"github.com/sgnd/cops/internal/home"
@@ -138,6 +141,57 @@ func TestActiveRateReachesTheBudget(t *testing.T) {
 	}
 	if *got != 99 {
 		t.Errorf("the budget was built with rate %d, want the person's 99 (the budget clamps to the ceiling)", *got)
+	}
+}
+
+// --templates and --mode active together are refused by name, before the
+// folder is read, a budget is made or an engine is built, with or without an
+// active grant.
+func TestActiveWithTemplatesIsRefused(t *testing.T) {
+	const host = "active-templates.example"
+	removeGrant(t, host)
+	t.Cleanup(func() { removeGrant(t, host) })
+	built := false
+	newExposure = func(c exposure.Config) *exposure.Engine { built = true; return exposure.New(c) }
+	t.Cleanup(func() { newExposure = exposure.New })
+	rate := withActiveBudget(t)
+	*rate = -1
+	// The folder does not exist: reading it would give NOT_FOUND.
+	args := []string{host, "--mode", "active", "--templates", filepath.Join(t.TempDir(), "nope")}
+	for _, granted := range []bool{false, true} {
+		if granted {
+			saveGrant(t, activeGrant(host))
+		}
+		_, err := runRedCheck(call{rest: args, agent: true})
+		if err == nil || err.Code != "USAGE" || !strings.Contains(err.Message, "--templates") || !strings.Contains(err.Message, "--mode active") {
+			t.Errorf("granted %v: err = %v, want USAGE that names both flags", granted, err)
+		}
+		if built || *rate != -1 {
+			t.Errorf("granted %v: an engine or a budget was made for a refused run", granted)
+		}
+	}
+}
+
+// A flag that would do nothing is a usage error that names it, not a run
+// without it.
+func TestRedCheckRefusesAFlagItWouldDrop(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"rate on a passive check", []string{"--rate", "2"}, "--rate sets the pace"},
+		{"rate below zero", []string{"--mode", "active", "--rate", "-1"}, "--rate is below zero"},
+		{"templates with no folder", []string{"--templates", ""}, "--templates names no folder"},
+		{"active without the web kind", []string{"--mode", "active", "--only", "tls"}, "--mode active checks only the web kind"},
+		{"active with web skipped", []string{"--mode", "active", "--skip", "web"}, "--mode active checks only the web kind"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := runRedCheck(call{rest: append([]string{"dropped-flag.example"}, tt.args...), agent: true})
+			if err == nil || err.Code != "USAGE" || !strings.Contains(err.Message, tt.want) {
+				t.Errorf("err = %v, want USAGE with %q", err, tt.want)
+			}
+		})
 	}
 }
 
