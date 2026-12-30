@@ -100,11 +100,11 @@ func namesUsed(t *testing.T, dir string, start ...string) map[string][]string {
 	}
 	// Only this package's own names are resolved, so what is wrong with the
 	// names of the empty packages below is no error here.
-	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
-	conf := types.Config{Importer: emptyPackages{}, Error: func(error) {}}
+	info := &gotypes.Info{Defs: map[*ast.Ident]gotypes.Object{}, Uses: map[*ast.Ident]gotypes.Object{}}
+	conf := gotypes.Config{Importer: emptyPackages{}, Error: func(error) {}}
 	pkg, _ := conf.Check(bp.Name, fset, files, info)
 
-	decls := map[types.Object]ast.Node{}
+	decls := map[gotypes.Object]ast.Node{}
 	for _, f := range files {
 		for _, d := range f.Decls {
 			switch d := d.(type) {
@@ -126,9 +126,9 @@ func namesUsed(t *testing.T, dir string, start ...string) map[string][]string {
 	}
 
 	used := map[string][]string{}
-	seen := map[types.Object]bool{}
-	var follow func(types.Object)
-	follow = func(o types.Object) {
+	seen := map[gotypes.Object]bool{}
+	var follow func(gotypes.Object)
+	follow = func(o gotypes.Object) {
 		if o == nil || seen[o] || decls[o] == nil {
 			return
 		}
@@ -137,7 +137,7 @@ func namesUsed(t *testing.T, dir string, start ...string) map[string][]string {
 			switch n := n.(type) {
 			case *ast.SelectorExpr:
 				if id, ok := n.X.(*ast.Ident); ok {
-					if p, ok := info.Uses[id].(*types.PkgName); ok {
+					if p, ok := info.Uses[id].(*gotypes.PkgName); ok {
 						used[p.Imported().Path()] = append(used[p.Imported().Path()], n.Sel.Name)
 					}
 				}
@@ -160,8 +160,8 @@ func namesUsed(t *testing.T, dir string, start ...string) map[string][]string {
 // emptyPackages gives every import a package with nothing in it.
 type emptyPackages struct{}
 
-func (emptyPackages) Import(p string) (*types.Package, error) {
-	pkg := types.NewPackage(p, path.Base(p))
+func (emptyPackages) Import(p string) (*gotypes.Package, error) {
+	pkg := gotypes.NewPackage(p, path.Base(p))
 	pkg.MarkComplete()
 	return pkg, nil
 }
