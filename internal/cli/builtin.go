@@ -64,6 +64,23 @@ var asksItself = map[Key]bool{
 	{Scope: "domain", Verb: "discover"}: true,
 }
 
+// personOnly are the built commands that no agent may run, whatever is saved,
+// and what the refusal says. The handlers refuse by it (refuseAgent), and help
+// marks the commands by it.
+var personOnly = map[Key]string{
+	{Scope: "grant", Verb: "add"}:    "saving a permission to test a target is a person's decision; an agent cannot do it. Run this at a terminal",
+	{Scope: "grant", Verb: "remove"}: "removing a permission is a person's decision; an agent cannot do it. Run this at a terminal",
+}
+
+// refuseAgent stops the command k of personOnly when no person is there to
+// ask, and returns nil when one is. It refuses a command without a row too.
+func refuseAgent(c call, k Key) *out.Error {
+	if !c.agent && c.confirm != nil {
+		return nil
+	}
+	return out.NeedsPerson("%s", personOnly[k])
+}
+
 func comingSoon(c call) (Result, *out.Error) {
 	return Result{}, out.Errf(out.ExitError, "COMING_SOON",
 		"the command exists and is coming soon",

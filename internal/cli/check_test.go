@@ -251,6 +251,35 @@ func TestAFailedDependencyCheckNamesTheCause(t *testing.T) {
 	}
 }
 
+// A linked lockfile beside one cops does not read: neither the reason nor the
+// note says that there is no other lockfile.
+func TestALinkedLockfileBesideAnotherOne(t *testing.T) {
+	root := tree(t, map[string]string{"poetry.lock": "x"})
+	target := filepath.Join(tree(t, map[string]string{"go.mod": "module m\n"}), "go.mod")
+	if err := os.Symlink(target, filepath.Join(root, "go.mod")); err != nil {
+		t.Fatal(err)
+	}
+	code, a, stdout := check(t, "blue", "check", root, "--only", "dependency", "--advisories", advisories(t))
+	if code != out.ExitGateFailed || len(a.Kinds) != 1 || a.Kinds[0].Reason != "a lockfile was left out, as a link or for its size, and no other was read" ||
+		!strings.Contains(stdout, "go.mod is a link or is too large, so it was not read, and no other lockfile was read") {
+		t.Errorf("exit %d: %s", code, stdout)
+	}
+}
+
+// An --advisories path that is a link is refused with the link as the reason.
+func TestALinkedAdvisoryFolderIsNamedAsALink(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "osv")
+	if err := os.Symlink(advisories(t), link); err != nil {
+		t.Fatal(err)
+	}
+	root := tree(t, map[string]string{"go.mod": "module m\n\ngo 1.21\n\nrequire example.com/x v0.9.0\n"})
+	code, a, stdout := check(t, "blue", "check", root, "--only", "dependency", "--advisories", link)
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-failed"}) || len(a.Kinds) != 1 ||
+		a.Kinds[0].Reason != "the advisory folder is a link, and cops does not follow it" || !strings.Contains(stdout, "give the folder it points to") {
+		t.Errorf("exit %d: %s", code, stdout)
+	}
+}
+
 // The note on the time limit is made directly: a run with a very short limit
 // can still end in time where the clock is coarse.
 func TestTheNoteOnTheTimeLimitNamesTheFlag(t *testing.T) {

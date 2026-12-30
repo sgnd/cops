@@ -39,6 +39,7 @@ type helpData struct {
 	Usage     string        `json:"usage"`
 	Tier      string        `json:"tier,omitempty"`
 	TierMeans string        `json:"tier_means,omitempty"`
+	Person    bool          `json:"person_only,omitempty"` // an agent is refused (personOnly)
 	Built     bool          `json:"built"`
 	Commands  []string      `json:"commands,omitempty"`
 	About     []helpCommand `json:"about,omitempty"`
@@ -53,6 +54,7 @@ type helpCommand struct {
 	Arg     string         `json:"arg,omitempty"`
 	About   string         `json:"about"`
 	Kinds   []finding.Kind `json:"kinds,omitempty"`
+	Person  bool           `json:"person_only,omitempty"` // an agent is refused (personOnly)
 }
 
 // name is the command as help prints it: with the word it takes.
@@ -113,6 +115,7 @@ func (r router) help(args []string) (command string, res Result, err *out.Error)
 		d.Usage, d.Tier, d.TierMeans = prefix+" [NAME] [flags]", tier.String(), tierMeans[tier]
 		if u, ok := usages[at.leaf.Key]; ok && d.Built {
 			d.Usage, d.Flags = u.line(prefix), u.list()
+			_, d.Person = personOnly[at.leaf.Key]
 		}
 	} else {
 		d.Usage, d.Commands, d.About = prefix+" <command>", r.shown(at), r.about(at)
@@ -131,13 +134,20 @@ func (d helpData) text(top bool) string {
 	if d.Tier != "" {
 		fmt.Fprintf(&b, "tier: %s (%s)\n", d.Tier, d.TierMeans)
 	}
+	if d.Person {
+		b.WriteString("needs a person at the terminal; an agent is refused\n")
+	}
 	if !d.Built {
 		b.WriteString("coming soon\n")
 		return b.String()
 	}
 	var commands, kinds, tiers, flags [][2]string
 	for _, c := range d.About {
-		commands = append(commands, [2]string{c.name(), c.About})
+		about := c.About
+		if c.Person {
+			about += " (needs a person at the terminal)"
+		}
+		commands = append(commands, [2]string{c.name(), about})
 		if len(c.Kinds) > 0 {
 			kinds = append(kinds, [2]string{c.Command, join(c.Kinds)})
 		}
@@ -209,7 +219,8 @@ func (r router) about(n *node) []helpCommand {
 			return nil
 		}
 		u := usages[n.leaf.Key]
-		return []helpCommand{{n.leaf.Command(), u.arg, u.about, u.kinds}}
+		_, person := personOnly[n.leaf.Key]
+		return []helpCommand{{n.leaf.Command(), u.arg, u.about, u.kinds, person}}
 	}
 	var cs []helpCommand
 	for _, w := range n.order {

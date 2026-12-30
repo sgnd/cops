@@ -48,10 +48,10 @@ func runRedGrantAdd(c call) (Result, *out.Error) {
 	if uerr != nil {
 		return Result{}, uerr
 	}
-	if c.agent || c.confirm == nil {
-		// This covers --active too: an agent that passes --active still lands
-		// here and is refused, so an agent can never grant itself active.
-		return Result{}, out.NeedsPerson("saving a permission to test a target is a person's decision; an agent cannot do it. Run this at a terminal")
+	// This covers --active too: an agent that passes --active still lands
+	// here and is refused, so an agent can never grant itself active.
+	if perr := refuseAgent(c, Key{Scope: "grant", Verb: "add"}); perr != nil {
+		return Result{}, perr
 	}
 	host, _, ok := parseHost(target)
 	if !ok {
@@ -118,8 +118,8 @@ func runRedGrantRemove(c call) (Result, *out.Error) {
 	if uerr != nil {
 		return Result{}, uerr
 	}
-	if c.agent || c.confirm == nil {
-		return Result{}, out.NeedsPerson("removing a permission is a person's decision; an agent cannot do it. Run this at a terminal")
+	if perr := refuseAgent(c, Key{Scope: "grant", Verb: "remove"}); perr != nil {
+		return Result{}, perr
 	}
 	host, _, ok := parseHost(target)
 	if !ok {

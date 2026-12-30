@@ -24,6 +24,7 @@ var (
 	errPath     = errors.New("dependency engine: a file path cannot be made relative to the scan root")
 	errNoPack   = errors.New("dependency engine: no advisory data is given")
 	errPackRoot = errors.New("dependency engine: the advisory data pack is not a folder")
+	errPackLink = errors.New("dependency engine: the advisory data pack is a link")
 	errPackRead = errors.New("dependency engine: a folder or file of the advisory data pack cannot be read")
 	errPackNone = errors.New("dependency engine: the advisory data pack holds no advisory that parses")
 	errMerge    = errors.New("dependency engine: two findings with one ID do not merge")

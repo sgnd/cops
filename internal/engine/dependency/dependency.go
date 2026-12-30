@@ -259,6 +259,8 @@ func reasonOf(err error, file string) engine.Reason {
 		return engine.ReasonLeftOut
 	case errPackRoot:
 		return engine.ReasonDataFolder
+	case errPackLink:
+		return engine.ReasonDataLink
 	case errPackRead, errKEV, errEPSS:
 		return engine.ReasonDataDamaged
 	case errPackNone:

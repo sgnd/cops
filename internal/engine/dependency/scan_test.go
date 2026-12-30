@@ -347,6 +347,39 @@ func TestRunNamesTheCause(t *testing.T) {
 	}
 }
 
+// A link in place of the advisory folder is refused, and the reason says so.
+func TestALinkedPackIsNamedAsALink(t *testing.T) {
+	root, pack := fixture(t)
+	link := filepath.Join(t.TempDir(), "osv")
+	if err := os.Symlink(pack, link); err != nil {
+		t.Fatal(err)
+	}
+	_, err := New(Config{Pack: link}).Run(context.Background(), engine.Target{Root: root})
+	var f *engine.Failure
+	if !errors.As(err, &f) || f.Reason != engine.ReasonDataLink {
+		t.Errorf("Run = %v, want the reason %q", err, engine.ReasonDataLink)
+	}
+}
+
+// A folder the walk cannot open stops the scan and is named.
+func TestAFolderThatCannotBeReadIsNamed(t *testing.T) {
+	root, pack := fixture(t)
+	write(t, root, "locked/in/go.mod", modApp)
+	dir := filepath.Join(root, "locked", "in")
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) }) // so the folder can be removed
+	if _, err := os.ReadDir(dir); err == nil {
+		t.Skip("a folder with no permissions can still be read here, as on Windows or as root")
+	}
+	_, err := New(Config{Pack: pack}).Run(context.Background(), engine.Target{Root: root})
+	var f *engine.Failure
+	if !errors.As(err, &f) || f.Reason != engine.ReasonFolder || f.File != "locked/in" {
+		t.Errorf("Run = %+v, want %q about locked/in", f, engine.ReasonFolder)
+	}
+}
+
 // Manifests and lockfiles cops cannot read yet, and a package.json with
 // no lockfile in its folder or above, are counted, so a gate can tell
 // them from clean.

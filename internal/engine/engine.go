@@ -179,8 +179,9 @@ const (
 	ReasonFolder      Reason = "a folder could not be read"
 	ReasonLockfile    Reason = "a lockfile could not be read"
 	ReasonNoLockfile  Reason = "no lockfile that cops reads was found, only other package files"
-	ReasonLeftOut     Reason = "every lockfile was left out, as a link or for its size"
+	ReasonLeftOut     Reason = "a lockfile was left out, as a link or for its size, and no other was read"
 	ReasonDataFolder  Reason = "the advisory folder is missing, or is not a folder"
+	ReasonDataLink    Reason = "the advisory folder is a link, and cops does not follow it"
 	ReasonDataDamaged Reason = "a file of the advisory data is missing or damaged"
 	ReasonDataEmpty   Reason = "the advisory data holds no advisory cops can use"
 	ReasonDataOther   Reason = "the advisory data has nothing for a package manager used here"
@@ -188,5 +189,5 @@ const (
 
 var causes = []Reason{
 	ReasonFolder, ReasonLockfile, ReasonNoLockfile, ReasonLeftOut,
-	ReasonDataFolder, ReasonDataDamaged, ReasonDataEmpty, ReasonDataOther,
+	ReasonDataFolder, ReasonDataLink, ReasonDataDamaged, ReasonDataEmpty, ReasonDataOther,
 }

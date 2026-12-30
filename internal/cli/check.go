@@ -323,9 +323,14 @@ func failedDependencyNote(k engine.KindReport, given bool) string {
 	case engine.ReasonNoLockfile:
 		why = "cops does not read " + file + ", or it is empty, or it has no lockfile beside it; cops reads go.mod, package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock, pom.xml, requirements files of pip in UTF-8, composer.lock and Cargo.lock"
 	case engine.ReasonLeftOut:
-		why = file + " is a link or is too large, and there is no other lockfile"
+		why = file + " is a link or is too large, so it was not read, and no other lockfile was read"
 	case engine.ReasonDataFolder:
 		why = data + " is missing, or is not a folder; " + fix
+	case engine.ReasonDataLink:
+		why = data + " is a link, and cops does not follow it; put the folder itself there"
+		if given {
+			why = data + " is a link, and cops does not follow it; give the folder it points to"
+		}
 	case engine.ReasonDataDamaged:
 		why = "a file of " + data + " is missing or damaged; " + fix
 	case engine.ReasonDataEmpty:
