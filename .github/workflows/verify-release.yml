@@ -140,7 +140,8 @@ jobs:
   # in an empty home folder and makes its key there, then the older release is
   # installed over it. The older one must read that key and give the same
   # made-up secret the same ID. Skipped, not passed, when no release is before
-  # the tag.
+  # the tag. Not covered: saved permissions (grants.json, which only a person at
+  # a terminal can write) and downloaded advisory data.
   rollback:
     needs: verify
     if: needs.verify.outputs.previous != ''
@@ -182,8 +183,8 @@ jobs:
                 curl --proto '=https' --tlsv1.2 -fsSL -o "dl-$1/$f" "https://github.com/${GITHUB_REPOSITORY}/releases/download/$1/$f"
               done
               (cd "dl-$1" && sha256sum -c --strict --ignore-missing checksums.txt)
-              mkdir -p "$work/bin"
-              unzip -o -q "dl-$1/cops_windows_amd64.zip" cops.exe -d "$work/bin"
+              # the runner's bash has no unzip; -Force replaces the newer cops.exe
+              pwsh -NoProfile -Command "\$ErrorActionPreference = 'Stop'; Expand-Archive -Force -Path 'dl-$1/cops_windows_amd64.zip' -DestinationPath bin"
               cops="$work/bin/cops.exe"
             else
               curl --proto '=https' --tlsv1.2 -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${TAG}/install.sh" | COPS_VERSION="$1" sh
