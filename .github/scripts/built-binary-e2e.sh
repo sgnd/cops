@@ -210,12 +210,12 @@ want "scan is check" 0 '.ok and .command == "blue check" and .data.gate.passed' 
 body=$(printf 'Q7x%.0s' 1 2 3 4 5 6 7 8 9 10 11 12)
 mkdir "$work/leaky"
 printf 'value: %s%s\n' 'gh' "p_$body" >"$work/leaky/settings.yaml"
-want "a secret fails the gate" 9 '.ok and (.data.gate.passed | not) and .data.gate.failed_rules == ["secret-found"] and any(.data.findings[]; .kind == "secret" and .rule == "github-token" and .locations[0].file == "settings.yaml" and .locations[0].line == 1)' \
+want "a secret fails the gate" 9 '.ok and (.data.gate.passed | not) and .data.gate.failed_rules == ["secret-found", "severity-high"] and any(.data.findings[]; .kind == "secret" and .rule == "github-token" and .locations[0].file == "settings.yaml" and .locations[0].line == 1)' \
 	blue check "$work/leaky" --skip dependency
 shown=0
 if grep -q "$body" "$work/out" "$work/err"; then shown=1; fi
 result "the answer does not hold the value of the secret" "$shown"
-want "--only checks that kind alone" 9 '.ok and [.data.kinds[].kind] == ["secret"] and .data.gate.failed_rules == ["secret-found"]' blue check "$work/leaky" --only secret
+want "--only checks that kind alone" 9 '.ok and [.data.kinds[].kind] == ["secret"] and .data.gate.failed_rules == ["secret-found", "severity-high"]' blue check "$work/leaky" --only secret
 want "--skip leaves the kind out and names it" 0 '.ok and .data.gate.passed and (.data.left_out | sort) == ["dependency", "secret"] and all(.data.kinds[]; .kind != "secret")' \
 	blue check "$work/leaky" --skip secret,dependency
 
@@ -230,7 +230,7 @@ commit=$(in_repo rev-parse HEAD)
 echo 'value: none' >"$work/repo/settings.yaml"
 in_repo commit -q -a -m 'take the value out'
 want "a removed secret is not in the files" 0 '.ok and .data.gate.passed' blue check "$work/repo" --only secret
-want "--history finds it, with its commit" 9 '.ok and .data.gate.failed_rules == ["secret-found"] and any(.data.findings[].locations[]; .file == "settings.yaml" and .commit == "'"$commit"'")' \
+want "--history finds it, with its commit" 9 '.ok and .data.gate.failed_rules == ["secret-found", "severity-high"] and any(.data.findings[].locations[]; .file == "settings.yaml" and .commit == "'"$commit"'")' \
 	blue check "$work/repo" --only secret --history
 want "--history needs a repository" 1 '(.ok | not) and .error.code == "HISTORY"' blue check "$work/clean" --only secret --history
 
