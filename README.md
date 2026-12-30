@@ -67,6 +67,28 @@ gh attestation verify cops_linux_amd64.tar.gz --repo sgnd/cops --signer-workflow
 
 It passes only for an archive that `.github/workflows/release.yml` of `sgnd/cops` built; the attestation records the tag and the commit it was built from, and `cops version` names them too. The program in the archive is built with `-trimpath` and without a build ID, so the same commit and Go version give the same program.
 
+### Uninstall
+
+There is no command for it: Cops is one program and one folder. Delete these by hand.
+
+| What | Where |
+|---|---|
+| The program | `~/.local/bin/cops`, or `cops` in the folder you gave as `COPS_INSTALL_DIR`; on Windows, `cops.exe` where you put it |
+| The key for the ids of found secrets | `~/.cops/secret-id.key` |
+| Saved red permissions | `~/.cops/grants.json` and `~/.cops/grants.json.lock` |
+| Advisory data | the folder `~/.cops/data` |
+
+On Linux and macOS, with the default folders:
+
+```sh
+rm ~/.local/bin/cops
+rm -r ~/.cops
+```
+
+Deleting only the program leaves `~/.cops` behind. On Windows that folder is `%USERPROFILE%\.cops`. If you ever set `COPS_HOME`, the folder it named has a second `secret-id.key`, and may have its own `grants.json`, `grants.json.lock` and `data`: delete those there by name, as the folder may hold files of yours. If you added a `PATH` line to your shell's startup file for Cops, take it out too.
+
+The key cannot be made again. After it is gone, a new install makes another one, and the same secret then gets another `id`, so it no longer matches the `id` in a report you saved. The secrets themselves are not in the key or in that folder. Deleting `grants.json` removes every saved red permission.
+
 ## First steps
 
 The first `cops blue check` on a machine without advisory data fails the gate, because Cops has no data to look packages up in. Fetch the data once with `cops update --data`, or leave the package check out on purpose with `--skip dependency`; the answer then names it as left out.
@@ -93,7 +115,8 @@ The blue and red checks and discovery take `--only`, `--skip` and `--timeout`; t
 - **Red, passively on the HTTPS service** (the `web` and `tls` kinds), opens a few ordinary connections to port 443 and reads what the server returns, changing nothing and sending no attack payload. The `tls` kind reports the certificate when it is expired, not yet valid, untrusted for the host or ending soon, and whether the server still accepts an obsolete TLS version (1.1 or older) or a weak cipher. The `web` kind reports the response's missing or weak security headers (HSTS, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`) and a missing or weak content security policy. It reads only the response headers, never the body, and never follows a redirect. Every connection goes through the same permission and egress scope as the service scan, so a passive web check never reaches a host you did not allow. Active checks that prove a web weakness are a separate kind, run with `--mode active`: the first slice (reflected and DOM cross-site scripting, and a server misconfiguration) is built and person-only, behind a permission marked active; SQL injection and more cases are coming.
 - **Red, attack-surface discovery** (the `domain` kind), with `cops red domain discover HOST`, maps what a domain exposes. It resolves the target, opens one connection to read the names in its TLS certificate, and for each discovered host inside the permitted scope opens one connection to see whether it answers. It discovers only from the certificate and from name resolution, never a brute-force word list that floods a resolver, and it is bounded: a capped number of names, a timeout on each, and a few at a time. It reaches no host outside the scope: a discovered host outside it is reported as found, not checked, and needs its own permission (`cops red grant add`) before cops looks at it, so discovery never widens the permitted scope on its own. Every connection goes through the same permission and egress scope as a red check. It keeps no asset list between runs yet, and the dashboard's map of the surface is separate.
 - Exit code 0 means the gate passed, 9 that it failed. It fails on any secret, on a finding of severity high or critical, on a finding no one rated, on a vulnerability known to be exploited, on a check that failed, on a check that had to leave something out (a lockfile it cannot read, a host that does not answer, a text file that has a NUL byte, text in UTF-32, a link out of the folder), and on a kind the run asked for and skipped. A kind left out with `--skip` or by `--only` was not asked for and does not fail it; the answer names a built kind left out with `--skip` (`left_out` in the JSON). A kind that is coming soon could not have been checked, so it is named under "not checked (coming soon)" only. A vulnerability whose advisory gives no severity is shown as `unrated`, never as medium, and fails the gate under its own rule, `severity-unrated`; malware is always critical.
-- Cops keeps the key for the fingerprints of found secrets and the advisory data in `~/.cops` (or the folder `COPS_HOME` names).
+- **Counts.** The line of each kind ends with what was counted, and a note explains the counts that are easy to misread. `allowed` is how many values looked like a secret to a rule and were let through (see "Secrets" above); they are not findings. `not_found` means the folder has no file of that kind, such as no Dockerfile for `iac`, so there was nothing to check. `requests` of a red check is how many connections were tried. For the `service` kind that is one for each port at every address of the host, and one more over TLS where a port gave no clear answer; so `localhost`, which often has the two addresses `127.0.0.1` and `::1`, shows twice the number of `127.0.0.1`. The note names the ports.
+- Cops keeps the key for the fingerprints of found secrets, the saved red permissions and the advisory data in `~/.cops` (or the folder `COPS_HOME` names). The first blue check makes the key, `secret-id.key`, and says so once on stderr. The key gives a found secret the same `id` in every run, and without it nobody can guess a short password from its `id`. Each folder has its own key, so with another `COPS_HOME` the same secret gets another `id`. Keep the key private. "Uninstall" says what to delete.
 
 ## What Cops reads beside the manifest, and when it says unresolved
 
@@ -157,7 +180,7 @@ From v1.0.0 on, what this table names changes only by adding: a new command, fla
 |---|---|
 | Commands | `cops blue check [FOLDER]` with `--only`, `--skip`, `--history`, `--timeout` and `--advisories`; `cops red check HOST` with `--only`, `--skip`, `--timeout`, `--mode`, `--rate` and `--templates`; `cops red domain discover HOST` with `--only`, `--skip` and `--timeout`, which maps a domain's attack surface; `cops red grant add HOST` with `--until`, `--ref`, `--scope` and `--active`, `cops red grant list`, and `cops red grant remove HOST`, the saved scoped permissions a red check and discovery read; `cops update --data` with `--timeout`; `cops version`; `cops schema` with `--coming-soon`; `--help`, `-h` and `--version`; the synonyms `scan` for `check`, `ls` for `list` and `rm` for `remove`, so `cops blue scan` runs `cops blue check` |
 | The answer for a program | One JSON object on stdout when stdout is not a terminal, or when `COPS_AGENT=1` is set: `ok`, `command`, `data` or `error` (`code`, `message`, `hint`), and `meta` (`contract`, `version`, `duration_ms`) |
-| The data of a check | The fields with their types are listed in [`check-blue.golden`](internal/cli/testdata/check-blue.golden) and [`check-red.golden`](internal/cli/testdata/check-red.golden). A test holds one fixed run of each team to its list. A place in `locations[]` has `file`, `line`, `commit`, `package`, `version` and `url`, each left out where it does not apply |
+| The data of a check | The fields with their types are listed in [`check-blue.golden`](internal/cli/testdata/check-blue.golden) and [`check-red.golden`](internal/cli/testdata/check-red.golden). A test holds each team's answer to its list. `cve`, `cwe`, `epss`, `first_seen`, `last_seen` and `owasp` of a finding are left out when they are not known. A place in `locations[]` has `file`, `line`, `commit`, `package`, `version` and `url`, each left out where it does not apply |
 | The data of `cops schema` | `commands[]`, each with `command`, `scope`, `area`, `verb`, `tier` and `built`; `scope` and `area` are left out for a command that has none. The tiers are `read`, `change`, `protected`, `dangerous`, `safety` and `person` |
 | The data of `cops version` | `version` and `commit`: the tag and the commit a release was built from. A build from source without them has version `dev` and an empty commit |
 | The data of `cops update --data` | `files[]`, each with `name`, `source` and `entries`. When a file is not updated, the answer is the error `DATA` in place of data, and its message says why |
@@ -170,7 +193,7 @@ Experimental, and may change in any release:
 - every command that answers `COMING_SOON`;
 - the names of the engines, in `engines[]` of a kind and of a finding: an engine may be renamed, split or replaced;
 - text for people: the text answer at a terminal, help, and in the JSON the `message` and `hint` of an error, the `notes`, the `reason` of a kind, and the `title` and `fix` of a finding. A program reads the codes and names above, not these texts;
-- the values of the fields of a finding that no check fills yet: `reachable` (`unknown`, or `yes` for a red finding), `first_seen`, `last_seen` and `owasp` (empty);
+- the values of the fields of a finding that no check fills yet: `reachable` (`unknown`, or `yes` for a red finding), and `first_seen` and `last_seen`, which are left out until a check fills them;
 - the statuses `known`, `waived` and `fixed` of a finding: a check does not return them yet, every finding it gives is `new`. The names stay; what sets them comes later.
 
 ## Three layers

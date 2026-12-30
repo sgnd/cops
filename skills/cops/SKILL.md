@@ -53,6 +53,8 @@ and `meta`.
 - `data.findings[]`: `id`, `kind`, `rule`, `severity` (`critical`, `high`,
   `medium`, `low`, `info`, `unrated`), `confidence`, `title`, `fix` and
   `locations[]` (`file`, `line`, `commit`, `package`, `version`, `url`).
+  `cve`, `cwe`, `epss`, `first_seen`, `last_seen` and `owasp` are there only
+  when they are known.
   A found secret's value is never in the answer. A secret found by a
   generic rule (`generic-secret-assignment`, a random-looking value under a
   name that says secret, token, password or key; `generic-passphrase`, four

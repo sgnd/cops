@@ -119,8 +119,8 @@ func runRedCheck(c call) (Result, *out.Error) {
 		return es
 	}
 	if own {
-		return runCheck(TeamRed, host, false, f.checkFlags, kinds, leftOut, redComingSoon, nil,
-			engines(true, false, nil)...)
+		return explained(runCheck(TeamRed, host, false, f.checkFlags, kinds, leftOut, redComingSoon, nil,
+			engines(true, false, nil)...))
 	}
 	// A saved, scoped permission lets the check run without asking, inside the
 	// scope it allows. It reads before a person confirms, so an agent the
@@ -137,8 +137,8 @@ func runRedCheck(c call) (Result, *out.Error) {
 		if err != nil {
 			return Result{}, out.NeedsPerson("the saved permission for %s allows no address; a person must set its scope again", host)
 		}
-		return runCheck(TeamRed, host, false, f.checkFlags, kinds, leftOut, redComingSoon, []string{grantNote(host, g)},
-			engines(false, false, prefixes)...)
+		return explained(runCheck(TeamRed, host, false, f.checkFlags, kinds, leftOut, redComingSoon, []string{grantNote(host, g)},
+			engines(false, false, prefixes)...))
 	}
 	// No saved permission: only a person at the terminal may allow this one
 	// run. The host is not repeated in the refusal: an agent typed it.
@@ -148,8 +148,8 @@ func runRedCheck(c call) (Result, *out.Error) {
 	if !c.confirm(host, redQuestion(host)) {
 		return Result{}, out.NeedsPerson("not confirmed, so nothing was sent")
 	}
-	return runCheck(TeamRed, host, false, f.checkFlags, kinds, leftOut, redComingSoon, nil,
-		engines(false, true, nil)...)
+	return explained(runCheck(TeamRed, host, false, f.checkFlags, kinds, leftOut, redComingSoon, nil,
+		engines(false, true, nil)...))
 }
 
 // runActiveRedCheck runs the proof-only active web checks. Active proof always
@@ -179,10 +179,10 @@ func runActiveRedCheck(c call, f *redFlags, host string, kinds, leftOut []findin
 		return Result{}, out.Errf(out.ExitError, "INTERNAL", "report this bug in cops", "the active request budget could not be built")
 	}
 	notes := []string{grantNote(host, g), "red: active web proof ran proof-only, inside the saved scope and the shared rate budget"}
-	return runCheck(TeamRed, host, false, f.checkFlags, kinds, leftOut, redComingSoon, notes,
+	return explained(runCheck(TeamRed, host, false, f.checkFlags, kinds, leftOut, redComingSoon, notes,
 		newExposure(exposure.Config{Allow: prefixes}),
 		newWeb(web.Config{Allow: prefixes}),
-		newWebActive(webactive.Config{Allow: prefixes, Active: true}, budget))
+		newWebActive(webactive.Config{Allow: prefixes, Active: true}, budget)))
 }
 
 // loadTemplates reads the --templates folder, if one was given. It fails when

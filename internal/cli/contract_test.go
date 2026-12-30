@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sgnd/cops/internal/advisory"
 	"github.com/sgnd/cops/internal/engine"
@@ -122,7 +123,22 @@ func TestBlueCheckAnswerKeepsItsFields(t *testing.T) {
 	if r.code != out.ExitGateFailed {
 		t.Fatalf("exit = %d, want %d: %s", r.code, out.ExitGateFailed, r.stdout)
 	}
-	keeps(t, shape(t, r.stdout), golden(t, "check-blue.golden"))
+	got := shape(t, r.stdout)
+	// These are left out of a finding when they are not known, and no
+	// finding of this run has them all, so they are read from a filled one.
+	seen := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	b, err := json.Marshal(finding.Finding{ID: strings.Repeat("a", 64), Kind: finding.KindDependency, Severity: finding.SeverityHigh,
+		Confidence: finding.ConfidenceHigh, Status: finding.StatusNew, CVE: "CVE-2099-0001", CWE: "CWE-79", EPSS: 0.5, FirstSeen: seen, LastSeen: seen, OWASP: "A03:2021"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	filled := shape(t, `{"data":{"findings":[`+string(b)+`]}}`)
+	for _, l := range []string{"cve string", "cwe string", "epss number", "first_seen string", "last_seen string", "owasp string"} {
+		if l = "data.findings[]." + l; slices.Contains(filled, l) {
+			got = append(got, l)
+		}
+	}
+	keeps(t, got, golden(t, "check-blue.golden"))
 }
 
 // One run of the red team, at this machine.
