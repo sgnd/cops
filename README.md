@@ -9,9 +9,9 @@
 
 One local command line for DevSecOps, for people and AI agents.
 
-## What it will do
+## What it is
 
-Cops is one scanner written from scratch. It does not wrap or run other scanners. It reads the rule formats and data that security teams already use, so existing rules keep working. You get one list of findings, one report and one pass or fail, on your own machine, with no account and no upload.
+Cops is one scanner written from scratch. It does not wrap or run other scanners. It reads data and rule formats that security teams already use: OSV advisories and templates in the open format today, the rule files of other scanners later (the table below says which). You get one list of findings, one report and one pass or fail, on your own machine, with no account and no upload.
 
 ## Two teams
 
@@ -23,16 +23,14 @@ Every check belongs to one of two teams. The team is the first word of the comma
 | Touches someone's system | no: it reads files and settings | yes: it sends requests, so it needs permission for that target |
 | Who may start it | you or your AI agent | you. An agent may only check a target you gave permission for |
 
-| Team | Area | Finds | Formats and data it reads, today or coming soon |
+| Team | Area | Works today | Coming soon |
 |---|---|---|---|
-| Blue | Code and secrets | leaked credentials, insecure code, vulnerable or malicious packages | Gitleaks rule files, Semgrep rule syntax, OSV advisories |
-| Blue | Infrastructure, from the inside | CVEs in servers, images and clusters, weak server settings, misconfiguration | OSV and distribution advisories, Rego checks |
-| Red | Web applications | XSS, SQL injection, SSRF and other web weaknesses, TLS problems | Nuclei templates, OpenAPI descriptions |
-| Red | Attack surface | subdomains, live hosts, open ports, exposed services and endpoints of your domain | certificate transparency and public sources, Nuclei templates |
+| Blue | Code and secrets | leaked credentials, in files and in the git history; packages with known vulnerabilities or reported malware, from OSV advisories | insecure code, with the Semgrep rule syntax; packages that behave like malware before anyone reports them; licences of packages; your own Gitleaks rule files |
+| Blue | Infrastructure, from the inside | misconfiguration in Dockerfiles, GitHub Actions workflows and GitLab CI files | CVEs in servers, images and clusters, from OSV and distribution advisories; weak server settings; cloud accounts; Rego checks |
+| Red | Web applications | TLS problems, and missing or weak security headers and content security policy; reflected and DOM XSS and a server misconfiguration, with `--mode active`; the http, tls, dns and tcp checks of templates in the Nuclei format, with `--templates` | SQL injection, SSRF and other web weaknesses; more of the Nuclei template format; OpenAPI descriptions |
+| Red | Attack surface | the hosts and subdomains that the TLS certificate of your domain names, and whether those you permit answer; exposed services on a short list of ports of one host | subdomains from certificate transparency and public sources; more open ports; endpoints |
 
-Both teams share one list of findings, one policy and one report.
-
-Results go out in the formats other tools read: SARIF, CycloneDX, SPDX and VEX. Which rule sets and data Cops may ship is decided by their licences and is still being read.
+Both teams share one list of findings and one gate, pass or fail, today. A policy file of your own, and reports in the formats other tools read (SARIF, CycloneDX, SPDX and VEX), are coming soon. Until then a program reads the JSON answer. Which rule sets and data Cops may ship is decided by their licences and is still being read.
 
 ## Install
 
@@ -198,18 +196,18 @@ Experimental, and may change in any release:
 
 ## Three layers
 
-| Layer | What it is |
-|---|---|
-| Tools | Cops's own engines for both teams behind one front |
-| Agent | guarded commands an AI agent can run. An agent can check and read fixes. It can never waive a finding or loosen the gate |
-| AI | optional, with your own key, off by default: sort findings, explain them, write a patch, write the summary |
+| Layer | State | What it is |
+|---|---|---|
+| Tools | works today | Cops's own engines for both teams behind one front |
+| Agent | works today; an MCP server is coming soon | guarded commands an AI agent can run. An agent can check and read fixes. It can never waive a finding or loosen the gate |
+| AI | coming soon | optional, with your own key, off by default: sort findings, explain them, write a patch, write the summary |
 
 ## Rules it keeps
 
 - It tests only what you own or may test in writing. A step that touches a target needs permission for that target.
 - A found secret's value is never printed, stored or sent.
 - A scanner that failed is reported as failed, never as clean.
-- Nothing leaves your machine unless you turn the AI on, and then only what you allow.
+- Nothing leaves your machine unless you turn the AI on (coming soon), and then only what you allow.
 
 ## License
 
