@@ -142,6 +142,16 @@ func TestVersionCommand(t *testing.T) {
 	}
 }
 
+// A word after version is a usage error, as it is after schema.
+func TestVersionTakesNothingAfterIt(t *testing.T) {
+	for _, args := range [][]string{{"version", "hunter2"}, {"version", "--hunter2"}, {"version", "--", "hunter2"}} {
+		r := run(t, true, args...)
+		if e := decode(t, r.stdout); r.code != out.ExitUsage || e.Error == nil || e.Error.Code != "USAGE" || strings.Contains(r.stdout, "hunter2") {
+			t.Errorf("%v: %+v", args, r)
+		}
+	}
+}
+
 // A release build names the version and the commit it was built from; a
 // build with no version stamped says it is a development build.
 func TestVersionNamesTheBuild(t *testing.T) {
@@ -300,6 +310,113 @@ func TestHelpShowsOnlyWhatIsBuilt(t *testing.T) {
 	}
 	if text := run(t, false, "--help").stdout; strings.Contains(text, "credential") || !strings.Contains(text, "cops schema --coming-soon") {
 		t.Errorf("person's help:\n%s", text)
+	}
+}
+
+// Help at the top has a line for every built command, the kinds that --only
+// and --skip take, and what each tier means.
+func TestHelpExplainsCommandsKindsAndTiers(t *testing.T) {
+	text := run(t, false, "--help").stdout
+	for _, l := range Leaves() {
+		if handlers[l.Key] == nil {
+			continue
+		}
+		about := usages[l.Key].about
+		if about == "" {
+			t.Errorf("%s has no line in help", l.Command())
+		}
+		if _, only := personOnly[l.Key]; only {
+			about += " (needs a person at the terminal)"
+		}
+		if !slices.ContainsFunc(strings.Split(text, "\n"), func(line string) bool {
+			return strings.HasPrefix(line, "  "+l.Command()+" ") && strings.HasSuffix(line, "  "+about)
+		}) {
+			t.Errorf("help has no line for %s:\n%s", l.Command(), text)
+		}
+	}
+	for tier := TierRead; tier <= TierPerson; tier++ {
+		if tierMeans[tier] == "" || !strings.Contains(text, "  "+tierMeans[tier]+"\n") {
+			t.Errorf("help does not say what the tier %s means:\n%s", tier, text)
+		}
+	}
+	for command, kinds := range map[string]string{"blue check": "secret, dependency, iac, workflow", "red check": "service, web, tls", "red domain discover": "domain"} {
+		if !strings.Contains(text, "  "+kinds+"\n") {
+			t.Errorf("help lacks the kinds of %s, %q:\n%s", command, kinds, text)
+		}
+		for _, f := range help(t, append(strings.Fields(command), "--help")...).Flags {
+			if (f.Name == "--only" || f.Name == "--skip") && !strings.HasSuffix(f.Usage, ": "+kinds) {
+				t.Errorf("%s %s = %q, want it to list %q", command, f.Name, f.Usage, kinds)
+			}
+		}
+	}
+	if text := run(t, false, "blue", "check", "--help").stdout; !strings.Contains(text, "tier: change ("+tierMeans[TierChange]+")\n") {
+		t.Errorf("help of a command does not say what its tier means:\n%s", text)
+	}
+}
+
+// Help says that a command is for a person exactly when an agent is refused
+// it with a host and no saved permission, or, for a command that a saved
+// permission or this machine opens to an agent, by its tier.
+func TestHelpSaysWhichCommandsRefuseAnAgent(t *testing.T) {
+	for _, command := range []string{"red grant add", "red grant remove", "red grant list", "red check", "red domain discover"} {
+		words := strings.Fields(command)
+		args := words
+		if command != "red grant list" {
+			args = append(slices.Clone(words), "nobody.example")
+		}
+		refused := run(t, true, args...).code == out.ExitPolicy
+		text := run(t, false, append(slices.Clone(words), "--help")...).stdout
+		says := strings.Contains(text, "needs a person at the terminal; an agent is refused\n") || strings.Contains(text, "tier: person (needs a person's yes")
+		if says != refused {
+			t.Errorf("%s: an agent is refused = %v, help says so = %v:\n%s", command, refused, says, text)
+		}
+	}
+}
+
+// The fields help has for an agent beside usage, commands and flags.
+func TestHelpAnswerHasItsExplanations(t *testing.T) {
+	type line struct {
+		Command, Arg, About string
+		Kinds               []string
+		PersonOnly          bool `json:"person_only"`
+	}
+	var d struct {
+		About      []line
+		Tiers      []struct{ Name, Means string }
+		TierMeans  string `json:"tier_means"`
+		PersonOnly bool   `json:"person_only"`
+	}
+	if err := json.Unmarshal(decode(t, run(t, true, "--help").stdout).Data, &d); err != nil {
+		t.Fatal(err)
+	}
+	var commands []string
+	for _, l := range d.About {
+		commands = append(commands, l.Command)
+		if l.About == "" || l.PersonOnly != (l.Command == "red grant add" || l.Command == "red grant remove") {
+			t.Errorf("line = %+v", l)
+		}
+		if l.Command == "blue check" && (l.Arg != "[FOLDER]" || !slices.Equal(l.Kinds, []string{"secret", "dependency", "iac", "workflow"})) {
+			t.Errorf("blue check = %+v", l)
+		}
+	}
+	if !slices.Equal(commands, builtCommands) {
+		t.Errorf("about names %q, want %q", commands, builtCommands)
+	}
+	var tiers []string
+	for _, tier := range d.Tiers {
+		tiers = append(tiers, tier.Name)
+		if tier.Means == "" {
+			t.Errorf("the tier %s has no meaning", tier.Name)
+		}
+	}
+	if want := []string{"read", "change", "protected", "dangerous", "safety", "person"}; !slices.Equal(tiers, want) {
+		t.Errorf("tiers = %q, want %q", tiers, want)
+	}
+	if err := json.Unmarshal(decode(t, run(t, true, "red", "grant", "add", "--help").stdout).Data, &d); err != nil {
+		t.Fatal(err)
+	}
+	if d.TierMeans != tierMeans[TierSafety] || !d.PersonOnly {
+		t.Errorf("red grant add: tier_means %q, person_only %v", d.TierMeans, d.PersonOnly)
 	}
 }
 

@@ -36,8 +36,14 @@ func newUpdateFlags() *updateFlags {
 // by it yet, and that will need a person.
 func runUpdate(c call) (Result, *out.Error) {
 	f := newUpdateFlags()
-	if err := f.set.Parse(c.rest); err != nil || f.set.NArg() > 0 || f.timeout <= 0 {
-		return Result{}, out.Usage("update takes --data and --timeout, such as 30m")
+	if err := f.set.Parse(c.rest); err != nil {
+		return Result{}, flagError(f.set, len(c.rest), err)
+	}
+	if f.set.NArg() > 0 {
+		return Result{}, out.Usage("update takes only flags: --data and --timeout")
+	}
+	if f.timeout <= 0 {
+		return Result{}, out.Usage("--timeout is not above zero")
 	}
 	if !f.data {
 		return Result{}, out.Errf(out.ExitError, "COMING_SOON", "cops update --data fetches the advisory data", "update of cops itself is coming soon")

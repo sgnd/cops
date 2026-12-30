@@ -14,6 +14,7 @@ what it did not check.
 
 1. `cops schema`: the commands that work, each with its safety tier. Only
    those are built; any other command answers `COMING_SOON` (exit 1).
+   `cops --help` says what each command does and what each tier means.
 2. `cops blue check --help` (or `cops red check --help`) whenever you are
    unsure about a flag.
 
@@ -62,7 +63,8 @@ and `meta`.
   confidence `low`; a secret of a named rule has `medium`.
 - `data.kinds[]`: per kind its `status` (`ok`, `failed`, `skipped`) and
   `reason`. A kind that failed or was skipped was not checked, whatever the
-  finding list says.
+  finding list says. When the package check failed, `data.notes` names the
+  file or the cause.
 - `data.left_out`, `data.coming_soon` and `data.notes`: what was not checked.
   Say this to the human together with the result.
 

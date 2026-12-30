@@ -32,7 +32,7 @@ var newSurface = surface.New
 // inside a permission: a saved, scoped grant, or one run a person confirms at
 // the terminal. Discovery reaches no host the scope does not allow.
 func runRedDiscover(c call) (Result, *out.Error) {
-	f := newCheckFlags()
+	f := newCheckFlags(discoverKinds)
 	target, uerr := f.parse(c.rest)
 	if uerr != nil {
 		return Result{}, uerr

@@ -130,6 +130,21 @@ func Counts() []Count { return slices.Clone(counts) }
 // report then says so instead of naming an error of the engine.
 var ErrNoTarget = errors.New("the target was not found")
 
+// Failure is the error of an engine that can say why it did not finish. The
+// report takes Reason when it is one of the causes below, and File, the file
+// or folder the engine stopped at, when it is a clean slash path below the
+// scan root. The text of Err never reaches the report.
+type Failure struct {
+	Err    error
+	Reason Reason
+	File   string // empty when no one file is the cause; text from the scanned folder
+}
+
+func (f *Failure) Error() string { return f.Err.Error() }
+
+// Unwrap returns the error behind the failure.
+func (f *Failure) Unwrap() error { return f.Err }
+
 // Status is how a kind, or one engine for a kind, ended.
 type Status string
 
@@ -155,6 +170,24 @@ const (
 	ReasonBadFinding Reason = "the engine returned a finding that is not valid for it"
 	ReasonBadCount   Reason = "the engine returned a count that is not in the list or below zero"
 	ReasonMerge      Reason = "a finding of the engine conflicts with another engine's"
-	ReasonOffline    Reason = "the engine needs the network and the run is offline"
+	ReasonOffline    Reason = "it needs data that is not on this machine, and this check makes no network call"
 	ReasonNotAsked   Reason = "not asked for in this run"
 )
+
+// The causes an engine may name in a Failure.
+const (
+	ReasonFolder      Reason = "a folder could not be read"
+	ReasonLockfile    Reason = "a lockfile could not be read"
+	ReasonNoLockfile  Reason = "no lockfile that cops reads was found, only other package files"
+	ReasonLeftOut     Reason = "a lockfile was left out, as a link or for its size, and no other was read"
+	ReasonDataFolder  Reason = "the advisory folder is missing, or is not a folder"
+	ReasonDataLink    Reason = "the advisory folder is a link, and cops does not follow it"
+	ReasonDataDamaged Reason = "a file of the advisory data is missing or damaged"
+	ReasonDataEmpty   Reason = "the advisory data holds no advisory cops can use"
+	ReasonDataOther   Reason = "the advisory data has nothing for a package manager used here"
+)
+
+var causes = []Reason{
+	ReasonFolder, ReasonLockfile, ReasonNoLockfile, ReasonLeftOut,
+	ReasonDataFolder, ReasonDataLink, ReasonDataDamaged, ReasonDataEmpty, ReasonDataOther,
+}

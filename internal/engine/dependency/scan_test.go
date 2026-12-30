@@ -3,6 +3,7 @@ package dependency
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -303,6 +304,79 @@ func TestThroughTheRunner(t *testing.T) {
 	}
 	if kr := runOnce(New(Config{Pack: filepath.Join(pack, "missing")}), true); kr.Status != engine.StatusFailed {
 		t.Errorf("a missing pack folder, offline = %s %q; want failed", kr.Status, kr.Reason)
+	}
+}
+
+// A run that fails says why, and names the file that is the cause.
+func TestRunNamesTheCause(t *testing.T) {
+	_, pack := fixture(t)
+	npmOnly, damaged := t.TempDir(), t.TempDir()
+	write(t, npmOnly, "a.json", advNPM)
+	write(t, damaged, "a.zip", "not a zip file")
+	kev := filepath.Join(t.TempDir(), "kev.json")
+	for _, tt := range []struct {
+		name   string
+		files  map[string]string
+		cfg    Config
+		reason engine.Reason
+		file   string
+	}{
+		{"a broken lockfile", map[string]string{"go.mod": modApp, "web/package-lock.json": "{"}, Config{Pack: pack}, engine.ReasonLockfile, "web/package-lock.json"},
+		{"a broken pom", map[string]string{"app/pom.xml": "<project>"}, Config{Pack: pack}, engine.ReasonLockfile, "app/pom.xml"},
+		{"a broken go.sum", map[string]string{"sub/go.mod": "go 1.16\n", "sub/go.sum": "x\n"}, Config{Pack: pack}, engine.ReasonLockfile, "sub/go.sum"},
+		{"a lockfile that is not read yet", map[string]string{"py/poetry.lock": ""}, Config{Pack: pack}, engine.ReasonNoLockfile, "py/poetry.lock"},
+		{"a manifest with no lockfile", map[string]string{"web/package.json": "{}"}, Config{Pack: pack}, engine.ReasonNoLockfile, "web/package.json"},
+		{"a lockfile over the limit", map[string]string{"go.mod": modApp}, Config{Pack: pack, MaxLockfileSize: 10}, engine.ReasonLeftOut, "go.mod"},
+		{"no advisory folder", map[string]string{"go.mod": modApp}, Config{Pack: filepath.Join(pack, "missing")}, engine.ReasonDataFolder, ""},
+		{"a damaged data file", map[string]string{"go.mod": modApp}, Config{Pack: damaged}, engine.ReasonDataDamaged, ""},
+		{"no list of exploited vulnerabilities", map[string]string{"go.mod": modApp}, Config{Pack: pack, KEV: kev}, engine.ReasonDataDamaged, ""},
+		{"an empty advisory folder", map[string]string{"go.mod": modApp}, Config{Pack: t.TempDir()}, engine.ReasonDataEmpty, ""},
+		{"no data for the package manager", map[string]string{"sub/go.mod": modApp}, Config{Pack: npmOnly}, engine.ReasonDataOther, "sub/go.mod"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			for f, content := range tt.files {
+				write(t, root, f, content)
+			}
+			_, err := New(tt.cfg).Run(context.Background(), engine.Target{Root: root})
+			var f *engine.Failure
+			if !errors.As(err, &f) || f.Reason != tt.reason || f.File != tt.file {
+				t.Errorf("Run = %+v, want %q about %q", f, tt.reason, tt.file)
+			}
+		})
+	}
+}
+
+// A link in place of the advisory folder is refused, and the reason says so.
+func TestALinkedPackIsNamedAsALink(t *testing.T) {
+	root, pack := fixture(t)
+	link := filepath.Join(t.TempDir(), "osv")
+	if err := os.Symlink(pack, link); err != nil {
+		t.Fatal(err)
+	}
+	_, err := New(Config{Pack: link}).Run(context.Background(), engine.Target{Root: root})
+	var f *engine.Failure
+	if !errors.As(err, &f) || f.Reason != engine.ReasonDataLink {
+		t.Errorf("Run = %v, want the reason %q", err, engine.ReasonDataLink)
+	}
+}
+
+// A folder the walk cannot open stops the scan and is named.
+func TestAFolderThatCannotBeReadIsNamed(t *testing.T) {
+	root, pack := fixture(t)
+	write(t, root, "locked/in/go.mod", modApp)
+	dir := filepath.Join(root, "locked", "in")
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) }) // so the folder can be removed
+	if _, err := os.ReadDir(dir); err == nil {
+		t.Skip("a folder with no permissions can still be read here, as on Windows or as root")
+	}
+	_, err := New(Config{Pack: pack}).Run(context.Background(), engine.Target{Root: root})
+	var f *engine.Failure
+	if !errors.As(err, &f) || f.Reason != engine.ReasonFolder || f.File != "locked/in" {
+		t.Errorf("Run = %+v, want %q about locked/in", f, engine.ReasonFolder)
 	}
 }
 

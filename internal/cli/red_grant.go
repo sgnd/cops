@@ -48,10 +48,10 @@ func runRedGrantAdd(c call) (Result, *out.Error) {
 	if uerr != nil {
 		return Result{}, uerr
 	}
-	if c.agent || c.confirm == nil {
-		// This covers --active too: an agent that passes --active still lands
-		// here and is refused, so an agent can never grant itself active.
-		return Result{}, out.NeedsPerson("saving a permission to test a target is a person's decision; an agent cannot do it. Run this at a terminal")
+	// This covers --active too: an agent that passes --active still lands
+	// here and is refused, so an agent can never grant itself active.
+	if perr := refuseAgent(c, Key{Scope: "grant", Verb: "add"}); perr != nil {
+		return Result{}, perr
 	}
 	host, _, ok := parseHost(target)
 	if !ok {
@@ -118,8 +118,8 @@ func runRedGrantRemove(c call) (Result, *out.Error) {
 	if uerr != nil {
 		return Result{}, uerr
 	}
-	if c.agent || c.confirm == nil {
-		return Result{}, out.NeedsPerson("removing a permission is a person's decision; an agent cannot do it. Run this at a terminal")
+	if perr := refuseAgent(c, Key{Scope: "grant", Verb: "remove"}); perr != nil {
+		return Result{}, perr
 	}
 	host, _, ok := parseHost(target)
 	if !ok {
@@ -155,12 +155,13 @@ func homeDir() (string, *out.Error) {
 // it. The verb names the command in its errors.
 func targetThenFlags(set *flag.FlagSet, rest []string, verb string) (string, *out.Error) {
 	set.SetOutput(io.Discard)
+	typed := len(rest)
 	rest = trimDashDash(rest)
 	if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
 		return "", out.Usage("give the target first: cops red grant %s HOST", verb)
 	}
 	if err := set.Parse(rest[1:]); err != nil {
-		return "", out.Usage("a flag is not known, or its value is missing or wrong")
+		return "", flagError(set, typed, err)
 	}
 	if set.NArg() > 0 {
 		return "", out.Usage("more than one target; give one")

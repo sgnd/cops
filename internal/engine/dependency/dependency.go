@@ -240,11 +240,38 @@ func (e *Engine) Spec() engine.Spec {
 
 // Run scans t.Root and returns the findings and the Summary as counts.
 func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error) {
-	fs, sum, err := e.Scan(ctx, t.Root)
+	fs, sum, file, err := e.scan(ctx, t.Root)
 	if err != nil {
-		return engine.Result{}, err
+		return engine.Result{}, &engine.Failure{Err: err, Reason: reasonOf(err, file), File: file}
 	}
 	return engine.Result{Findings: fs, Counts: sum.counts()}, nil
+}
+
+// reasonOf says why a scan ended with err. file is the one it is about, "" for
+// none.
+func reasonOf(err error, file string) engine.Reason {
+	switch err {
+	case errWalk:
+		return engine.ReasonFolder
+	case errUnsupported:
+		return engine.ReasonNoLockfile
+	case errSkipped:
+		return engine.ReasonLeftOut
+	case errPackRoot:
+		return engine.ReasonDataFolder
+	case errPackLink:
+		return engine.ReasonDataLink
+	case errPackRead, errKEV, errEPSS:
+		return engine.ReasonDataDamaged
+	case errPackNone:
+		return engine.ReasonDataEmpty
+	case errPackEcosystem:
+		return engine.ReasonDataOther
+	}
+	if file != "" {
+		return engine.ReasonLockfile // any error of a lockfile's reader
+	}
+	return engine.ReasonError
 }
 
 // Package is one package a lockfile names.

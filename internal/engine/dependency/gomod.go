@@ -13,7 +13,10 @@ import (
 	"golang.org/x/mod/semver"
 )
 
-var errGoMod = errors.New("dependency engine: a go.mod or go.sum file does not parse")
+var (
+	errGoMod = errors.New("dependency engine: a go.mod or go.sum file does not parse")
+	errGoSum = errors.New("dependency engine: a go.sum file cannot be read or does not parse")
+)
 
 // modulePathRe is the shape of a module path the engine takes: ASCII
 // letters, digits and "-._~+", in elements split by single slashes. A

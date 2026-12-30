@@ -79,6 +79,9 @@ type loader struct {
 // and not followed.
 func (l *loader) folder(dir string) error {
 	info, err := os.Lstat(dir)
+	if err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		return errPackLink
+	}
 	if err != nil || !info.IsDir() {
 		return errPackRoot
 	}

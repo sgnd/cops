@@ -32,7 +32,7 @@ type blueFlags struct {
 }
 
 func newBlueFlags() *blueFlags {
-	f := &blueFlags{checkFlags: newCheckFlags()}
+	f := &blueFlags{checkFlags: newCheckFlags(blueKinds)}
 	f.set.StringVar(&f.advisories, "advisories", "", "look packages up in this `FOLDER` of OSV files, in place of the data cops update --data fetched")
 	f.set.BoolVar(&f.history, "history", false, "check every version of every file in the git history as well")
 	return f
