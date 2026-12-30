@@ -233,8 +233,6 @@ func TestAFailedDependencyCheckNamesTheCause(t *testing.T) {
 			"the advisory data holds no advisory cops can use", "the folder given with --advisories holds no advisory"},
 		{"no data for the package manager", map[string]string{"requirements.txt": "flask==1.0\n"}, []string{"--advisories", advisories(t)},
 			"the advisory data has nothing for a package manager used here", "nothing for the package manager of requirements.txt"},
-		{"the time limit", map[string]string{"go.mod": mod}, []string{"--advisories", advisories(t), "--timeout", "1ns"},
-			"the engine ran past its timeout", "the time was up; give it more with --timeout"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			args := append([]string{"blue", "check", tree(t, tt.files), "--only", "dependency"}, tt.flags...)
@@ -250,6 +248,15 @@ func TestAFailedDependencyCheckNamesTheCause(t *testing.T) {
 				t.Errorf("the answer names cops update --data: %s", stdout)
 			}
 		})
+	}
+}
+
+// The note on the time limit is made directly: a run with a very short limit
+// can still end in time where the clock is coarse.
+func TestTheNoteOnTheTimeLimitNamesTheFlag(t *testing.T) {
+	want := "dependency: packages were not checked: the time was up; give it more with --timeout"
+	if got := failedDependencyNote(engine.KindReport{Reason: engine.ReasonTimeout}, true); got != want {
+		t.Errorf("note = %q, want %q", got, want)
 	}
 }
 
