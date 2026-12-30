@@ -90,7 +90,7 @@ func TestBlueCheckUsesTheDataOfTheHome(t *testing.T) {
 	// With a part of the data the packages fail, and the rest is checked.
 	code, a, stdout := check(t, "blue", "check", root)
 	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-failed"}) || !strings.Contains(stdout, "a part of the advisory data is missing") || !strings.Contains(stdout, "packages were not checked") ||
-		!strings.Contains(stdout, "composer.lock and Cargo.lock)") {
+		!strings.Contains(stdout, "a file of the advisory data is missing or damaged; run cops update --data to fetch it again") {
 		t.Errorf("with a part of the data: exit %d, %s", code, stdout)
 	}
 	for _, k := range a.Kinds {

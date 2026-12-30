@@ -136,7 +136,7 @@ A new file is used only when it arrived whole, can be read, and of every kind at
 
 ## Commands
 
-`cops --help` lists the commands that work.
+`cops --help` lists the commands that work with a line on each, the kinds that `--only` and `--skip` take, and what each safety tier means.
 
 | Group | Names |
 |---|---|

@@ -74,6 +74,9 @@ func comingSoon(c call) (Result, *out.Error) {
 const devVersion = "dev"
 
 func runVersion(c call) (Result, *out.Error) {
+	if len(trimDashDash(c.rest)) > 0 {
+		return Result{}, out.Usage("version takes no word or flag after it")
+	}
 	text := "cops " + c.version
 	switch {
 	case c.version == devVersion:
@@ -110,8 +113,11 @@ func newSchemaFlags() *schemaFlags {
 // every command of the table.
 func runSchema(c call) (Result, *out.Error) {
 	f := newSchemaFlags()
-	if err := f.set.Parse(c.rest); err != nil || f.set.NArg() > 0 {
-		return Result{}, out.Usage("schema takes --coming-soon")
+	if err := f.set.Parse(c.rest); err != nil {
+		return Result{}, flagError(f.set, len(c.rest), err)
+	}
+	if f.set.NArg() > 0 {
+		return Result{}, out.Usage("schema takes only a flag: --coming-soon")
 	}
 	cmds := []schemaCommand{}
 	var text strings.Builder

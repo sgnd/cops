@@ -21,7 +21,7 @@ import (
 //	    {"kind": "code", "status": "skipped", "reason": "not asked for in this run",
 //	     "counts": {}, "engines": []},
 //	    {"kind": "tls", "status": "skipped",
-//	     "reason": "the engine needs the network and the run is offline",
+//	     "reason": "it needs data that is not on this machine, and this check makes no network call",
 //	     "counts": {}, "engines": [ ... ]}
 //	  ],
 //	  "findings": [ ... ],
@@ -62,6 +62,7 @@ type KindReport struct {
 	Reason    Reason         `json:"reason"`
 	Counts    map[Count]int  `json:"counts"`
 	Installed []string       `json:"installed_folders,omitempty"`
+	File      string         `json:"-"` // what the engine that gave Reason stopped at, if it said (Failure)
 	Engines   []EngineReport `json:"engines"`
 }
 
@@ -72,6 +73,7 @@ type EngineReport struct {
 	Reason    Reason        `json:"reason"`
 	Counts    map[Count]int `json:"counts"`
 	Installed []string      `json:"installed_folders,omitempty"`
+	File      string        `json:"-"` // what the engine stopped at, if it said (Failure)
 }
 
 // Failed is true when a kind failed, or no kind was checked at all. A gate

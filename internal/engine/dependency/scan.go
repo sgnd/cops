@@ -144,46 +144,53 @@ var npmLockNames = map[string]bool{
 // findings, merged by ID and sorted, and the summary. An error means the
 // scan did not finish: it returns no findings.
 func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summary, error) {
+	fs, sum, _, err := e.scan(ctx, root)
+	return fs, sum, err
+}
+
+// scan is Scan, and names the file or folder an error is about, relative to
+// root, or "" when it is about none.
+func (e *Engine) scan(ctx context.Context, root string) (_ []finding.Finding, _ Summary, file string, _ error) {
 	if e.err != nil {
-		return nil, Summary{}, e.err
+		return nil, Summary{}, "", e.err
 	}
 	if e.pack == "" {
-		return nil, Summary{}, errNoPack
+		return nil, Summary{}, "", errNoPack
 	}
 	var sum Summary
-	pkgs, read, err := readLockfiles(ctx, root, e.maxLock, &sum)
+	pkgs, met, err := readLockfiles(ctx, root, e.maxLock, &sum)
 	if err != nil {
-		return nil, Summary{}, err
+		return nil, Summary{}, met.failed, err
 	}
 	// Nothing read while something was found is not a clean scan.
 	if sum.Files == 0 && sum.TooLarge+sum.NotRegular > 0 {
-		return nil, Summary{}, errSkipped
+		return nil, Summary{}, met.skipped, errSkipped
 	}
 	if sum.Files == 0 && sum.Unsupported > 0 {
-		return nil, Summary{}, errUnsupported
+		return nil, Summary{}, met.unsupported, errUnsupported
 	}
 	if sum.Files == 0 {
-		return nil, sum, nil // no package to look up
+		return nil, sum, "", nil // no package to look up
 	}
 	p, err := e.load(ctx, pkgs, &sum)
 	if err != nil {
-		return nil, Summary{}, err
+		return nil, Summary{}, "", err
 	}
-	for eco := range read {
+	for _, eco := range sortedKeys(met.read) {
 		if p.perEco[eco] == 0 || (e.ecos != nil && !slices.Contains(e.ecos, eco)) {
-			return nil, Summary{}, errPackEcosystem
+			return nil, Summary{}, met.read[eco], errPackEcosystem
 		}
 	}
 	var set finding.Set
 	for _, pkg := range pkgs {
 		if err := ctx.Err(); err != nil {
-			return nil, Summary{}, err
+			return nil, Summary{}, "", err
 		}
 		if err := p.match(pkg, &set); err != nil {
-			return nil, Summary{}, err
+			return nil, Summary{}, "", err
 		}
 	}
-	return set.List(), sum, nil
+	return set.List(), sum, "", nil
 }
 
 // hit is an advisory that covers a package, and the version that fixes it.
@@ -275,25 +282,41 @@ func (d *pack) newFinding(p Package, a *advisory, fix string) (finding.Finding, 
 	}, nil
 }
 
+// met names files the walk met, relative to the root, so an error can say
+// which one it is about. Each is the first of its sort.
+type met struct {
+	read        map[string]string // a lockfile that was read, by ecosystem
+	failed      string            // the lockfile or folder that stopped the walk
+	skipped     string            // a lockfile that is a link or over the size limit
+	unsupported string            // a manifest or lockfile that is not read
+}
+
+// first sets at to rel when it names nothing yet.
+func first(at *string, rel string) {
+	if *at == "" {
+		*at = rel
+	}
+}
+
 // readLockfiles walks root and reads every lockfile. The packages come
-// back sorted, each once per lockfile, with the ecosystems of the
-// lockfiles read. Manifests and lockfiles it does not read are counted.
-func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([]Package, map[string]bool, error) {
+// back sorted, each once per lockfile, with the files it met, also on an
+// error. Manifests and lockfiles it does not read are counted.
+func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([]Package, met, error) {
+	m := met{read: map[string]string{}}
 	info, err := os.Lstat(root)
 	if err != nil || !info.IsDir() {
-		return nil, nil, errRoot
+		return nil, m, errRoot
 	}
 	clean := filepath.Clean(root)
 	below, err := os.OpenRoot(clean)
 	if err != nil {
-		return nil, nil, errRoot
+		return nil, m, errRoot
 	}
 	defer below.Close()
 	rr := rootReader{below, max}
 	sib := newSiblings(rr.read)
 	sib.kind = rr.kind
 	var pkgs []Package
-	read := map[string]bool{}
 	installed := newInstalled(sib)
 	lockDirs := map[string]bool{}     // folders, relative to root, with an npm lockfile
 	var manifests []string            // folders, relative to root, with a package.json
@@ -305,13 +328,23 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 	// every pom that may build it as a module (mavenUserOf).
 	var poms []walked
 	readOne := func(w walked, eco string) error {
-		files := sum.Files
+		before := *sum
 		got, err := readLockfile(w.p, w.rel, eco, w.d, max, sib, sum)
-		if err != nil {
+		switch {
+		case err == errGoSum:
+			m.failed = path.Join(path.Dir(w.rel), "go.sum")
 			return err
-		}
-		if sum.Files > files {
-			read[eco] = true
+		case err != nil:
+			m.failed = w.rel
+			return err
+		case sum.Files > before.Files:
+			if m.read[eco] == "" {
+				m.read[eco] = w.rel
+			}
+		case sum.TooLarge > before.TooLarge:
+			first(&m.skipped, w.rel)
+		default:
+			first(&m.unsupported, w.rel)
 		}
 		pkgs = append(pkgs, got...)
 		return nil
@@ -320,14 +353,15 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
 		}
+		rel, rerr := filepath.Rel(root, p)
+		rel = filepath.ToSlash(rel)
 		if err != nil {
+			m.failed = rel
 			return errWalk
 		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
+		if rerr != nil {
 			return errPath
 		}
-		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
 			// node_modules and the root's .git are skipped. testdata
 			// and fixture folders are walked: a repository's own test data
@@ -356,6 +390,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 			case d.Name() == "node_modules":
 				if !npmLockAbove(path.Dir(rel), sib) {
 					sum.Unsupported++
+					first(&m.unsupported, rel)
 				}
 				return fs.SkipDir
 			case installed.Folder(p, rel):
@@ -389,6 +424,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 			return nil
 		case !known:
 			sum.Unsupported++
+			first(&m.unsupported, rel)
 			return nil
 		}
 		if name == "pom.xml" {
@@ -397,6 +433,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		switch {
 		case !d.Type().IsRegular():
 			sum.NotRegular++
+			first(&m.skipped, rel)
 			return nil
 		case eco == ecosystemMaven:
 			poms = append(poms, walked{p, rel, d}) // read once every pom is known
@@ -417,18 +454,20 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 	}
 	if walkErr != nil {
 		if cerr := ctx.Err(); cerr != nil {
-			return nil, nil, cerr
+			return nil, m, cerr
 		}
-		return nil, nil, walkErr
+		return nil, m, walkErr
 	}
 	for _, dir := range manifests {
 		if !locked(dir, lockDirs) {
 			sum.Unsupported++
+			first(&m.unsupported, path.Join(dir, "package.json"))
 		}
 	}
 	for _, dir := range composerManifests {
 		if !composerDirs[dir] { // composer.lock is in the folder of its composer.json
 			sum.Unsupported++
+			first(&m.unsupported, path.Join(dir, "composer.json"))
 		}
 	}
 	manifestDirs := make(map[string]bool, len(cargoManifests))
@@ -450,12 +489,13 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 	for _, dir := range cargoManifests {
 		if !cargoCovered(dir, cargoDirs, manifestDirs, workspaceOf) {
 			sum.Unsupported++
+			first(&m.unsupported, path.Join(dir, "Cargo.toml"))
 		}
 	}
 	slices.SortFunc(pkgs, comparePackage)
 	pkgs = slices.CompactFunc(pkgs, func(a, b Package) bool { return comparePackage(a, b) == 0 })
 	sum.Packages = len(pkgs)
-	return pkgs, read, nil
+	return pkgs, m, nil
 }
 
 // walked is a file the walk met: its path, its path relative to the root and
@@ -602,7 +642,7 @@ func readLockfile(p, rel, eco string, d fs.DirEntry, max int64, sib *siblings, s
 	var goSum map[string][]string
 	if !prunedGraph(mf.goLine) {
 		if goSum, err = readGoSum(filepath.Join(filepath.Dir(p), "go.sum"), max, sum); err != nil {
-			return nil, err
+			return nil, errGoSum
 		}
 	}
 	return goPackages(mf, goSum, rel, sum), nil

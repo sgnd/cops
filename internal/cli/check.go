@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -22,11 +23,12 @@ type checkFlags struct {
 	timeout    time.Duration
 }
 
-func newCheckFlags() *checkFlags {
+// newCheckFlags makes them for a check of the kinds ks, which help names.
+func newCheckFlags(ks []finding.Kind) *checkFlags {
 	f := &checkFlags{set: flag.NewFlagSet("check", flag.ContinueOnError)}
 	f.set.SetOutput(io.Discard) // its messages repeat what was typed
-	f.set.StringVar(&f.only, "only", "", "check only these `KINDS`, separated by commas")
-	f.set.StringVar(&f.skip, "skip", "", "leave these `KINDS` out, separated by commas")
+	f.set.StringVar(&f.only, "only", "", "check only these `KINDS`, separated by commas: "+join(ks))
+	f.set.StringVar(&f.skip, "skip", "", "leave these `KINDS` out, separated by commas: "+join(ks))
 	f.set.DurationVar(&f.timeout, "timeout", engine.DefaultTimeout, "give each engine at most this `DURATION`, such as 90s or 5m")
 	return f
 }
@@ -35,11 +37,10 @@ func newCheckFlags() *checkFlags {
 // target or "". Its errors never repeat a word that was typed.
 func (f *checkFlags) parse(rest []string) (string, *out.Error) {
 	var words []string
+	typed := len(rest)
 	for len(rest) > 0 {
 		if err := f.set.Parse(rest); err != nil {
-			var names []string
-			f.set.VisitAll(func(fl *flag.Flag) { names = append(names, "--"+fl.Name) })
-			return "", out.Usage("a flag is not known, or its value is missing or wrong; the flags are %s", strings.Join(names, ", "))
+			return "", flagError(f.set, typed, err)
 		}
 		left := f.set.Args()
 		if len(left) < len(rest) && rest[len(rest)-len(left)-1] == "--" {
@@ -65,6 +66,44 @@ func (f *checkFlags) parse(rest []string) (string, *out.Error) {
 		return "", out.Usage("the target is empty; leave it out, or give one")
 	}
 	return words[0], nil
+}
+
+// badValue reads the name of the flag out of package flag's error for a value
+// it cannot read. The value stands before it, quoted.
+var badValue = regexp.MustCompile(`^invalid (boolean )?value "(?:[^"\\]|\\.)*" for (?:flag )?-([a-z-]+): `)
+
+// flagError says what is wrong with the flag that stopped set.Parse, out of
+// typed words after the command. It names a flag of set. It never repeats a
+// flag that is not in set, or a value: either may be a secret typed in the
+// wrong place. It says which word that flag is instead.
+func flagError(set *flag.FlagSet, typed int, err error) *out.Error {
+	name, noValue := strings.CutPrefix(err.Error(), "flag needs an argument: -")
+	boolean := false
+	if m := badValue.FindStringSubmatch(err.Error()); m != nil {
+		boolean, name = m[1] != "", m[2]
+	}
+	if fl := set.Lookup(name); fl != nil {
+		_, takes := flag.UnquoteUsage(fl)
+		switch {
+		case noValue:
+			return out.Usage("--%s has no value: %s", name, takes)
+		case boolean:
+			return out.Usage("--%s takes no value", name)
+		}
+		return out.Usage("--%s has a value cops cannot read: %s", name, takes)
+	}
+	// Parse has taken the flag off its words, but not one it cannot split.
+	at := typed - set.NArg()
+	if strings.HasPrefix(err.Error(), "bad flag syntax") {
+		at++
+	}
+	var names []string
+	set.VisitAll(func(fl *flag.Flag) { names = append(names, "--"+fl.Name) })
+	known := "it takes no flag"
+	if len(names) > 0 {
+		known = "the flags are " + strings.Join(names, ", ")
+	}
+	return out.Usage("unknown flag: word %d after the command, not repeated here as it may be a secret; %s", at, known)
 }
 
 // kinds are the kinds to check out of those the team has, after --only and
@@ -171,7 +210,8 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, co
 			d.Notes = append(d.Notes, noAdvisoryNote(len(kinds) > 1))
 		}
 		if k.Kind == finding.KindDependency && k.Status == engine.StatusFailed {
-			d.Notes = append(d.Notes, "dependency: packages were not checked; cops cannot read the lockfiles here (it reads go.mod, package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock, pom.xml, requirements files of pip, composer.lock and Cargo.lock), or the advisory data is missing or damaged (cops update --data fetches it again), or the time was up")
+			given := f.set.Lookup("advisories") != nil && f.set.Lookup("advisories").Value.String() != ""
+			d.Notes = append(d.Notes, failedDependencyNote(k, given))
 		}
 		if n := k.Counts[engine.CountUnresolved]; k.Kind == finding.KindDependency && n > 0 {
 			d.Notes = append(d.Notes, unresolvedNote(n))
@@ -256,6 +296,49 @@ func (d checkData) text() string {
 		fmt.Fprintf(&b, "not checked (coming soon): %s\n", join(d.ComingSoon))
 	}
 	return b.String()
+}
+
+// failedDependencyNote says why no package was checked, and names the file
+// that is the cause when there is one. given is true when the advisory data is
+// the folder of --advisories. The file name is text from the scanned folder;
+// the text answer cleans it.
+func failedDependencyNote(k engine.KindReport, given bool) string {
+	file := k.File
+	if file == "" {
+		file = "a file cops cannot name"
+	}
+	data, fix := "the advisory data", "run cops update --data to fetch it again"
+	if given {
+		data, fix = "the folder given with --advisories", "give a folder of OSV files"
+	}
+	why := string(k.Reason)
+	switch k.Reason {
+	case engine.ReasonFolder:
+		why = "cops cannot open the folder " + file
+		if k.File == "" {
+			why = "cops cannot open the folder"
+		}
+	case engine.ReasonLockfile:
+		why = "cops cannot read " + file + "; it is damaged, not in the form its package manager writes, or not yours to open"
+	case engine.ReasonNoLockfile:
+		why = "cops does not read " + file + ", or it is empty, or it has no lockfile beside it; cops reads go.mod, package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock, pom.xml, requirements files of pip in UTF-8, composer.lock and Cargo.lock"
+	case engine.ReasonLeftOut:
+		why = file + " is a link or is too large, and there is no other lockfile"
+	case engine.ReasonDataFolder:
+		why = data + " is missing, or is not a folder; " + fix
+	case engine.ReasonDataDamaged:
+		why = "a file of " + data + " is missing or damaged; " + fix
+	case engine.ReasonDataEmpty:
+		why = data + " holds no advisory cops can use; " + fix
+	case engine.ReasonDataOther:
+		why = data + " has nothing for the package manager of " + file + "; " + fix
+		if given {
+			why += " that covers it"
+		}
+	case engine.ReasonTimeout:
+		why = "the time was up; give it more with --timeout"
+	}
+	return "dependency: packages were not checked: " + why
 }
 
 // noAdvisoryNote says what to do when the dependency kind was skipped for

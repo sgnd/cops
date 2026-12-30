@@ -223,6 +223,36 @@ func TestErrorTextIsNeverInTheReport(t *testing.T) {
 	}
 }
 
+// An engine may name a cause of the closed list and the file it stopped at.
+// Any other reason, or a path that is not below the scan root, is dropped,
+// and the kind is failed all the same.
+func TestFailureNamesItsCauseAndFile(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		reason     Reason
+		file       string
+		wantReason Reason
+		wantFile   string
+	}{
+		{"a cause and a file", ReasonLockfile, "web/go.mod", ReasonLockfile, "web/go.mod"},
+		{"a cause alone", ReasonDataEmpty, "", ReasonDataEmpty, ""},
+		{"text that is not in the list", "hunter2", "web/go.mod", ReasonError, ""},
+		{"a reason of the runner", ReasonNotAsked, "", ReasonError, ""},
+		{"a path out of the root", ReasonLockfile, "../hunter2", ReasonLockfile, ""},
+		{"an absolute path", ReasonLockfile, "/hunter2", ReasonLockfile, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newFake("x", finding.KindDependency)
+			e.err = fmt.Errorf("wrapped: %w", &Failure{Err: errors.New("hunter2"), Reason: tt.reason, File: tt.file})
+			rep := run(t, mustNew(t, 1, newFake("a-good", finding.KindDependency), e), only(finding.KindDependency))
+			kr := kindOf(t, rep, finding.KindDependency)
+			if kr.Status != StatusFailed || kr.Reason != tt.wantReason || kr.File != tt.wantFile || !rep.Failed() {
+				t.Errorf("dependency = %s %q %q, want failed %q %q", kr.Status, kr.Reason, kr.File, tt.wantReason, tt.wantFile)
+			}
+		})
+	}
+}
+
 func TestKindWithNoEngineIsFailed(t *testing.T) {
 	rep := run(t, mustNew(t, 1), only(finding.KindCode))
 	kr := kindOf(t, rep, finding.KindCode)

@@ -142,6 +142,16 @@ func TestVersionCommand(t *testing.T) {
 	}
 }
 
+// A word after version is a usage error, as it is after schema.
+func TestVersionTakesNothingAfterIt(t *testing.T) {
+	for _, args := range [][]string{{"version", "hunter2"}, {"version", "--hunter2"}, {"version", "--", "hunter2"}} {
+		r := run(t, true, args...)
+		if e := decode(t, r.stdout); r.code != out.ExitUsage || e.Error == nil || e.Error.Code != "USAGE" || strings.Contains(r.stdout, "hunter2") {
+			t.Errorf("%v: %+v", args, r)
+		}
+	}
+}
+
 // A release build names the version and the commit it was built from; a
 // build with no version stamped says it is a development build.
 func TestVersionNamesTheBuild(t *testing.T) {
@@ -300,6 +310,44 @@ func TestHelpShowsOnlyWhatIsBuilt(t *testing.T) {
 	}
 	if text := run(t, false, "--help").stdout; strings.Contains(text, "credential") || !strings.Contains(text, "cops schema --coming-soon") {
 		t.Errorf("person's help:\n%s", text)
+	}
+}
+
+// Help at the top has a line for every built command, the kinds that --only
+// and --skip take, and what each tier means.
+func TestHelpExplainsCommandsKindsAndTiers(t *testing.T) {
+	text := run(t, false, "--help").stdout
+	for _, l := range Leaves() {
+		if handlers[l.Key] == nil {
+			continue
+		}
+		about := usages[l.Key].about
+		if about == "" {
+			t.Errorf("%s has no line in help", l.Command())
+		}
+		if !slices.ContainsFunc(strings.Split(text, "\n"), func(line string) bool {
+			return strings.HasPrefix(line, "  "+l.Command()+" ") && strings.HasSuffix(line, "  "+about)
+		}) {
+			t.Errorf("help has no line for %s:\n%s", l.Command(), text)
+		}
+	}
+	for tier := TierRead; tier <= TierPerson; tier++ {
+		if tierMeans[tier] == "" || !strings.Contains(text, "  "+tierMeans[tier]+"\n") {
+			t.Errorf("help does not say what the tier %s means:\n%s", tier, text)
+		}
+	}
+	for command, kinds := range map[string]string{"blue check": "secret, dependency, iac, workflow", "red check": "service, web, tls", "red domain discover": "domain"} {
+		if !strings.Contains(text, "  "+kinds+"\n") {
+			t.Errorf("help lacks the kinds of %s, %q:\n%s", command, kinds, text)
+		}
+		for _, f := range help(t, append(strings.Fields(command), "--help")...).Flags {
+			if (f.Name == "--only" || f.Name == "--skip") && !strings.HasSuffix(f.Usage, ": "+kinds) {
+				t.Errorf("%s %s = %q, want it to list %q", command, f.Name, f.Usage, kinds)
+			}
+		}
+	}
+	if text := run(t, false, "blue", "check", "--help").stdout; !strings.Contains(text, "tier: change ("+tierMeans[TierChange]+")\n") {
+		t.Errorf("help of a command does not say what its tier means:\n%s", text)
 	}
 }
 

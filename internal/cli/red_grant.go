@@ -155,12 +155,13 @@ func homeDir() (string, *out.Error) {
 // it. The verb names the command in its errors.
 func targetThenFlags(set *flag.FlagSet, rest []string, verb string) (string, *out.Error) {
 	set.SetOutput(io.Discard)
+	typed := len(rest)
 	rest = trimDashDash(rest)
 	if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
 		return "", out.Usage("give the target first: cops red grant %s HOST", verb)
 	}
 	if err := set.Parse(rest[1:]); err != nil {
-		return "", out.Usage("a flag is not known, or its value is missing or wrong")
+		return "", flagError(set, typed, err)
 	}
 	if set.NArg() > 0 {
 		return "", out.Usage("more than one target; give one")

@@ -37,7 +37,7 @@ type redFlags struct {
 }
 
 func newRedFlags() *redFlags {
-	f := &redFlags{checkFlags: newCheckFlags()}
+	f := &redFlags{checkFlags: newCheckFlags(redKinds)}
 	f.set.StringVar(&f.mode, "mode", modePassive, "how intrusive to be: `MODE` passive (read only) or active (proof-only web checks; needs a grant marked active)")
 	f.set.IntVar(&f.rate, "rate", 0, "the most requests a second an active run may send, up to the ceiling; 0 uses the ceiling")
 	f.set.StringVar(&f.templates, "templates", "", "also run the data-only checks in this `FOLDER` of open-format templates (http, tls, dns and tcp; a code or browser template is refused)")

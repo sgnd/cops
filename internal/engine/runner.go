@@ -131,6 +131,7 @@ type job struct {
 	target    Target
 	status    Status
 	reason    Reason
+	file      string // what the engine stopped at, if it said (Failure)
 	findings  []finding.Finding
 	counts    map[Count]int // set for an engine that returned valid counts
 	installed []string      // the folders passed over as installed, sorted
@@ -266,6 +267,13 @@ func (ru *job) runEngine(parent context.Context) {
 		ru.status, ru.reason = StatusFailed, ReasonNoTarget
 	case o.err != nil:
 		ru.status, ru.reason = StatusFailed, ReasonError
+		var f *Failure
+		if errors.As(o.err, &f) && slices.Contains(causes, f.Reason) {
+			ru.reason = f.Reason
+			if belowRoot(f.File) {
+				ru.file = f.File
+			}
+		}
 	default:
 		fs, ok := ownFindings(o.res.Findings, ru.reg.spec.Name, ru.target.Kinds)
 		if !ok {
@@ -339,7 +347,9 @@ func ownInstalled(in []string) ([]string, bool) {
 // InstalledFolder says whether p may stand in Result.Installed: a clean
 // slash path below the scan root, in UTF-8. An engine leaves out a folder
 // whose name is not, and still counts it.
-func InstalledFolder(p string) bool {
+func InstalledFolder(p string) bool { return belowRoot(p) }
+
+func belowRoot(p string) bool {
 	return utf8.ValidString(p) && p != "" && p != "." && p != ".." && !strings.HasPrefix(p, "../") &&
 		!path.IsAbs(p) && path.Clean(p) == p
 }
@@ -405,7 +415,7 @@ func report(want map[finding.Kind]bool, runs []*job, set *finding.Set) Report {
 		}
 		for _, ru := range runs {
 			if slices.Contains(ru.target.Kinds, k) {
-				er := EngineReport{Name: ru.reg.spec.Name, Status: ru.status, Reason: ru.reason, Counts: map[Count]int{}, Installed: slices.Clone(ru.installed)}
+				er := EngineReport{Name: ru.reg.spec.Name, Status: ru.status, Reason: ru.reason, Counts: map[Count]int{}, Installed: slices.Clone(ru.installed), File: ru.file}
 				for c, n := range ru.counts {
 					er.Counts[c] = n
 					kr.Counts[c] += n
@@ -418,6 +428,10 @@ func report(want map[finding.Kind]bool, runs []*job, set *finding.Set) Report {
 		kr.Installed = slices.Compact(kr.Installed)
 		kr.Installed = kr.Installed[:min(len(kr.Installed), MaxInstalled):min(len(kr.Installed), MaxInstalled)]
 		kr.Status, kr.Reason = worst(kr.Engines)
+		// worst takes the reason of the first engine with that status.
+		if i := slices.IndexFunc(kr.Engines, func(e EngineReport) bool { return e.Status == kr.Status }); i >= 0 {
+			kr.File = kr.Engines[i].File
+		}
 		rep.Kinds = append(rep.Kinds, kr)
 	}
 	return rep

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sgnd/cops/internal/finding"
 	"github.com/sgnd/cops/internal/out"
 )
 
@@ -32,13 +33,47 @@ func isHelp(args []string) bool {
 
 // helpData is what help says, for an agent's envelope. Built is false for
 // a command, or a group of commands, that answers COMING_SOON: help then lists
-// nothing under it.
+// nothing under it. Commands are the next words; About has a line for every
+// built command under them. Tiers is there at the top only.
 type helpData struct {
-	Usage    string     `json:"usage"`
-	Tier     string     `json:"tier,omitempty"`
-	Built    bool       `json:"built"`
-	Commands []string   `json:"commands,omitempty"`
-	Flags    []helpFlag `json:"flags,omitempty"`
+	Usage     string        `json:"usage"`
+	Tier      string        `json:"tier,omitempty"`
+	TierMeans string        `json:"tier_means,omitempty"`
+	Built     bool          `json:"built"`
+	Commands  []string      `json:"commands,omitempty"`
+	About     []helpCommand `json:"about,omitempty"`
+	Tiers     []helpTier    `json:"tiers,omitempty"`
+	Flags     []helpFlag    `json:"flags,omitempty"`
+}
+
+// helpCommand is the line of one built command. Kinds are those its --only
+// and --skip take.
+type helpCommand struct {
+	Command string         `json:"command"`
+	Arg     string         `json:"arg,omitempty"`
+	About   string         `json:"about"`
+	Kinds   []finding.Kind `json:"kinds,omitempty"`
+}
+
+// name is the command as help prints it: with the word it takes.
+func (c helpCommand) name() string {
+	return strings.TrimSpace(c.Command + " " + c.Arg)
+}
+
+// helpTier says what a tier means.
+type helpTier struct {
+	Name  string `json:"name"`
+	Means string `json:"means"`
+}
+
+// tierMeans says what each tier means; a test fails for a tier without.
+var tierMeans = map[Tier]string{
+	TierRead:      "only looks",
+	TierChange:    "can be undone, or touches only what is cops's own",
+	TierProtected: "a change on a protected target; no command has it yet",
+	TierDangerous: "cannot be undone, or removes what others use",
+	TierSafety:    "can change how cops checks, or what it may reach",
+	TierPerson:    "needs a person's yes, at the terminal or saved before; a check of this machine does not",
 }
 
 // helpFlag is one flag of a built command. Value names what the flag takes,
@@ -75,12 +110,17 @@ func (r router) help(args []string) (command string, res Result, err *out.Error)
 	d := helpData{Built: r.shows(at)}
 	if at.leaf != nil {
 		tier, _ := r.tierOf(at.leaf.Key)
-		d.Usage, d.Tier = prefix+" [NAME] [flags]", tier.String()
+		d.Usage, d.Tier, d.TierMeans = prefix+" [NAME] [flags]", tier.String(), tierMeans[tier]
 		if u, ok := usages[at.leaf.Key]; ok && d.Built {
 			d.Usage, d.Flags = u.line(prefix), u.list()
 		}
 	} else {
-		d.Usage, d.Commands = prefix+" <command>", r.shown(at)
+		d.Usage, d.Commands, d.About = prefix+" <command>", r.shown(at), r.about(at)
+		if command == "" {
+			for t := TierRead; t <= TierPerson; t++ {
+				d.Tiers = append(d.Tiers, helpTier{t.String(), tierMeans[t]})
+			}
+		}
 	}
 	return command, Result{Data: d, Text: d.text(command == "")}, nil
 }
@@ -89,29 +129,49 @@ func (d helpData) text(top bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "usage: %s\n", d.Usage)
 	if d.Tier != "" {
-		fmt.Fprintf(&b, "tier: %s\n", d.Tier)
+		fmt.Fprintf(&b, "tier: %s (%s)\n", d.Tier, d.TierMeans)
 	}
 	if !d.Built {
 		b.WriteString("coming soon\n")
 		return b.String()
 	}
-	if len(d.Commands) > 0 {
-		fmt.Fprintf(&b, "\ncommands:\n  %s\n", strings.Join(d.Commands, "\n  "))
-	}
-	if len(d.Flags) > 0 {
-		b.WriteString("\nflags:\n")
-		width := 0
-		for _, f := range d.Flags {
-			width = max(width, len(f.name()))
-		}
-		for _, f := range d.Flags {
-			fmt.Fprintf(&b, "  %-*s  %s\n", width, f.name(), f.Usage)
+	var commands, kinds, tiers, flags [][2]string
+	for _, c := range d.About {
+		commands = append(commands, [2]string{c.name(), c.About})
+		if len(c.Kinds) > 0 {
+			kinds = append(kinds, [2]string{c.Command, join(c.Kinds)})
 		}
 	}
+	for _, t := range d.Tiers {
+		tiers = append(tiers, [2]string{t.Name, t.Means})
+	}
+	for _, f := range d.Flags {
+		flags = append(flags, [2]string{f.name(), f.Usage})
+	}
+	block(&b, "commands", commands)
+	block(&b, "kinds that --only and --skip take", kinds)
+	block(&b, "tiers, which cops schema gives for each command", tiers)
+	block(&b, "flags", flags)
 	if top {
 		b.WriteString("\nCommands that are coming soon are left out; cops schema --coming-soon lists them.\n")
 	}
 	return b.String()
+}
+
+// block writes a heading and its rows, the second column lined up. It writes
+// nothing for no rows.
+func block(b *strings.Builder, heading string, rows [][2]string) {
+	if len(rows) == 0 {
+		return
+	}
+	width := 0
+	for _, r := range rows {
+		width = max(width, len(r[0]))
+	}
+	fmt.Fprintf(b, "\n%s:\n", heading)
+	for _, r := range rows {
+		fmt.Fprintf(b, "  %-*s  %s\n", width, r[0], r[1])
+	}
 }
 
 // built says whether code stands behind the leaf. Every other leaf answers
@@ -141,27 +201,52 @@ func (r router) shown(n *node) []string {
 	return ws
 }
 
-// usage says how a built command is called: the word it takes after its
-// name, and its flags. The flags come from the set the command parses, so
-// help and the command cannot differ.
+// about returns the line of every built command at n or under it, in table
+// order.
+func (r router) about(n *node) []helpCommand {
+	if n.leaf != nil {
+		if !r.built(*n.leaf) {
+			return nil
+		}
+		u := usages[n.leaf.Key]
+		return []helpCommand{{n.leaf.Command(), u.arg, u.about, u.kinds}}
+	}
+	var cs []helpCommand
+	for _, w := range n.order {
+		cs = append(cs, r.about(n.kids[w])...)
+	}
+	return cs
+}
+
+// usage says what a built command does and how it is called: the word it
+// takes after its name, the kinds it checks, and its flags. The flags come
+// from the set the command parses, so help and the command cannot differ.
 type usage struct {
+	about string               // one line
 	arg   string               // such as "[FOLDER]" or "HOST"; empty when it takes none
+	kinds []finding.Kind       // what --only and --skip take; nil when it has neither
 	flags func() *flag.FlagSet // nil when it takes no flag
 }
 
 // usages has a row for every built command; a test fails for one without.
 var usages = map[Key]usage{
-	{Verb: "version"}:                {},
-	{Verb: "schema"}:                 {flags: func() *flag.FlagSet { return newSchemaFlags().set }},
-	{Verb: "update"}:                 {flags: func() *flag.FlagSet { return newUpdateFlags().set }},
-	{Scope: TeamBlue, Verb: "check"}: {"[FOLDER]", func() *flag.FlagSet { return newBlueFlags().set }},
-	{Scope: TeamRed, Verb: "check"}:  {"HOST", func() *flag.FlagSet { return newRedFlags().set }},
+	{Verb: "version"}: {about: "print the version and the commit it was built from"},
+	{Verb: "schema"}: {about: "list the commands that work, each with its tier",
+		flags: func() *flag.FlagSet { return newSchemaFlags().set }},
+	{Verb: "update"}: {about: "with --data, fetch the public advisory data that packages are looked up in",
+		flags: func() *flag.FlagSet { return newUpdateFlags().set }},
+	{Scope: TeamBlue, Verb: "check"}: {about: "check a folder, this one by default, for secrets, vulnerable packages and unsafe settings",
+		arg: "[FOLDER]", kinds: blueKinds, flags: func() *flag.FlagSet { return newBlueFlags().set }},
+	{Scope: TeamRed, Verb: "check"}: {about: "look at a host from the outside: open services, web headers and TLS",
+		arg: "HOST", kinds: redKinds, flags: func() *flag.FlagSet { return newRedFlags().set }},
 
-	{Scope: "grant", Verb: "add"}:    {"HOST", func() *flag.FlagSet { return newGrantAddFlags().set }},
-	{Scope: "grant", Verb: "list"}:   {},
-	{Scope: "grant", Verb: "remove"}: {arg: "HOST"},
+	{Scope: "grant", Verb: "add"}: {about: "save a permission to test a host",
+		arg: "HOST", flags: func() *flag.FlagSet { return newGrantAddFlags().set }},
+	{Scope: "grant", Verb: "list"}:   {about: "list the saved permissions"},
+	{Scope: "grant", Verb: "remove"}: {about: "delete the saved permission for a host", arg: "HOST"},
 
-	{Scope: "domain", Verb: "discover"}: {"HOST", func() *flag.FlagSet { return newCheckFlags().set }},
+	{Scope: "domain", Verb: "discover"}: {about: "map the hosts a domain exposes",
+		arg: "HOST", kinds: discoverKinds, flags: func() *flag.FlagSet { return newCheckFlags(discoverKinds).set }},
 }
 
 func (u usage) line(prefix string) string {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/engine/exposure"
 	"github.com/sgnd/cops/internal/engine/template"
 	"github.com/sgnd/cops/internal/finding"
@@ -172,6 +173,92 @@ func TestCheckUsageErrors(t *testing.T) {
 	r := run(t, true, "blue", "check", filepath.Join(t.TempDir(), typed))
 	if r.code != out.ExitNotFound || strings.Contains(r.stdout, typed) {
 		t.Errorf("missing folder: %+v", r)
+	}
+}
+
+// A flag error names the flag and what is wrong with it. A flag that is not
+// known, and a value, are not repeated: the word is counted instead.
+func TestFlagErrorsNameTheFlagAndTheFault(t *testing.T) {
+	const typed = "hunter2hunter2"
+	for _, tt := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"blue", "check", "--" + typed}, "unknown flag: word 1 after the command, not repeated here as it may be a secret; the flags are --advisories, --history, --only, --skip, --timeout"},
+		{[]string{"blue", "check", ".", "--history", "--" + typed, "x"}, "unknown flag: word 3 "},
+		{[]string{"blue", "check", "---" + typed}, "unknown flag: word 1 "},
+		{[]string{"blue", "check", "--skip"}, "--skip has no value: leave these KINDS out"},
+		{[]string{"blue", "check", "--timeout", typed}, "--timeout has a value cops cannot read: give each engine at most this DURATION, such as 90s or 5m"},
+		{[]string{"blue", "check", "--timeout=\"" + typed + "\" for flag -only: "}, "--timeout has a value cops cannot read"},
+		{[]string{"blue", "check", "--history=" + typed}, "--history takes no value"},
+		{[]string{"red", "check", "localhost", "--rate", typed}, "--rate has a value cops cannot read"},
+		{[]string{"red", "grant", "add", "example.com", "--" + typed}, "unknown flag: word 2 after the command, not repeated here as it may be a secret; the flags are --active, --ref, --scope, --until"},
+		{[]string{"red", "grant", "add", "example.com", "--until"}, "--until has no value"},
+		{[]string{"red", "grant", "remove", "example.com", "--" + typed}, "it takes no flag"},
+		{[]string{"update", "--timeout", typed}, "--timeout has a value cops cannot read"},
+		{[]string{"update", "--data", typed}, "update takes only flags"},
+		{[]string{"update", "--data", "--timeout", "0s"}, "--timeout is not above zero"},
+		{[]string{"schema", "--" + typed}, "the flags are --coming-soon"},
+		{[]string{"schema", typed}, "schema takes only a flag: --coming-soon"},
+	} {
+		r := run(t, true, tt.args...)
+		e := decode(t, r.stdout)
+		if r.code != out.ExitUsage || e.Error == nil || e.Error.Code != "USAGE" || !strings.Contains(e.Error.Message, tt.want) {
+			t.Errorf("%v: %+v, want the message %q", tt.args, r, tt.want)
+		}
+		if strings.Contains(r.stdout+r.stderr, typed) {
+			t.Errorf("%v: the typed word is echoed", tt.args)
+		}
+	}
+}
+
+// A package check that failed names the file or the cause, and still fails
+// the gate.
+func TestAFailedDependencyCheckNamesTheCause(t *testing.T) {
+	const mod = "module m\n\ngo 1.21\n\nrequire example.com/x v0.9.0\n"
+	for _, tt := range []struct {
+		name   string
+		files  map[string]string
+		flags  []string
+		reason string
+		note   string
+	}{
+		{"a broken lockfile", map[string]string{"web/package-lock.json": "{"}, []string{"--advisories", advisories(t)},
+			"a lockfile could not be read", "cops cannot read web/package-lock.json"},
+		{"a lockfile that is not read yet", map[string]string{"poetry.lock": "x"}, []string{"--advisories", advisories(t)},
+			"no lockfile that cops reads was found, only other package files", "cops does not read poetry.lock, or it is empty, or it has no lockfile beside it; cops reads go.mod, package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock, pom.xml, requirements files of pip in UTF-8, composer.lock and Cargo.lock"},
+		{"a missing folder", map[string]string{"go.mod": mod}, []string{"--advisories", filepath.Join(t.TempDir(), "missing")},
+			"the advisory folder is missing, or is not a folder", "the folder given with --advisories is missing"},
+		{"an empty folder", map[string]string{"go.mod": mod}, []string{"--advisories", t.TempDir()},
+			"the advisory data holds no advisory cops can use", "the folder given with --advisories holds no advisory"},
+		{"no data for the package manager", map[string]string{"requirements.txt": "flask==1.0\n"}, []string{"--advisories", advisories(t)},
+			"the advisory data has nothing for a package manager used here", "nothing for the package manager of requirements.txt"},
+		{"the time limit", map[string]string{"go.mod": mod}, []string{"--advisories", advisories(t), "--timeout", "1ns"},
+			"the engine ran past its timeout", "the time was up; give it more with --timeout"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			args := append([]string{"blue", "check", tree(t, tt.files), "--only", "dependency"}, tt.flags...)
+			code, a, stdout := check(t, args...)
+			if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-failed"}) {
+				t.Errorf("exit %d, gate %+v", code, a.Gate)
+			}
+			if len(a.Kinds) != 1 || a.Kinds[0].Status != "failed" || a.Kinds[0].Reason != tt.reason || !strings.Contains(stdout, tt.note) {
+				t.Errorf("want the reason %q and the note %q: %s", tt.reason, tt.note, stdout)
+			}
+			// The hint to fetch data does not fit a folder the person gave.
+			if strings.Contains(stdout, "cops update --data") {
+				t.Errorf("the answer names cops update --data: %s", stdout)
+			}
+		})
+	}
+}
+
+// The name of a file is text from the scanned folder: it cannot steer the
+// terminal from a note.
+func TestTheNoteOnAFailedCheckIsCleaned(t *testing.T) {
+	note := failedDependencyNote(engine.KindReport{Reason: engine.ReasonLockfile, File: "a\x1b[2J/go.mod"}, false)
+	if text := (checkData{Notes: []string{note}}).text(); strings.Contains(text, "\x1b") || !strings.Contains(text, "a?[2J/go.mod") {
+		t.Errorf("text = %q", text)
 	}
 }
 
