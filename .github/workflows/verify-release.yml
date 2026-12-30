@@ -5,9 +5,10 @@ name: verify-release
 # its build provenance against release.yml; a changed copy of an archive must
 # fail both. Then the archive is installed by the documented line on a clean
 # Linux, macOS and Windows runner, run, and `cops version` must report the
-# tag. Run it by hand after a release is published (Actions, verify-release,
-# with the tag, such as v1.0.0), green before the site pin or the install
-# script's newest line moves.
+# tag. Last, the release before it is installed over it, and must still work
+# with the key the newer one left in the home folder. Run it by hand after a
+# release is published (Actions, verify-release, with the tag, such as
+# v1.0.0), green before the site pin or the install script's newest line moves.
 
 on:
   workflow_dispatch:
@@ -27,6 +28,8 @@ jobs:
     permissions:
       contents: read
       attestations: read
+    outputs:
+      previous: ${{ steps.previous.outputs.tag }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -68,6 +71,29 @@ jobs:
           echo "ok: the sum check refused the changed file"
           if gh attestation verify "$(basename "$archive")" --repo "$GH_REPO" --signer-workflow "$SIGNER"; then echo "::error::the attestation passed a changed file"; exit 1; fi
           echo "ok: the attestation refused the changed file"
+      # The release a person goes back to: the newest published one with a
+      # lower version than the tag. A release candidate counts only while no
+      # stable release is below the tag. The order is by version, not by date.
+      - name: Find the release before this one
+        id: previous
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft | not) | .tag_name' >published.txt
+          previous=$(jq -Rnr --arg tag "$TAG" '
+            def version: capture("^v(?<a>[0-9]+)\\.(?<b>[0-9]+)\\.(?<c>[0-9]+)(-rc\\.(?<rc>[0-9]+))?$")
+              | [(.a, .b, .c | tonumber), (if .rc then 0 else 1 end), (.rc // "0" | tonumber)];
+            [inputs | . as $name | version | select(. < ($tag | version)) | {name: $name, version: .}]
+            | (map(select(.version[3] == 1)) as $stable | if $stable == [] then . else $stable end)
+            | max_by(.version).name // ""' published.txt)
+          echo "tag=$previous" >>"$GITHUB_OUTPUT"
+          if [ -n "$previous" ]; then
+            echo "Rollback check: from $TAG back to $previous" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::no release before $TAG: the rollback was NOT checked"
+            echo "Rollback check: NOT done, there is no release before $TAG" >>"$GITHUB_STEP_SUMMARY"
+          fi
 
   # Installs the release by the documented line on a clean machine of each
   # system and checks `cops version` reports the tag and the commit.
@@ -109,3 +135,94 @@ jobs:
           }
         env:
           GH_TOKEN: ${{ github.token }}
+
+  # Goes back to the release before, as a person would: the tag is installed
+  # in an empty home folder and makes its key there, then the older release is
+  # installed over it. The older one must read that key and give the same
+  # made-up secret the same ID. Skipped, not passed, when no release is before
+  # the tag. Not covered: saved permissions (grants.json, which only a person at
+  # a terminal can write) and downloaded advisory data.
+  rollback:
+    needs: verify
+    if: needs.verify.outputs.previous != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, os: linux }
+          - { runner: macos-latest, os: macos }
+          - { runner: windows-latest, os: windows }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    permissions: {} # downloads public releases and runs the binaries; no token
+    env:
+      TAG: ${{ inputs.tag }}
+      PREVIOUS: ${{ needs.verify.outputs.previous }}
+    steps:
+      - name: Install the release, go back to the one before, compare
+        shell: bash
+        run: |
+          echo "Going back from $TAG to $PREVIOUS"
+          work=$(mktemp -d)
+          cd "$work"
+
+          # use_home DIR: the home folder of what runs next, new and empty
+          use_home() {
+            mkdir "$1"
+            export HOME="$1"
+            if [ "$RUNNER_OS" = Windows ]; then USERPROFILE=$(cygpath -w "$1"); export USERPROFILE; fi
+          }
+
+          # install_cops TAG: the documented way of each system. Linux and
+          # macOS: the install script of the release being checked, which checks
+          # the SHA-256. Windows: the zip, checked here, and cops.exe replaced.
+          install_cops() {
+            if [ "$RUNNER_OS" = Windows ]; then
+              mkdir "dl-$1"
+              for f in cops_windows_amd64.zip checksums.txt; do
+                curl --proto '=https' --tlsv1.2 -fsSL -o "dl-$1/$f" "https://github.com/${GITHUB_REPOSITORY}/releases/download/$1/$f"
+              done
+              (cd "dl-$1" && sha256sum -c --strict --ignore-missing checksums.txt)
+              # the runner's bash has no unzip; -Force replaces the newer cops.exe
+              pwsh -NoProfile -Command "\$ErrorActionPreference = 'Stop'; Expand-Archive -Force -Path 'dl-$1/cops_windows_amd64.zip' -DestinationPath bin"
+              cops="$work/bin/cops.exe"
+            else
+              curl --proto '=https' --tlsv1.2 -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${TAG}/install.sh" | COPS_VERSION="$1" sh
+              cops="$HOME/.local/bin/cops"
+            fi
+            "$cops" version >version.json
+            cat version.json
+            jq -e --arg v "$1" '.ok and .data.version == $v' version.json
+          }
+
+          # find_secret FILE: checks the fixture and writes the ID of its one
+          # finding to FILE. Exit 9 is the failed gate a found secret gives.
+          find_secret() {
+            code=0
+            "$cops" blue check fixture --only secret >check.json || code=$?
+            cat check.json
+            [ "$code" -eq 9 ] || { echo "::error::the check ended with $code, want 9 (a secret was found)"; exit 1; }
+            jq -er '.data.findings | select(length == 1) | .[0] | select(.rule == "aws-access-key-id") | .id' check.json >"$1"
+          }
+
+          # a made-up key, put together here so no file of the repository holds it
+          mkdir fixture
+          printf 'id = "%s%s"\n' AKIA FAKEFAKEFAKEFAKE >fixture/config.txt
+
+          use_home "$work/home"
+          install_cops "$TAG"
+          find_secret new.id
+          cp "$HOME/.cops/secret-id.key" new.key
+
+          install_cops "$PREVIOUS"
+          find_secret old.id
+          cmp new.key "$HOME/.cops/secret-id.key" || { echo "::error::$PREVIOUS changed the key $TAG made"; exit 1; }
+          cmp new.id old.id || { echo "::error::$PREVIOUS gives the same secret another ID than $TAG"; exit 1; }
+
+          # the same older program with a key of its own gives another ID, so
+          # the match above comes from reading the key that was there
+          use_home "$work/other-home"
+          find_secret other.id
+          if cmp -s old.id other.id; then echo "::error::the ID does not depend on the key, so this check proves nothing"; exit 1; fi
+
+          echo "ok: $PREVIOUS works with the key $TAG left, and the finding keeps its ID" | tee -a "$GITHUB_STEP_SUMMARY"
