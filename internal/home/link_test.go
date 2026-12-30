@@ -27,7 +27,7 @@ func TestSecretKeyRefusesALink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SecretKey(dir); err == nil {
+	if _, _, err := SecretKey(dir); err == nil {
 		t.Error("followed the link")
 	}
 }

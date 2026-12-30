@@ -80,8 +80,10 @@ const Name = "exposure"
 const (
 	dialTimeout  = 3 * time.Second
 	probeTimeout = 5 * time.Second // the request and its answer
-	maxAddresses = 8               // addresses of one name that are looked at
 )
+
+// MaxAddresses is how many addresses of one name are looked at.
+const MaxAddresses = 8
 
 // The scan's errors. They are fixed text: no host, no answer.
 var (
@@ -164,9 +166,9 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 		}
 	}
 	counts := map[engine.Count]int{}
-	if n := len(addrs) - maxAddresses; n > 0 {
+	if n := len(addrs) - MaxAddresses; n > 0 {
 		counts[engine.CountCapped] = n
-		addrs = addrs[:maxAddresses]
+		addrs = addrs[:MaxAddresses]
 	}
 	// The egress scope of this run. Every dial goes through the shared egress
 	// guard, so a probe can reach only an address the scope allows, whatever

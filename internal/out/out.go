@@ -30,6 +30,7 @@ const (
 // Contract is the version of the output contract: the envelope, field
 // names, error codes and exit codes. Within one contract fields and codes
 // are only added, never renamed or removed; a breaking change raises it.
+// Before v1.0.0 a field may be removed, and the release notes name it.
 const Contract = 1
 
 // UsageHint is the hint of a usage error that gives none of its own.

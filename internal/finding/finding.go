@@ -18,7 +18,9 @@ import (
 // Finding is one problem a check reported, de-duplicated across engines.
 // The JSON field names are the output contract. "locations" is a list: the
 // same problem can be in several places (the same secret on two lines of a
-// file), and each place is shown.
+// file), and each place is shown. CVE, CWE, EPSS, FirstSeen, LastSeen and OWASP
+// are left out of the JSON when they are not known, and EPSS also when it is
+// 0; a zero elsewhere is a real count and stays.
 type Finding struct {
 	ID         string     `json:"id"`
 	Kind       Kind       `json:"kind"`
@@ -26,18 +28,18 @@ type Finding struct {
 	Severity   Severity   `json:"severity"`
 	Confidence Confidence `json:"confidence"`
 	Engines    []string   `json:"engines"`
-	CVE        string     `json:"cve"`
-	CWE        string     `json:"cwe"`
+	CVE        string     `json:"cve,omitempty"`
+	CWE        string     `json:"cwe,omitempty"`
 	Locations  []Location `json:"locations"`
 	Title      string     `json:"title"`
 	Fix        string     `json:"fix"`
 	Reachable  Reachable  `json:"reachable"`
-	EPSS       float64    `json:"epss"` // probability of exploitation, 0 to 1
-	KEV        bool       `json:"kev"`  // in the known exploited vulnerabilities list
+	EPSS       float64    `json:"epss,omitempty"` // probability of exploitation, 0 to 1; 0 is not known, or 0
+	KEV        bool       `json:"kev"`            // in the known exploited vulnerabilities list
 	Status     Status     `json:"status"`
-	FirstSeen  time.Time  `json:"first_seen"`
-	LastSeen   time.Time  `json:"last_seen"`
-	OWASP      string     `json:"owasp"`
+	FirstSeen  time.Time  `json:"first_seen,omitzero"`
+	LastSeen   time.Time  `json:"last_seen,omitzero"`
+	OWASP      string     `json:"owasp,omitempty"`
 	// MoreLocations counts the places past MaxLocations that are not
 	// listed; zero when every place is listed.
 	MoreLocations int `json:"more_locations"`

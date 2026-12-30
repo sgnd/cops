@@ -30,20 +30,27 @@ func Dir() (string, error) {
 	return filepath.Join(h, ".cops"), nil
 }
 
+// KeyPath is where SecretKey keeps the key in dir.
+func KeyPath(dir string) string { return filepath.Join(dir, keyFile) }
+
 // SecretKey reads the key for the fingerprints of found secrets from dir,
-// and makes it on the first call. A key file that is damaged, or that other
+// and makes it on the first call; made says that this call made it, so the
+// caller can tell the person. A key file that is damaged, or that other
 // users can read, is an error: a new key in its place would quietly change
 // every ID.
-func SecretKey(dir string) (finding.SecretKey, error) {
-	p := filepath.Join(dir, keyFile)
-	k, err := readKey(p)
+func SecretKey(dir string) (k finding.SecretKey, made bool, err error) {
+	p := KeyPath(dir)
+	k, err = readKey(p)
 	if !errors.Is(err, fs.ErrNotExist) {
-		return k, err
+		return k, false, err
 	}
-	if err := makeKey(dir, p); err != nil && !errors.Is(err, fs.ErrExist) {
-		return finding.SecretKey{}, errors.New("the key file cannot be made in the cops folder")
+	err = makeKey(dir, p)
+	if err != nil && !errors.Is(err, fs.ErrExist) {
+		return finding.SecretKey{}, false, errors.New("the key file cannot be made in the cops folder")
 	}
-	return readKey(p) // the file's own, also when another run made it first
+	made = err == nil
+	k, err = readKey(p) // the file's own, also when another run made it first
+	return k, made, err
 }
 
 func readKey(p string) (k finding.SecretKey, err error) {
