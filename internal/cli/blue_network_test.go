@@ -6,7 +6,7 @@ import (
 	"go/build"
 	"go/parser"
 	"go/token"
-	"go/types"
+	gotypes "go/types"
 	"os/exec"
 	"path"
 	"path/filepath"
