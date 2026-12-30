@@ -1,7 +1,8 @@
 # The field names and JSON types of the answer of cops blue check, one per
 # line: a path, then its type. [] is an element of a list, * a key of a map.
 # A run must have every line; it may have more. Only cve, cwe, epss, first_seen,
-# last_seen and owasp of a finding are left out when they are not known. A field is only added:
+# last_seen and owasp of a finding are left out when they are not known;
+# no epss means not known, or 0. A field is only added:
 # a line here is changed or removed only for a new major version.
 ok bool
 command string

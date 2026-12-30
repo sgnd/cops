@@ -26,7 +26,7 @@ Two tests hold budgets, in `cmd/cops/budget_test.go`. `cops version` must start 
 - No real secrets, tokens or customer data in code, tests or issues. Test secrets are fake and clearly marked.
 - Plain words, short sentences in docs and commit messages.
 - A commit subject and a pull request title start with the area they change, in lower case, then a colon and a space, such as `docs: add the public roadmap`.
-- The output contract changes only by adding. What README.md names under "What v1.0.0 keeps stable" (commands, flags, JSON fields, exit codes and names) is pinned by tests: `internal/cli/contract_test.go` with the lists in `internal/cli/testdata`, and the tests of the gate rules, the count names, the fields of a place and the exit codes. Do not edit such a test to pass a rename or a removal: that change waits for a new major version.
+- The output contract changes only by adding. What README.md names under "What v1.0.0 keeps stable" (commands, flags, JSON fields, exit codes and names) is pinned by tests: `internal/cli/contract_test.go` with the lists in `internal/cli/testdata`, and the tests of the gate rules, the count names, the fields of a place and the exit codes. Do not edit such a test to pass a rename or a removal: that change waits for a new major version. Before v1.0.0 a field may be removed, and the release notes name it.
 - A command with no code behind it stays in the command table and answers `COMING_SOON`; help and `cops schema` leave it out until it is built.
 
 ## Adding a dependency

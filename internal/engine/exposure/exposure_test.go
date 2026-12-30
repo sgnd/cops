@@ -409,11 +409,11 @@ func TestALostPortKeepsTheOtherFindings(t *testing.T) {
 
 func TestAddressesOverTheCapAreCounted(t *testing.T) {
 	var addrs []string
-	for i := range maxAddresses + 2 {
+	for i := range MaxAddresses + 2 {
 		addrs = append(addrs, "203.0.113."+strconv.Itoa(i+1))
 	}
 	res := runWith(t, addrs, func(context.Context, string, string) (net.Conn, error) { return nil, connRefused })
-	if res.Counts[engine.CountCapped] != 2 || res.Counts[engine.CountRequests] != maxAddresses*len(probes) {
+	if res.Counts[engine.CountCapped] != 2 || res.Counts[engine.CountRequests] != MaxAddresses*len(probes) {
 		t.Errorf("counts = %v", res.Counts)
 	}
 }

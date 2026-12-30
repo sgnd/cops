@@ -19,8 +19,8 @@ import (
 // The JSON field names are the output contract. "locations" is a list: the
 // same problem can be in several places (the same secret on two lines of a
 // file), and each place is shown. CVE, CWE, EPSS, FirstSeen, LastSeen and OWASP
-// are left out of the JSON when they are not known; a zero elsewhere is a
-// real count and stays.
+// are left out of the JSON when they are not known, and EPSS also when it is
+// 0; a zero elsewhere is a real count and stays.
 type Finding struct {
 	ID         string     `json:"id"`
 	Kind       Kind       `json:"kind"`
@@ -34,7 +34,7 @@ type Finding struct {
 	Title      string     `json:"title"`
 	Fix        string     `json:"fix"`
 	Reachable  Reachable  `json:"reachable"`
-	EPSS       float64    `json:"epss,omitempty"` // probability of exploitation, 0 to 1; 0 is not known
+	EPSS       float64    `json:"epss,omitempty"` // probability of exploitation, 0 to 1; 0 is not known, or 0
 	KEV        bool       `json:"kev"`            // in the known exploited vulnerabilities list
 	Status     Status     `json:"status"`
 	FirstSeen  time.Time  `json:"first_seen,omitzero"`

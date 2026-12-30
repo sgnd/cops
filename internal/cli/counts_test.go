@@ -32,6 +32,19 @@ func TestBlueCheckExplainsItsCounts(t *testing.T) {
 	}
 }
 
+// One rule may let a value through and another report it, so the note does
+// not say that an allowed value is no finding.
+func TestAnAllowedValueCanStillBeAFinding(t *testing.T) {
+	phrase := strings.Join([]string{"Fake", "quiet", "river", "lantern", "hollow"}, "_") // made up
+	_, a, stdout := check(t, "blue", "check", tree(t, map[string]string{"app.env": "DB_PASSWORD=" + phrase + "\n"}), "--only", "secret")
+	if len(a.Findings) != 1 || a.Findings[0].Rule != "generic-passphrase" || !strings.Contains(stdout, `"allowed":1`) {
+		t.Fatalf("want one finding by generic-passphrase and one allowed: %s", stdout)
+	}
+	if !strings.Contains(stdout, "that rule does not report it, but another rule still may") {
+		t.Errorf("the note does not say that another rule may report it: %s", stdout)
+	}
+}
+
 // The red check names every port it asked.
 func TestRedCheckNamesThePortsItAsked(t *testing.T) {
 	var ports []string
@@ -61,18 +74,26 @@ func TestCountNotesOfARedCheck(t *testing.T) {
 	}
 	n := len(exposure.Ports())
 	one, two := countNotes([]engine.KindReport{kind(finding.KindService, exposure.Name, n)}), countNotes([]engine.KindReport{kind(finding.KindService, exposure.Name, 2*n)})
-	if len(one) != 1 || !strings.HasPrefix(one[0], "service: "+strconv.Itoa(n)+" connections to ") || strings.Contains(one[0], "every address") {
+	if len(one) != 1 || !strings.HasPrefix(one[0], "service: tried "+strconv.Itoa(n)+" connections to ") || strings.Contains(one[0], "every address") {
 		t.Errorf("one address: %q", one)
 	}
-	if len(two) != 1 || !strings.HasPrefix(two[0], "service: "+strconv.Itoa(2*n)+" connections to ") || !strings.Contains(two[0], "every address") {
+	if len(two) != 1 || !strings.HasPrefix(two[0], "service: tried "+strconv.Itoa(2*n)+" connections to ") || !strings.Contains(two[0], "every address") {
 		t.Errorf("two addresses: %q", two)
 	}
 	got := countNotes([]engine.KindReport{kind(finding.KindWeb, web.Name, 1)})
-	if !slices.Equal(got, []string{"web: 1 connection to port 443"}) {
+	if !slices.Equal(got, []string{"web: tried 1 connection to port 443"}) {
 		t.Errorf("web alone: %q", got)
 	}
 	got = countNotes([]engine.KindReport{kind(finding.KindWeb, web.Name, 4), kind(finding.KindTLS, web.Name, 4)})
-	if len(got) != 1 || !strings.HasPrefix(got[0], "web, tls: 4 connections to port 443; one check does both") {
+	// The line of each kind shows 9 here, with the template's requests.
+	if !slices.Equal(got, []string{"web, tls: tried 4 connections to port 443; one check does both kinds, so each count includes this"}) {
 		t.Errorf("web and tls: %q", got)
+	}
+	// An address outside the permission is counted and never reached.
+	for _, k := range []engine.KindReport{kind(finding.KindService, exposure.Name, n), kind(finding.KindWeb, web.Name, 1)} {
+		k.Engines[0].Counts[engine.CountNotSeen] = 1
+		if got := countNotes([]engine.KindReport{k}); len(got) != 1 || !strings.Contains(got[0], "outside the permission is counted here, but is not made") {
+			t.Errorf("%s, not seen: %q", k.Kind, got)
+		}
 	}
 }
