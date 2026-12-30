@@ -40,6 +40,25 @@ jobs:
           jq '{error, gate: .data.gate, kinds: [.data.kinds[]? | {kind, status, reason, counts}], findings: [.data.findings[]? | {rule, severity, locations}]}' "$RUNNER_TEMP/own-check.json"
           [ "$status" -eq 0 ]
           jq -e '.ok and .data.gate.passed and (.data.findings | length) == 0' "$RUNNER_TEMP/own-check.json"
+      # The program make gate built, run on fixtures as a user runs it. A step
+      # of this job and not a job of its own: gate is the required check. The
+      # sysctl lets its listener watch port 443 without running as root.
+      - name: End to end (the built program through each workflow)
+        timeout-minutes: 5
+        run: |
+          sudo sysctl -q -w net.ipv4.ip_unprivileged_port_start=443
+          .github/scripts/built-binary-e2e.sh bin/cops
+      # The same checks must fail for a program that does nothing and exits 0.
+      - name: End to end (the checks can fail)
+        timeout-minutes: 5
+        run: |
+          if .github/scripts/built-binary-e2e.sh /bin/true >e2e.out; then
+            echo "::error::the end-to-end checks passed for a program that does nothing"
+            exit 1
+          fi
+          tail -n 1 e2e.out
+          grep -q '^FAIL  version$' e2e.out
+          rm e2e.out
       - name: Budget (size of each release archive)
         run: make budget
 
