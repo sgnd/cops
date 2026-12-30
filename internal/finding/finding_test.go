@@ -37,6 +37,7 @@ func TestKindsAreTheClosedList(t *testing.T) {
 
 func TestFindingJSONFields(t *testing.T) {
 	f := sample(t, "a")
+	f.CVE, f.CWE, f.EPSS, f.OWASP = "CVE-2099-0001", "CWE-79", 0.5, "A03:2021"
 	b, err := json.Marshal(f)
 	if err != nil {
 		t.Fatal(err)
@@ -68,6 +69,29 @@ func TestFindingJSONFields(t *testing.T) {
 	f.Reachable = ReachableUnknown // empty is written as unknown
 	if !reflect.DeepEqual(back, f) {
 		t.Errorf("round trip = %+v, want %+v", back, f)
+	}
+}
+
+// What is not known is left out, never written as an empty text or a date in
+// the year 1. A real zero and a plain false stay.
+func TestFindingJSONLeavesOutWhatIsNotKnown(t *testing.T) {
+	f := sample(t, "a")
+	f.FirstSeen, f.LastSeen = time.Time{}, time.Time{}
+	b, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"cve", "cwe", "epss", "first_seen", "last_seen", "owasp"} {
+		if v, ok := m[k]; ok {
+			t.Errorf("%s is written as %v, want it left out", k, v)
+		}
+	}
+	if m["more_locations"] != 0.0 || m["kev"] != false {
+		t.Errorf("more_locations = %v, kev = %v; want 0 and false", m["more_locations"], m["kev"])
 	}
 }
 

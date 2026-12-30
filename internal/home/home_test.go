@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sgnd/cops/internal/finding"
@@ -14,11 +15,15 @@ func TestSecretKeyIsMadeOnceAndKept(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "cops")
 	var wg sync.WaitGroup
 	keys := make([]finding.SecretKey, 8)
+	var made atomic.Int32
 	for i := range keys {
 		wg.Go(func() {
-			k, err := SecretKey(dir)
+			k, m, err := SecretKey(dir)
 			if err != nil {
 				t.Error(err)
+			}
+			if m {
+				made.Add(1)
 			}
 			keys[i] = k
 		})
@@ -28,6 +33,10 @@ func TestSecretKeyIsMadeOnceAndKept(t *testing.T) {
 		if k != keys[0] || k == (finding.SecretKey{}) {
 			t.Fatal("runs at once did not end with one set key")
 		}
+	}
+	// Only the run whose file it is says so, and no later one.
+	if _, again, err := SecretKey(dir); err != nil || again || made.Load() != 1 {
+		t.Errorf("%d runs at once said they made the key, a later one %v (%v); want 1 and false", made.Load(), again, err)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 1 {
@@ -58,7 +67,7 @@ func TestSecretKeyRefusesABadFile(t *testing.T) {
 			if err := os.WriteFile(p, c.content, c.mode); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := SecretKey(dir); err == nil {
+			if _, _, err := SecretKey(dir); err == nil {
 				t.Error("took the file")
 			}
 			if b, err := os.ReadFile(p); err != nil || string(b) != string(c.content) {

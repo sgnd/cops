@@ -16,6 +16,8 @@ The gate runs gofmt, `go vet`, the tests with the race detector, the build, and 
 
 A release does not run the macOS tests again: it reads them from the CI run on main of the tagged commit (`.github/scripts/macos-ci-passed.sh`) and stops unless `test (macos-15-intel)` passed there. Tag a commit only after its CI run on main is green. When a release stops, fix the cause (rerun CI on main, or wait for a runner) and use "Re-run failed jobs" on the release run. Once the build job has passed it does not run again, so the rerun tests and publishes the archives it built. "Re-run all jobs" would build them again.
 
+The `secret-scan` workflow reads the new commits of every pull request, push to main and `v*` tag for secrets. It runs a pinned gitleaks in CI only; cops itself never runs it. A finding fails the job, and the log names the rule, the file, the line and the commit, never the secret. Rotate a real secret at once: it is already on GitHub when the job fails. The scan reads each commit, so a later commit that removes the line does not clear the finding: open a new pull request from a branch without that commit. A made-up secret in a test needs a `gitleaks:allow` comment on its line in the commit that adds it. Do not add a gitleaks configuration file to the repository.
+
 Two tests hold budgets, in `cmd/cops/budget_test.go`. `cops version` must start within a bound; it runs with the other tests, and `go test -short` skips it. Each release archive must stay under a size bound; that test needs the archives, so it runs only with `make budget`, which builds them with `make dist` and sets `COPS_DIST` to their folder. CI runs `make budget` too. A change that breaks a budget moves the bound in the same pull request, with the new measurement and the reason.
 
 ## Rules
@@ -26,7 +28,7 @@ Two tests hold budgets, in `cmd/cops/budget_test.go`. `cops version` must start 
 - No real secrets, tokens or customer data in code, tests or issues. Test secrets are fake and clearly marked.
 - Plain words, short sentences in docs and commit messages.
 - A commit subject and a pull request title start with the area they change, in lower case, then a colon and a space, such as `docs: add the public roadmap`.
-- The output contract changes only by adding. What README.md names under "What v1.0.0 keeps stable" (commands, flags, JSON fields, exit codes and names) is pinned by tests: `internal/cli/contract_test.go` with the lists in `internal/cli/testdata`, and the tests of the gate rules, the count names, the fields of a place and the exit codes. Do not edit such a test to pass a rename or a removal: that change waits for a new major version.
+- The output contract changes only by adding. What README.md names under "What v1.0.0 keeps stable" (commands, flags, JSON fields, exit codes and names) is pinned by tests: `internal/cli/contract_test.go` with the lists in `internal/cli/testdata`, and the tests of the gate rules, the count names, the fields of a place and the exit codes. Do not edit such a test to pass a rename or a removal: that change waits for a new major version. Before v1.0.0 a field may be removed, and the release notes name it.
 - A command with no code behind it stays in the command table and answers `COMING_SOON`; help and `cops schema` leave it out until it is built.
 
 ## Adding a dependency

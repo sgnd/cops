@@ -78,9 +78,12 @@ func runBlueCheck(c call) (Result, *out.Error) {
 	if err != nil {
 		return Result{}, homeErr(err)
 	}
-	key, err := home.SecretKey(dir)
+	key, made, err := home.SecretKey(dir)
 	if err != nil {
 		return Result{}, homeErr(err)
+	}
+	if made {
+		c.say(keyNote(home.KeyPath(dir)))
 	}
 	var notes []string
 	if _, err := os.Lstat(filepath.Join(root, ".git")); err == nil && !f.history && slices.Contains(kinds, finding.KindSecret) {
@@ -97,11 +100,17 @@ func runBlueCheck(c call) (Result, *out.Error) {
 			notes = append(notes, "dependency: a part of the advisory data is missing; run cops update --data")
 		}
 	}
-	return runCheck(TeamBlue, root, true, f.checkFlags, kinds, leftOut, blueComingSoon, notes,
+	return explained(runCheck(TeamBlue, root, true, f.checkFlags, kinds, leftOut, blueComingSoon, notes,
 		secret.New(secret.Config{Key: key, History: f.history}),
 		dependency.New(dep),
 		config.NewIaC(config.Config{}),
-		config.NewWorkflow(config.Config{}))
+		config.NewWorkflow(config.Config{})))
+}
+
+// keyNote tells the person, once, that cops wrote the key into their cops
+// folder. It names the file and never holds the key.
+func keyNote(file string) string {
+	return "note: cops made a key at " + clean(file) + "; it gives a found secret the same id in every run. It stays on this machine. Keep the file: with another key, the same secret gets another id"
 }
 
 // ageNote says how old the advisory data is: what was found since is not in
