@@ -230,6 +230,21 @@ func TestGrantRemoveIsNeverLostUnderConcurrency(t *testing.T) {
 	}
 }
 
+// A lockfile that a stopped run left behind does not lock the store: the
+// system drops the lock with the process, so only the empty file remains.
+func TestGrantLeftoverLockfileDoesNotBlock(t *testing.T) {
+	s := Open(t.TempDir())
+	if err := os.WriteFile(s.lockPath(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(ownedGrant("net.example")); err != nil {
+		t.Fatalf("Put with a leftover lockfile: %v", err)
+	}
+	if removed, err := s.Remove("net.example"); err != nil || !removed {
+		t.Fatalf("Remove after it = %v, %v", removed, err)
+	}
+}
+
 // The level is fail-closed: an empty or absent level is passive, so a grant
 // saved before the field, or one a person did not mark active, never allows an
 // active check. Only the exact value "active" does.
