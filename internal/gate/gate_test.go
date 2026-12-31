@@ -51,6 +51,7 @@ func TestDefault(t *testing.T) {
 		{"a folder of installed packages", count(finding.KindSecret, engine.CountInstalled), nil},
 		{"an old TLS version that could not be judged", count(finding.KindTLS, engine.CountOldTLS), nil},
 		{"a weak cipher that could not be judged", count(finding.KindTLS, engine.CountWeakCipher), nil},
+		{"a page that refused", count(finding.KindWeb, engine.CountRefused), nil},
 		{"medium", with(finding.Finding{Kind: finding.KindIaC, Severity: finding.SeverityMedium}), nil},
 		{"high", with(finding.Finding{Kind: finding.KindIaC, Severity: finding.SeverityHigh}), []string{RuleSeverity}},
 		{"unrated", with(finding.Finding{Kind: finding.KindDependency, Severity: finding.SeverityUnrated}), []string{RuleUnrated}},

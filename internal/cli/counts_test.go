@@ -115,6 +115,8 @@ func TestStopNotesNameTheLimit(t *testing.T) {
 		{"webactive", engine.StopTarget, "the active checks stopped before the end, at the limit of 2000 requests to one host;"},
 		{"webactive", engine.StopDeadline, "the limit of 10 minutes for one run;"},
 		{"webactive", engine.StopTimeout, "the time --timeout gives each engine;"},
+		{"webactive", engine.StopRefused, "every page that answered the active checks was a refusal or an error (HTTP 401, 403, 429 or 5xx), so the application itself was not checked"},
+		{"template", engine.StopRefused, "every page that answered the templates was a refusal or an error"},
 	} {
 		got := countNotes([]engine.KindReport{kind(finding.KindWeb, tt.name, tt.stop), kind(finding.KindTLS, tt.name, tt.stop)})
 		if len(got) != 1 || !strings.HasPrefix(got[0], "web, tls: not complete: ") || !strings.Contains(got[0], tt.want) {
@@ -139,6 +141,8 @@ func TestNotesOfWhatWasNotRead(t *testing.T) {
 		{"template", map[engine.Count]int{engine.CountRequests: 7, engine.CountCut: 1}, "web: cut 1 counts answers to the templates that are longer than the 1024 KiB"},
 		{"web", map[engine.Count]int{engine.CountRequests: 1, engine.CountNoAnswer: 1}, "web: no HTTPS was found on port 443"},
 		{"web", map[engine.Count]int{engine.CountRequests: 1, engine.CountUnreadable: 1}, "web: not complete: the host took the connection, but its response headers did not come"},
+		{"web", map[engine.Count]int{engine.CountRequests: 1, engine.CountRefused: 1}, "web: the page that answered is a refusal or an error (HTTP 401, 403, 429 or 5xx), so the result is about that page, not about the application"},
+		{"template", map[engine.Count]int{engine.CountRequests: 7, engine.CountRefused: 2}, "web: refused 2 counts pages that answered the templates with a refusal or an error (HTTP 401, 403, 429 or 5xx); the result there is about the page that refused, not about the application"},
 		{"web", map[engine.Count]int{engine.CountRequests: 3, engine.CountOldTLS: 1}, "tls: could not be judged: whether the host accepts an obsolete TLS version (1.1 or older), as that offer got no answer"},
 		{"web", map[engine.Count]int{engine.CountRequests: 3, engine.CountWeakCipher: 1}, "tls: could not be judged: whether the host accepts a weak TLS cipher, as that offer got no answer"},
 	} {

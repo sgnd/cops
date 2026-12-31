@@ -37,6 +37,7 @@ func TestAStoppedEngineLeavesItsKindIncomplete(t *testing.T) {
 	}{
 		{"at a cap", StopTarget, false},
 		{"at its timeout", StopTimeout, true},
+		{"refused by every page", StopRefused, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := &stopping{fake: newFake("a", finding.KindSecret), stop: tt.stop, wait: tt.wait}

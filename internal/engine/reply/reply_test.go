@@ -34,3 +34,14 @@ func TestReadSaysWhetherTheBodyIsWhole(t *testing.T) {
 		})
 	}
 }
+
+func TestRefusedNamesThePagesThatAreNotTheApplication(t *testing.T) {
+	for status, want := range map[int]bool{
+		200: false, 204: false, 301: false, 400: false, 404: false, 405: false,
+		401: true, 403: true, 429: true, 500: true, 502: true, 503: true, 504: true,
+	} {
+		if got := Refused(status); got != want {
+			t.Errorf("Refused(%d) = %v, want %v", status, got, want)
+		}
+	}
+}

@@ -32,7 +32,7 @@ func explained(r Result, err *out.Error) (Result, *out.Error) {
 func countNotes(kinds []engine.KindReport) []string {
 	notes := probeNotes(kinds)
 	var https []string
-	conns, refused, noHeaders, noHTTPS, noOld, noWeak := 0, false, false, false, false, false
+	conns, refused, noHeaders, noHTTPS, noOld, noWeak, refusal := 0, false, false, false, false, false, false
 	for _, k := range kinds {
 		if n := k.Counts[engine.CountAllowed]; k.Kind == finding.KindSecret && n > 0 {
 			notes = append(notes, fmt.Sprintf("secret: allowed %d counts what looked like a secret to a rule and was let through, because it reads as a placeholder, a name, a path or the hash of a file; that rule does not report it, but another rule still may", n))
@@ -52,6 +52,7 @@ func countNotes(kinds []engine.KindReport) []string {
 				https, conns, refused = append(https, string(k.Kind)), n, unseen
 				noHeaders, noHTTPS = e.Counts[engine.CountUnreadable] > 0, e.Counts[engine.CountNoAnswer] > 0
 				noOld, noWeak = e.Counts[engine.CountOldTLS] > 0, e.Counts[engine.CountWeakCipher] > 0
+				refusal = e.Counts[engine.CountRefused] > 0
 			}
 		}
 	}
@@ -71,6 +72,9 @@ func countNotes(kinds []engine.KindReport) []string {
 	if noHeaders {
 		notes = append(notes, "web: not complete: the host took the connection, but its response headers did not come or could not be read, so they were not checked")
 	}
+	if refusal {
+		notes = append(notes, "web: the page that answered is "+refusalText+", so the result is about that page, not about the application")
+	}
 	if noOld {
 		notes = append(notes, "tls: could not be judged: whether the host accepts an obsolete TLS version (1.1 or older), as that offer got no answer")
 	}
@@ -80,13 +84,16 @@ func countNotes(kinds []engine.KindReport) []string {
 	return notes
 }
 
+// refusalText says what the count refused counts (reply.Refused).
+const refusalText = "a refusal or an error (HTTP 401, 403, 429 or 5xx)"
+
 // noHTTPSNote says what no_answer means for the passive web check and for
 // discovery.
 const noHTTPSNote = "no HTTPS was found on port 443: the host refused the connection, or what answers there is not TLS, so there was nothing to check"
 
 // probeNotes says what the templates and the active checks did not check, once
 // for each of them with its kinds: a limit they stopped at, requests with no
-// whole answer, and answers too long to read.
+// whole answer, answers too long to read, and pages that refused.
 func probeNotes(kinds []engine.KindReport) []string {
 	var order []engine.EngineReport
 	under := map[string][]string{}
@@ -108,7 +115,13 @@ func probeNotes(kinds []engine.KindReport) []string {
 			who, level, most = "the active checks", ratebudget.Active, webactive.MaxResponse
 		}
 		ks := strings.Join(under[e.Name], ", ")
-		if e.Stopped != "" {
+		switch n := e.Counts[engine.CountRefused]; {
+		case e.Stopped == engine.StopRefused:
+			notes = append(notes, fmt.Sprintf("%s: not complete: every page that answered %s was %s, so the application itself was not checked", ks, who, refusalText))
+		case n > 0:
+			notes = append(notes, fmt.Sprintf("%s: refused %d counts pages that answered %s with %s; the result there is about the page that refused, not about the application", ks, n, who, refusalText))
+		}
+		if e.Stopped != "" && e.Stopped != engine.StopRefused {
 			notes = append(notes, fmt.Sprintf("%s: not complete: %s stopped before the end, at %s; what was found until then is listed, the rest was not checked", ks, who, limitText(e.Stopped, level)))
 		}
 		if n := e.Counts[engine.CountNotSeen]; n > 0 {

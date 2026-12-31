@@ -53,6 +53,10 @@ func (c *checker) xss() error {
 		if resp == nil {
 			continue
 		}
+		c.pages++
+		if reply.Refused(resp.status) {
+			c.refused++
+		}
 		where, ok := reflects(resp.body, m.probe)
 		if !ok {
 			// No marker in a body that was cut says nothing of the rest.

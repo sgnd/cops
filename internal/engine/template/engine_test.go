@@ -441,3 +441,36 @@ func TestACutBodyIsNoCleanAnswer(t *testing.T) {
 		})
 	}
 }
+
+// A run in which every page was a refusal tested nothing. What a template
+// found in such a page is kept. One page of the application is a test, and the
+// refusals beside it are counted.
+func TestARunThatIsRefusedByEveryPage(t *testing.T) {
+	const tmpl = "id: two\ninfo:\n  name: two\n  severity: info\nhttp:\n  - path:\n      - \"{{BaseURL}}/a\"\n      - \"{{BaseURL}}/b\"\n    matchers:\n      - type: status\n        status:\n          - 401\n"
+	for _, tt := range []struct {
+		name    string
+		a, b    int // the status of each page
+		refused int
+		found   bool
+		stopped engine.Stop
+	}{
+		{"none", 200, 404, 0, false, ""},
+		{"one", 200, 403, 1, false, ""},
+		{"all", 429, 503, 2, false, engine.StopRefused},
+		{"all, with a match", 401, 403, 2, true, engine.StopRefused},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			port, _ := serveTLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/a" {
+					w.WriteHeader(tt.a)
+					return
+				}
+				w.WriteHeader(tt.b)
+			}))
+			res := runOn(t, New(Config{OnlyLoopback: true, Templates: []*Template{mustParse(t, tmpl)}}), port, "127.0.0.1")
+			if res.Counts[engine.CountRefused] != tt.refused || res.Stopped != tt.stopped || (hasRule(res, "two") != nil) != tt.found {
+				t.Errorf("counts %v, stopped %q, findings %d; want refused %d and stopped %q", res.Counts, res.Stopped, len(res.Findings), tt.refused, tt.stopped)
+			}
+		})
+	}
+}

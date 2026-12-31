@@ -23,6 +23,20 @@ func NoHTTPS(err error) bool {
 	return errors.Is(err, egress.ConnRefused) || errors.As(err, &notTLS)
 }
 
+// Refused reports whether an answer with this status comes from something that
+// stands in front of the application, or in place of it. What is found in it,
+// or not found, says little of the application. 401 and 403 are a door Cops
+// does not go through, as it never logs in; 429 is a limit on requests; a 5xx
+// is an application that broke, or a proxy that cannot reach it. A 404 is not
+// one: many checks ask for a page that should not be there.
+func Refused(status int) bool {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+		return true
+	}
+	return status >= 500
+}
+
 // Cut says why a body is not whole.
 type Cut int
 

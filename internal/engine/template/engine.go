@@ -177,6 +177,10 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 	if r.stopped == "" {
 		r.stopped = engine.StopOf(ctx.Err()) // the last request may have been cut short
 	}
+	// Every page was a refusal: no http template saw the application.
+	if r.stopped == "" && r.pages > 0 && r.counts[engine.CountRefused] == r.pages {
+		r.stopped = engine.StopRefused
+	}
 	return engine.Result{Findings: r.findings(), Counts: r.counts, Stopped: r.stopped}, nil
 }
 
@@ -193,6 +197,7 @@ type run struct {
 	scheme  string
 	eng     *Engine
 	budget  acquirer
+	pages   int         // how many http requests got an answer
 	stopped engine.Stop // why the budget refused a request: no more requests this run
 	found   map[string]*finding.Finding
 	counts  map[engine.Count]int
@@ -298,6 +303,10 @@ func (r *run) runHTTP(t *Template, req *HTTPRequest, v vars) error {
 		if !reached {
 			r.counts[engine.CountNotSeen]++
 			continue
+		}
+		r.pages++
+		if reply.Refused(resp.Status) {
+			r.counts[engine.CountRefused]++
 		}
 		switch judge(req.MatchersCondition, req.Matchers, resp) {
 		case unsure:

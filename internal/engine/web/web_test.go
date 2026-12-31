@@ -181,6 +181,18 @@ func TestWeakCipherProbe(t *testing.T) {
 	}
 }
 
+// A page that refuses is counted, so its headers are not taken for those of
+// the application. They are still judged, and the check is complete.
+func TestAPageThatRefusesIsCounted(t *testing.T) {
+	for status, want := range map[int]int{200: 0, 404: 0, 401: 1, 403: 1, 429: 1, 500: 1, 503: 1} {
+		port, _ := serve(t, baseConfig(t, validCert(t)), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		res := run(t, New(Config{OnlyLoopback: true}), "127.0.0.1", port)
+		if res.Counts[engine.CountRefused] != want || res.Counts[engine.CountUnreadable] != 0 || res.Stopped != "" || !has(res, "web-missing-csp") {
+			t.Errorf("status %d: counts %v, stopped %q, findings %v; want refused %d", status, res.Counts, res.Stopped, rules(res), want)
+		}
+	}
+}
+
 // An offer of an old version or of a weak cipher that gets no answer is
 // counted, and the check stays complete. A refusal, by an alert or by closing
 // the connection, is an answer and is not counted.
