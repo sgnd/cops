@@ -271,10 +271,24 @@ func (d checkData) text() string {
 	} else {
 		fmt.Fprintf(&b, "%s team: FAILED (%s)\n", d.Team, strings.Join(d.Gate.FailedRules, ", "))
 	}
+	secretAt := map[finding.Location]string{} // the rule that first reported a secret there
 	for _, f := range d.Findings {
 		fmt.Fprintf(&b, "\n%-8s %s  %s\n", f.Severity, f.Kind, clean(f.Title))
+		shared := ""
 		for _, l := range f.Locations {
 			fmt.Fprintf(&b, "         at %s\n", clean(place(l)))
+			if f.Kind != finding.KindSecret {
+				continue
+			}
+			rule, ok := secretAt[l]
+			if !ok {
+				secretAt[l] = f.Rule
+			} else if rule != f.Rule && shared == "" {
+				shared = fmt.Sprintf("rule %s above reports %s too: this may be one secret, not two", rule, place(l))
+			}
+		}
+		if shared != "" {
+			fmt.Fprintf(&b, "         %s\n", clean(shared))
 		}
 		if f.MoreLocations > 0 {
 			fmt.Fprintf(&b, "         and %d more places, not listed\n", f.MoreLocations)

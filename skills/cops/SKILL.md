@@ -66,7 +66,9 @@ and `meta`.
   generic rule (`generic-secret-assignment`, a random-looking value under a
   name that says secret, token, password or key; `generic-passphrase`, four
   or more words under a name that ends in password or secret) has
-  confidence `low`; a secret of a named rule has `medium`.
+  confidence `low`; a secret of a named rule has `medium`. Two secret
+  findings of different rules with the same place may be one secret: say so
+  when you count them.
 - `data.kinds[]`: per kind its `status` (`ok`, `failed`, `skipped`) and
   `reason`. A kind that failed or was skipped was not checked, whatever the
   finding list says. A kind can read `ok` and still be incomplete: decide by

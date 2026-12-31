@@ -153,6 +153,39 @@ func TestBlueCheckFailsOnASecretAndNeverPrintsIt(t *testing.T) {
 	}
 }
 
+// A named rule and the generic one report the same key as two findings, each
+// with its own ID. The text says once, at the second, that both are one place.
+func TestTwoRulesAtOnePlaceAreSaidToBe(t *testing.T) {
+	// Built from parts, so this file holds no whole value.
+	value := "gh" + "p_" + strings.Repeat("Q7xK2mW9", 4) + "Rt5v"
+	root := tree(t, map[string]string{"settings.ini": "[app]\ntoken = " + value + "\n"})
+	_, a, _ := check(t, "blue", "check", root, "--only", "secret")
+	if len(a.Findings) != 2 || a.Findings[0].ID == a.Findings[1].ID || a.Findings[0].Rule == a.Findings[1].Rule {
+		t.Fatalf("findings = %+v, want two of different rules", a.Findings)
+	}
+	text := run(t, false, "blue", "check", root, "--only", "secret").stdout
+	line := "         rule " + a.Findings[0].Rule + " above reports settings.ini:2 too: this may be one secret, not two\n"
+	if strings.Count(text, "this may be one secret") != 1 || !strings.Contains(text, "secret found by rule "+a.Findings[1].Rule+"\n         at settings.ini:2\n"+line) {
+		t.Errorf("the text lacks %q at the second finding:\n%s", line, text)
+	}
+}
+
+// Two values of one rule on a line, the same line number in another file or
+// commit, and findings that are no secrets are not said to be one secret.
+func TestOtherPlacesAreNotSaidToBeOneSecret(t *testing.T) {
+	at := func(kind finding.Kind, rule, file, commit string) finding.Finding {
+		return finding.Finding{Kind: kind, Rule: rule, Locations: []finding.Location{{File: file, Line: 2, Commit: commit}}}
+	}
+	d := checkData{Findings: []finding.Finding{
+		at(finding.KindSecret, "a", "x", ""), at(finding.KindSecret, "a", "x", ""),
+		at(finding.KindSecret, "b", "y", ""), at(finding.KindSecret, "b", "x", "c1"),
+		at(finding.KindIaC, "c", "z", ""), at(finding.KindIaC, "d", "z", ""),
+	}}
+	if text := d.text(); strings.Contains(text, "one secret") {
+		t.Errorf("the text joins findings of different places:\n%s", text)
+	}
+}
+
 // A lockfile cops cannot read is not a clean project.
 func TestBlueCheckFailsWhenItLeftSomethingOut(t *testing.T) {
 	root := tree(t, map[string]string{
