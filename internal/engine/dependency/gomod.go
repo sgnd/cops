@@ -63,6 +63,7 @@ type goReplace struct {
 
 // goModFile is what the engine reads from a go.mod file.
 type goModFile struct {
+	module   string // the path of the module itself, "" without one
 	goLine   string // the version on the go line, "" without one
 	requires []goRequire
 	replaces []goReplace
@@ -81,6 +82,9 @@ func parseGoMod(src []byte) (goModFile, error) {
 		return goModFile{}, errGoMod
 	}
 	var mf goModFile
+	if f.Module != nil {
+		mf.module = f.Module.Mod.Path
+	}
 	if f.Go != nil {
 		mf.goLine = f.Go.Version
 	}
@@ -154,6 +158,23 @@ func prunedGraph(goLine string) bool {
 		return false
 	}
 	return major > 1 || major == 1 && minor >= 17
+}
+
+// goModules are the paths of the modules a go.mod file and its go.sum file
+// name: the module itself, those it needs, and both sides of a replace. A
+// package belongs to the one with the longest path.
+func goModules(mf goModFile, sum map[string][]string) []string {
+	paths := append(sortedKeys(sum), mf.module)
+	for _, r := range mf.requires {
+		paths = append(paths, r.path)
+	}
+	for _, r := range mf.replaces {
+		paths = append(paths, r.oldPath)
+		if r.newVersion != "" { // else it is a folder
+			paths = append(paths, r.newPath)
+		}
+	}
+	return paths
 }
 
 // goPackages turns a go.mod file, and its go.sum file when the go line is

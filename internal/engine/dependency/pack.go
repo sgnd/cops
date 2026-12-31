@@ -7,7 +7,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -23,18 +25,22 @@ type pack struct {
 	perEco map[string]int         // advisories of each ecosystem, all of them
 	kev    map[string]bool        // the CVEs of index that are known to be exploited
 	epss   map[string]float64     // the score of each CVE of index that has one
+
+	unclear map[string]bool // advisories that may cover a package read, and the engine cannot tell (affected.unclear)
 }
 
 func key(ecosystem, name string) string { return ecosystem + "\x00" + name }
 
-// load reads the advisory data and keeps what is about pkgs.
-func (e *Engine) load(ctx context.Context, pkgs []Package, sum *Summary) (*pack, error) {
+// load reads the advisory data and keeps what is about pkgs. goMods are the Go
+// modules the go.mod files name, those that are not in pkgs too; it adds to
+// them the ones the Go database names.
+func (e *Engine) load(ctx context.Context, pkgs []Package, goMods map[string]bool, sum *Summary) (*pack, error) {
 	want := map[string]bool{}
 	for _, p := range pkgs {
 		want[key(p.Ecosystem, p.Name)] = true
 	}
-	l := loader{ctx: ctx, max: e.maxAdv, want: want, sum: sum,
-		pack: &pack{index: map[string][]*advisory{}, perEco: map[string]int{}}}
+	l := loader{ctx: ctx, max: e.maxAdv, want: want, goMods: goMods, sum: sum,
+		pack: &pack{index: map[string][]*advisory{}, perEco: map[string]int{}, unclear: map[string]bool{}}}
 	if err := l.folder(e.pack); err != nil {
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, cerr
@@ -44,6 +50,7 @@ func (e *Engine) load(ctx context.Context, pkgs []Package, sum *Summary) (*pack,
 	if sum.Advisories == 0 {
 		return nil, errPackNone
 	}
+	l.place()
 	cves := map[string]bool{}
 	for _, as := range l.pack.index {
 		for _, a := range as {
@@ -73,6 +80,15 @@ type loader struct {
 	sum  *Summary
 	pack *pack
 	each func(*advisory) // called with every usable advisory, if set
+
+	goMods map[string]bool // the paths known to be Go modules
+	below  []goEntry       // entries that name a path below a wanted Go module
+}
+
+// goEntry is the entry of an advisory at an index of its affected.
+type goEntry struct {
+	a  *advisory
+	at int
 }
 
 // folder reads every .json file under dir, and every .json file in a .zip
@@ -202,10 +218,17 @@ func (l *loader) add(a *advisory) {
 	}
 	seen := map[string]bool{}
 	broken := false
-	for _, af := range a.affected {
+	for i, af := range a.affected {
 		if !seen[af.ecosystem] {
 			seen[af.ecosystem] = true
 			l.pack.perEco[af.ecosystem]++
+		}
+		if af.ecosystem == ecosystemGo && l.belowWanted(af.name) {
+			if strings.HasPrefix(a.id, "GO-") {
+				l.goMods[af.name] = true // the Go database names modules, never packages
+			} else {
+				l.below = append(l.below, goEntry{a, i})
+			}
 		}
 		k := key(af.ecosystem, af.name)
 		if !l.want[k] {
@@ -218,9 +241,62 @@ func (l *loader) add(a *advisory) {
 		}
 	}
 	if broken {
+		a.counted = true
 		l.sum.Unreadable++
 	}
 }
+
+// belowWanted says whether name is a path below that of a wanted Go module.
+func (l *loader) belowWanted(name string) bool {
+	for m := path.Dir(name); m != "." && m != "/"; m = path.Dir(m) {
+		if l.want[key(ecosystemGo, m)] {
+			return true
+		}
+	}
+	return false
+}
+
+// place gives each entry of l.below to the module that holds the package it
+// names: the known module with the longest path that the path is below. It
+// runs when all of the data is read, as the data itself names modules. A path
+// that is a module of its own, or that is below another known module or
+// another major version of this one, is not about the wanted module.
+//
+// Nothing says of the other paths that they are no module of their own, with
+// versions of its own. So a finding by such an entry has a lower confidence,
+// and one is only counted where it is more likely so: a path with a major
+// version further down (client/v3), and malware, which is a whole module.
+func (l *loader) place() {
+	for _, b := range l.below {
+		af := b.a.affected[b.at]
+		if l.goMods[af.name] {
+			continue
+		}
+		m := path.Dir(af.name)
+		for m != "." && m != "/" && !l.goMods[m] {
+			m = path.Dir(m)
+		}
+		k := key(ecosystemGo, m)
+		rest := strings.Split(strings.TrimPrefix(af.name, m+"/"), "/")
+		if !l.want[k] || goMajorRe.MatchString(rest[0]) {
+			continue
+		}
+		af.name, af.below = m, true
+		af.unclear = b.a.malware || slices.ContainsFunc(rest, goMajorRe.MatchString)
+		b.a.affected = append(b.a.affected, af)
+		if af.broken && !b.a.counted {
+			b.a.counted = true
+			l.sum.Unreadable++
+		}
+		if !slices.Contains(l.pack.index[k], b.a) {
+			l.pack.index[k] = append(l.pack.index[k], b.a)
+		}
+	}
+}
+
+// goMajorRe is the last element of the path of a Go module of major version 2
+// or later.
+var goMajorRe = regexp.MustCompile(`^v([2-9]|[1-9][0-9]+)$`)
 
 // errUnusable marks an advisory file that is counted and not used.
 var errUnusable = errors.New("dependency engine: an advisory file is not used")

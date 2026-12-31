@@ -136,7 +136,12 @@
 // +incompatible, is not part of the order), and in the order of their own
 // for the others: Maven's ComparableVersion, PEP 440 for PyPI, and Composer's
 // for Packagist (extversion.go). A PyPI name is compared as PEP 503 writes it,
-// and a Packagist name in lower case. In a range, introduced "0" is the lowest
+// and a Packagist name in lower case. A Go advisory that names a package below
+// a module (example.com/mod/pkg) is about the module read with the longest
+// path the package is below; the finding has confidence medium. A path the
+// lockfiles or the Go database know as a module, or that goes on with another
+// major version (/v2), is not taken for a package. Where the path may as well
+// be a module, the advisory counts as unreadable instead (loader.place). In a range, introduced "0" is the lowest
 // version, fixed is exclusive and last_affected inclusive.
 //
 // A finding's severity is the highest CVSS 3 base score of the advisory,

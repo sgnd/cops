@@ -174,7 +174,7 @@ func (e *Engine) scan(ctx context.Context, root string) (_ []finding.Finding, _ 
 	if sum.Files == 0 {
 		return nil, sum, "", nil // no package to look up
 	}
-	p, err := e.load(ctx, pkgs, &sum)
+	p, err := e.load(ctx, pkgs, met.goMods, &sum)
 	if err != nil {
 		return nil, Summary{}, "", err
 	}
@@ -192,13 +192,15 @@ func (e *Engine) scan(ctx context.Context, root string) (_ []finding.Finding, _ 
 			return nil, Summary{}, "", err
 		}
 	}
+	sum.Unreadable += len(p.unclear)
 	return set.List(), sum, "", nil
 }
 
 // hit is an advisory that covers a package, and the version that fixes it.
 type hit struct {
-	a   *advisory
-	fix string
+	a     *advisory
+	fix   string
+	below bool // only an entry about a package of the module covers it
 }
 
 // match adds a finding for each advisory that covers pkg.
@@ -209,20 +211,27 @@ func (p *pack) match(pkg Package, set *finding.Set) error {
 	}
 	var hits []hit
 	for _, a := range p.index[key(pkg.Ecosystem, pkg.Name)] {
-		h := hit{a: a}
-		covers := false
+		h := hit{a: a, below: true}
+		covers, unclear := false, false
 		for _, af := range a.affected {
 			if af.ecosystem != pkg.Ecosystem || af.name != pkg.Name {
 				continue
 			}
 			in, f := af.affects(v)
+			if in && af.unclear {
+				unclear = true
+				continue
+			}
 			covers = covers || in
+			h.below = h.below && (af.below || !in)
 			if in && f != "" && (h.fix == "" || compareVersion(mustParseIn(pkg.Ecosystem, f), mustParseIn(pkg.Ecosystem, h.fix)) < 0) {
 				h.fix = f
 			}
 		}
 		if covers {
 			hits = append(hits, h)
+		} else if unclear {
+			p.unclear[a.id] = true
 		}
 	}
 	for _, h := range hits {
@@ -232,6 +241,11 @@ func (p *pack) match(pkg Package, set *finding.Set) error {
 		f, err := p.newFinding(pkg, h.a, h.fix)
 		if err != nil {
 			return err
+		}
+		// Another entry that names the module itself, and is told by this one,
+		// makes it as sure.
+		if h.below && !slices.ContainsFunc(hits, func(o hit) bool { return !o.below && told(o.a, h.a) }) {
+			f.Confidence = finding.ConfidenceMedium
 		}
 		if err := set.Add(f); err != nil {
 			return errMerge
@@ -291,6 +305,7 @@ type met struct {
 	failed      string            // the lockfile or folder that stopped the walk
 	skipped     string            // a lockfile that is a link or over the size limit
 	unsupported string            // a manifest or lockfile that is not read
+	goMods      map[string]bool   // the Go modules the go.mod files name
 }
 
 // first sets at to rel when it names nothing yet.
@@ -318,6 +333,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 	rr := rootReader{below, max}
 	sib := newSiblings(rr.read)
 	sib.kind = rr.kind
+	m.goMods = sib.goMods
 	var pkgs []Package
 	installed := newInstalled(sib)
 	lockDirs := map[string]bool{}     // folders, relative to root, with an npm lockfile
@@ -646,6 +662,9 @@ func readLockfile(p, rel, eco string, d fs.DirEntry, max int64, sib *siblings, s
 		if goSum, err = readGoSum(filepath.Join(filepath.Dir(p), "go.sum"), max, sum); err != nil {
 			return nil, errGoSum
 		}
+	}
+	for _, p := range goModules(mf, goSum) {
+		sib.goMods[p] = true
 	}
 	return goPackages(mf, goSum, rel, sum), nil
 }

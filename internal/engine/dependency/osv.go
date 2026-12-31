@@ -69,6 +69,7 @@ type advisory struct {
 	severity finding.Severity
 	malware  bool       // the package is malware itself, or was for a time
 	affected []affected // entries of the ecosystems the engine reads only
+	counted  bool       // it is in Summary.Unreadable
 }
 
 type affected struct {
@@ -76,6 +77,8 @@ type affected struct {
 	ranges          [][]event
 	versions        []version
 	broken          bool // a range or a version of it does not parse, and is not in the two above
+	below           bool // made by loader.place: the data names a package of this module
+	unclear         bool // the same, and the path may as well be a module of its own
 }
 
 type eventKind int

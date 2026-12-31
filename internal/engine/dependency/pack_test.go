@@ -256,3 +256,62 @@ func TestAStoppedRunReadsNoFurther(t *testing.T) {
 		t.Errorf("readEPSS = %v", err)
 	}
 }
+
+// A Go advisory that names a package is about the module that holds it: the
+// one with the longest path, and never a neighbour whose path starts alike.
+func TestGoAdvisoriesThatNameAPackage(t *testing.T) {
+	const (
+		mod    = "example.invalid/fake/mod"
+		header = "module example.invalid/fake/app\n\ngo 1.22\n\n"
+		one    = header + "require " + mod + " v1.4.0\n"
+	)
+	about := func(id, name, more string) string {
+		return `{"id": "` + id + `", ` + more + `"affected": [{"package": {"ecosystem": "Go", "name": "` + name + `"},
+		  "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "1.5.0"}]}]}]}`
+	}
+	medium, high := finding.ConfidenceMedium, finding.ConfidenceHigh
+	for _, c := range []struct {
+		name       string
+		gomod      string
+		advisories []string
+		want       string // the module of the one finding, or ""
+		confidence finding.Confidence
+		unreadable int
+	}{
+		{"the module", one, []string{about("GHSA-a", mod, "")}, mod, high, 0},
+		{"a package", one, []string{about("GHSA-a", mod+"/pkg", "")}, mod, medium, 0},
+		{"a package further down", one, []string{about("GHSA-a", mod+"/pkg/a/b", "")}, mod, medium, 0},
+		{"an API version that is no major version", one, []string{about("GHSA-a", mod+"/apis/v1", "")}, mod, medium, 0},
+		{"a neighbour", one, []string{about("GHSA-a", mod+"ule/pkg", "")}, "", 0, 0},
+		{"a folder above", one, []string{about("GHSA-a", "example.invalid/fake", "")}, "", 0, 0},
+		{"another major version", one, []string{about("GHSA-a", mod+"/v2", "")}, "", 0, 0},
+		{"a package of another major version", one, []string{about("GHSA-a", mod+"/v2/pkg", "")}, "", 0, 0},
+		{"a package of this major version", header + "require " + mod + "/v2 v2.0.0\n", []string{strings.Replace(about("GHSA-a", mod+"/v2/pkg", ""), "1.5.0", "2.0.1", 1)}, mod + "/v2", medium, 0},
+		{"a fixed version", strings.Replace(one, "v1.4.0", "v1.5.0", 1), []string{about("GHSA-a", mod+"/pkg", "")}, "", 0, 0},
+		{"the longest path", one + "require " + mod + "/sub v1.3.0\n", []string{about("GHSA-a", mod+"/sub/pkg", "")}, mod + "/sub", medium, 0},
+		{"a module replaced by a folder", one + "require " + mod + "/sub v1.3.0\nreplace " + mod + "/sub => ../sub\n", []string{about("GHSA-a", mod+"/sub/pkg", "")}, "", 0, 0},
+		{"the project itself", "module " + mod + "/sub\n\ngo 1.22\n\nrequire " + mod + " v1.4.0\n", []string{about("GHSA-a", mod+"/sub/pkg", "")}, "", 0, 0},
+		{"a module the Go database names", one, []string{about("GHSA-a", mod+"/sub/pkg", ""), about("GO-1", mod+"/sub", "")}, "", 0, 0},
+		{"the Go database names a module below", one, []string{about("GO-1", mod+"/sub", "")}, "", 0, 0},
+		{"the Go database names the module too", one, []string{about("GHSA-a", mod+"/pkg", `"aliases": ["GO-1"], `), about("GO-1", mod, "")}, mod, high, 0},
+		{"a major version further down", one, []string{about("GHSA-a", mod+"/client/v3", "")}, "", 0, 1},
+		{"a major version further down, fixed", strings.Replace(one, "v1.4.0", "v1.5.0", 1), []string{about("GHSA-a", mod+"/client/v3", "")}, "", 0, 0},
+		{"malware", one, []string{about("MAL-1", mod+"/pkg", "")}, "", 0, 1},
+		{"an entry that does not parse", one, []string{strings.Replace(about("GHSA-a", mod+"/pkg", ""), "1.5.0", "x", 1)}, "", 0, 1},
+		{"a neighbour's entry that does not parse", one, []string{strings.Replace(about("GHSA-a", mod+"ule/pkg", ""), "1.5.0", "x", 1)}, "", 0, 0},
+	} {
+		root, pack := t.TempDir(), t.TempDir()
+		write(t, root, "go.mod", c.gomod)
+		for i, a := range c.advisories {
+			write(t, pack, fmt.Sprintf("%d.json", i), a)
+		}
+		fs, sum := scan(t, New(Config{Pack: pack}), root)
+		got, confidence := "", finding.Confidence(0)
+		if len(fs) > 0 {
+			got, confidence = fs[0].Locations[0].Package, fs[0].Confidence
+		}
+		if len(fs) > 1 || got != c.want || confidence != c.confidence || sum.Unreadable != c.unreadable {
+			t.Errorf("%s: %d findings, %q with confidence %d, %d unreadable; want %q, %d and %d", c.name, len(fs), got, confidence, sum.Unreadable, c.want, c.confidence, c.unreadable)
+		}
+	}
+}
