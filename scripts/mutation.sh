@@ -28,11 +28,16 @@
 # MUTATION_KEEP to test everything again. Only killed, lived and not-viable
 # (it does not build) are kept; any other result is tried again.
 #
+# After every 25 changes, and at the end of a file, the tests run once more
+# without a change. Results count and are kept only when they pass then: a full
+# disk, for one, would make every change look noticed.
+#
 # Environment:
 #   MUTATION_LIMIT    minutes for the whole run, 1 to 9999 (default 120)
 #   MUTATION_TIMEOUT  seconds for one test run of a change, 1 to 9999 (default
 #                     300)
-#   MUTATION_SLUGS    kinds of change, such as IF,IT,NR (default: all of mewt's)
+#   MUTATION_SLUGS    kinds of change, such as IF,IT,NR (default: all of mewt's);
+#                     a pass of some kinds only is no evidence for a release
 #   MUTATION_OUT      the result file (default: survivors.tsv in the run folder)
 #   MUTATION_DIR      folder in which the run folder is made (default: TMPDIR)
 #   MUTATION_KEEP     folder of the kept results (default:
@@ -47,14 +52,16 @@
 #   2    refused: a wrong argument or setting, or a CI as above
 #   3    the time limit ended the run
 #   4    a tool is missing or failed
-#   6    tests fail without a change, or a pattern runs no test
+#   6    tests fail without a change, before or after the changes, or a
+#        pattern runs no test
 #   7    nothing was tested in a file: it is not in the commit, it has no
 #        changes, or none was killed
-#   9    the copy of the source was not clean after a file
+#   9    the copy of the source was not clean after the changes
 #   130  stopped by a signal
 set -eu
 
 mewt_version=4.0.0
+check_every=25
 format=1 # raise it when a result of an older script must not count
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -137,7 +144,10 @@ file_counts() {
   say "$file: $tried of $total changes: $killed killed, $lived lived, $timed_out timed out, $unclear unclear, $not_viable not viable; $ran of them run now, in $(($(date +%s) - file_start)) s"
 }
 at_limit() {
-  [ -z "$file" ] || file_counts
+  if [ -n "$file" ]; then
+    file_counts
+    say "$file: the last $unchecked of them are not kept, as the tests did not run again after them"
+  fi
   die 3 "the limit of $LIMIT minutes ended the run after $files_done files; start it again to go on"
 }
 # limited SECONDS LOG COMMAND...: runs a command for at most SECONDS and never
@@ -204,6 +214,15 @@ if [ -z "$mewt" ]; then
   mewt=$OUT/tool/mewt
 fi
 [ -f "$mewt" ] || die 4 "there is no mewt program"
+if [ -n "$SLUGS" ]; then
+  # mewt drops a kind it does not know without a word
+  echo "db = 'mewt.sqlite'" >"$OUT/tool/mewt.toml"
+  limited 120 "$OUT/tool/kinds.json" "$mewt" --config "$OUT/tool/mewt.toml" print mutations --language go --format json
+  [ "$rc" -eq 0 ] || die 4 "mewt failed with exit code $rc"
+  unknown=$(jq -r --arg kinds "$SLUGS" '($kinds | split(",")) - [.mutations[].slug] | map("\"" + . + "\"") | join(" ")' \
+    "$OUT/tool/kinds.json" 2>/dev/null) || die 4 "mewt gave no list of kinds that can be read"
+  [ -z "$unknown" ] || die 2 "MUTATION_SLUGS has a kind that mewt does not know: $unknown"
+fi
 
 # The tests get an empty home folder: a changed guard must not write to the
 # one of the person who runs this. The module cache stays the real one.
@@ -219,17 +238,23 @@ run_tests() {
   limited "$1" "$2" env "HOME=$OUT/home" go -C "$SRC" test -vet=off -count=1 -timeout 0 ${5:+"$5"} -run "$4" "./$3"
 }
 
-# Tests that fail without a change would make every change look noticed.
+# unchanged_tests LOG PACKAGE PATTERN: runs tests without a change and sets
+# $passed, how many passed. Tests that fail without a change would make every
+# change look noticed.
+unchanged_tests() {
+  run_tests 900 "$1" "$2" "$3" -v
+  [ "$rc" -eq 0 ] || die 6 "$2: its tests fail without a change, so results since they last passed do not count; log: $1"
+  passed=$(grep -c '^--- PASS' "$1" || :)
+  [ "$passed" -gt 0 ] || die 6 "$2: the pattern runs no test"
+}
+
 while read -r f; do
   [ ! -f "$SRC/$f" ] || tests_of "$f"
 done <"$OUT/files.txt" | sort -u >"$OUT/tests.txt"
 n=0
 while IFS='|' read -r pkg pattern; do
   n=$((n + 1))
-  run_tests 900 "$OUT/baseline-$n.log" "$pkg" "$pattern" -v
-  [ "$rc" -eq 0 ] || die 6 "$pkg: its tests fail without a change; log: $OUT/baseline-$n.log"
-  passed=$(grep -c '^--- PASS' "$OUT/baseline-$n.log" || :)
-  [ "$passed" -gt 0 ] || die 6 "$pkg: the pattern runs no test"
+  unchanged_tests "$OUT/baseline-$n.log" "$pkg" "$pattern"
   say "$pkg: $passed tests pass without a change"
 done <"$OUT/tests.txt"
 
@@ -259,9 +284,9 @@ make_changes() {
     die 4 "$file: mewt gave no list that can be read"
 }
 
-# keep_folder: makes $kept, the folder of the kept results of $file, named by
-# the key
-keep_folder() {
+# find_kept: sets $kept, the file of the kept results of $file, named by the
+# key; a line is the number of a change and its result
+find_kept() {
   {
     cat "$OUT/setup.txt" "$gen/changes"
     git -C "$SRC" ls-files -s -- "$file" go.mod go.sum
@@ -270,8 +295,23 @@ keep_folder() {
       git -C "$SRC" ls-files -s -- "$pkg"
     done | grep -E '_test\.go$|/testdata/'
   } >"$gen/key"
-  kept=$KEEP/$(echo "$file" | tr / -)-$(sha256 <"$gen/key" | cut -c 1-32)
-  mkdir -p "$kept"
+  kept=$KEEP/$(echo "$file" | tr / -)-$(sha256 <"$gen/key" | cut -c 1-32).txt
+  [ -f "$kept" ] || : >"$kept"
+}
+
+# check_and_keep: runs the tests of $file without a change; when they pass, the
+# results since the last time are kept and go to the result file
+check_and_keep() {
+  git -C "$SRC" diff --quiet || die 9 "$file: the copy of the source is not clean after the changes"
+  while IFS='|' read -r pkg pattern; do
+    unchanged_tests "$OUT/after.log" "$pkg" "$pattern"
+  done <"$gen/tests"
+  # the empty line ends a line that an earlier run could not finish
+  { echo && cat "$gen/unchecked"; } >>"$kept"
+  cat "$gen/unchecked-rows" >>"$SURVIVORS"
+  : >"$gen/unchecked"
+  : >"$gen/unchecked-rows"
+  unchecked=0
 }
 
 # apply_change: writes $file with the change in gen/one; offsets are in bytes
@@ -324,7 +364,8 @@ try_change() {
         ;;
       *)
         verdict=$result
-        cp "$gen/log" "$OUT/$verdict-$(echo "$file" | tr / -)-$i.log"
+        # the message of cp would hold the number and the result
+        cp "$gen/log" "$OUT/$verdict-$(echo "$file" | tr / -)-$i.log" 2>/dev/null || die 4 "$file: a test log could not be kept"
         ;;
     esac
   done <"$gen/tests"
@@ -339,24 +380,29 @@ while read -r f; do
     untested=1
     continue
   fi
-  file=$f total=0 killed=0 lived=0 timed_out=0 unclear=0 not_viable=0 ran=0
+  file=$f total=0 killed=0 lived=0 timed_out=0 unclear=0 not_viable=0 ran=0 unchecked=0
   file_start=$(date +%s)
   make_changes
-  keep_folder
+  find_kept
   cp "$SRC/$file" "$gen/orig"
   tests_of "$file" >"$gen/tests"
+  : >"$gen/unchecked"
+  : >"$gen/unchecked-rows"
   total=$(wc -l <"$gen/changes" | tr -d ' ')
   i=0
   while [ "$i" -lt "$total" ]; do
     i=$((i + 1))
     sed -n "${i}p" "$gen/changes" >"$gen/one"
-    verdict=
-    [ ! -f "$kept/$i" ] || verdict=$(cat "$kept/$i")
+    verdict=$(awk -v i="$i" 'NF == 2 && $1 == i { v = $2 } END { print v }' "$kept")
+    rows=$SURVIVORS
     case $verdict in
       killed | lived | not-viable) ;;
       *)
         try_change
         ran=$((ran + 1))
+        unchecked=$((unchecked + 1))
+        rows=$gen/unchecked-rows
+        case $verdict in killed | lived | not-viable) echo "$i $verdict" >>"$gen/unchecked" ;; esac
         ;;
     esac
     case $verdict in
@@ -366,17 +412,17 @@ while read -r f; do
       timed-out) timed_out=$((timed_out + 1)) ;;
       *) unclear=$((unclear + 1)) ;;
     esac
-    case $verdict in killed | lived | not-viable) echo "$verdict" >"$kept/$i" ;; esac
     case $verdict in
       killed | not-viable) ;;
       *)
         jq -r --arg file "$file" --arg verdict "$verdict" \
-          '[$file, .line_offset + 1, .mutation_slug, $verdict, .old_text, .new_text] | @tsv' "$gen/one" >>"$SURVIVORS"
+          '[$file, .line_offset + 1, .mutation_slug, $verdict, .old_text, .new_text] | @tsv' "$gen/one" >>"$rows"
         ;;
     esac
+    [ "$unchecked" -lt "$check_every" ] || check_and_keep
   done
+  [ "$unchecked" -eq 0 ] || check_and_keep
   file_counts
-  git -C "$SRC" diff --quiet || die 9 "$file: the copy of the source is not clean after the run"
   [ "$((lived + timed_out + unclear))" -eq 0 ] || not_noticed=1
   if [ "$killed" -eq 0 ]; then
     say "$file: no change was killed, so nothing was tested"
@@ -388,4 +434,8 @@ done <"$OUT/files.txt"
 
 [ "$not_noticed" -eq 0 ] || die 1 "not every change was noticed; the result file is $SURVIVORS"
 [ "$untested" -eq 0 ] || die 7 "not every file was tested"
-say "PASS: $files_done files, every change was noticed or does not build"
+if [ -n "$SLUGS" ]; then
+  say "PASS of the kinds $SLUGS only: $files_done files; the other kinds of change were not tried, so this is no evidence for a release"
+else
+  say "PASS: $files_done files, every change was noticed or does not build"
+fi

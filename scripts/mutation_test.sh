@@ -25,7 +25,8 @@ echo "$HOME" >>"$FAKE/homes"
 word=$(sed -n 's/^var v = //p' a/guard.go)
 [ "$word" = SAME ] || { echo "$word" >>"$FAKE/tried"; echo $(($(cat "$FAKE/clock") + 40)) >"$FAKE/clock"; }
 case $word in
-  SAME) cat "$FAKE/baseline"; exit "$(cat "$FAKE/baseline-exit")" ;;
+  SAME) [ ! -f "$FAKE/breaks" ] || [ ! -s "$FAKE/tried" ] || { printf 'FAIL\texample.com/m/a\t0.1s\n'; exit 1; }
+    cat "$FAKE/baseline"; exit "$(cat "$FAKE/baseline-exit")" ;;
   KILL*) printf -- '--- FAIL: TestGuard (0.00s)\nFAIL\texample.com/m/a\t0.1s\nFAIL\n'; exit 1 ;;
   PANIC) printf 'panic: mewt\nFAIL\texample.com/m/a\t0.1s\nFAIL\n'; exit 1 ;;
   LIVE*) printf 'ok\texample.com/m/a\t0.1s\n' ;;
@@ -43,6 +44,7 @@ cat >"$FAKE/bin/mewt" <<'EOF'
 case "$3 ${4:-}" in
   "mutate ") exit 0 ;;
   "print mutants") cat "$FAKE/mutants.json" ;;
+  "print mutations") echo '{"mutations":[{"slug":"IF"},{"slug":"IT"}]}' ;;
   *) exit 9 ;;
 esac
 EOF
@@ -55,7 +57,12 @@ cat >"$FAKE/bin/curl" <<'EOF'
 while [ "$1" != -o ]; do shift; done
 echo "not the pinned archive" >"$2"
 EOF
-chmod +x "$FAKE/bin/go" "$FAKE/bin/mewt" "$FAKE/bin/date" "$FAKE/bin/curl"
+cat >"$FAKE/bin/cp" <<'EOF'
+#!/bin/sh
+case $2 in *.log) if [ -f "$FAKE/full" ]; then echo "cp: $2: No space left on device" >&2; exit 1; fi ;; esac
+exec /bin/cp "$@"
+EOF
+chmod +x "$FAKE/bin/cp" "$FAKE/bin/go" "$FAKE/bin/mewt" "$FAKE/bin/date" "$FAKE/bin/curl"
 
 # The two-byte letter in the comment tells an offset in bytes from one in
 # characters: SAME starts at byte 24.
@@ -80,7 +87,7 @@ changes() {
 # fresh NAME: starts a case with nothing kept and tests that pass.
 fresh() {
   name=$1
-  rm -rf "${T:?}/keep" "${T:?}/out" "${T:?}/runs"
+  rm -rf "${T:?}/keep" "${T:?}/out" "${T:?}/runs" "${FAKE:?}/breaks" "${FAKE:?}/full"
   printf -- '--- PASS: TestGuard (0.00s)\nPASS\n' >"$FAKE/baseline"
   echo 0 >"$FAKE/baseline-exit"
   echo 1000 >"$FAKE/clock"
@@ -131,7 +138,10 @@ tried ""
 logs "2 killed, 0 lived, 0 timed out, 0 unclear, 1 not viable; 0 of them run now"
 
 name="a kept result that is no known word is tried again"
-for kept in "$T"/keep/*/1; do echo kil >"$kept"; done
+for kept in "$T"/keep/*.txt; do
+  sed 's/^1 killed$/1 kil/' "$kept" >"$T/kept"
+  mv "$T/kept" "$kept"
+done
 run 0 -- --files a/guard.go
 tried "KILL "
 
@@ -144,6 +154,13 @@ tried "KILL NOBUILD PANIC "
 name="other kinds of change end the kept results"
 run 0 MUTATION_SLUGS=IF,IT -- --files a/guard.go
 tried "KILL NOBUILD PANIC "
+name="a pass of some kinds says that it is one"
+tail -n 1 "$T/log" | grep -q '^mutation: PASS of the kinds IF,IT only: .* no evidence for a release$' || fail "its last line does not say so"
+name="a kind that mewt does not know"
+run 2 MUTATION_SLUGS=IF,XX -- --files a/guard.go
+logs 'does not know: "XX"'
+run 2 MUTATION_SLUGS=IF, -- --files a/guard.go
+tried ""
 
 fresh "a change that no test noticed"
 changes KILL LIVE
@@ -166,12 +183,31 @@ run 1 -- --files a/guard.go
 tried "CRASH HANG NOTOOL "
 
 fresh "the time limit"
-changes KILL1 KILL2 KILL3
-run 3 MUTATION_LIMIT=1 -- --files a/guard.go
-logs "a/guard.go: 1 of 3 changes: 1 killed"
+# each change takes 40 s: 27 fit in 18 minutes, and the last ends at the limit
+# shellcheck disable=SC2046 # no word has a space
+changes $(seq -f 'KILL%02g' 1 30)
+run 3 MUTATION_LIMIT=18 -- --files a/guard.go
+logs "a/guard.go: 26 of 30 changes: 26 killed"
+logs "the last 1 of them are not kept"
 name="a run after the time limit goes on"
 run 0 -- --files a/guard.go
-tried "KILL2 KILL3 "
+tried "KILL26 KILL27 KILL28 KILL29 KILL30 "
+
+fresh "tests that fail without a change after the changes"
+changes KILL LIVE
+: >"$FAKE/breaks"
+run 6 -- --files a/guard.go
+[ ! -s "$T/out/survivors.tsv" ] || fail "a result that does not count is in the result file"
+name="results that do not count are not kept"
+rm "$FAKE/breaks"
+run 1 -- --files a/guard.go
+tried "KILL LIVE "
+
+fresh "a test log that cannot be kept"
+changes HANG
+: >"$FAKE/full"
+run 4 -- --files a/guard.go
+! grep -q timed-out "$T/log" || fail "the log names the result of a change"
 
 fresh "tests that fail without a change"
 changes KILL
@@ -236,13 +272,15 @@ run 4 MUTATION_MEWT= -- --files a/guard.go
 logs "refused: mewt-"
 tried ""
 
-# The real list: each package is there, and each pattern names a test of it.
+# The real list: each file is there, and each pattern names a test of its
+# package.
 name="the list of Cops"
 : >"$T/log"
 grep -v -e '^#' -e '^$' "$here/mutation-targets.txt" >"$T/targets"
 [ -s "$T/targets" ] || fail "it is empty"
 while IFS='|' read -r file pkg pattern; do
-  case $file in internal/*.go) ;; *) fail "$file is not a Go file under internal/" ;; esac
+  case $file in cmd/*.go | internal/*.go) ;; *) fail "$file is not a Go file under cmd/ or internal/" ;; esac
+  [ -f "$here/../$file" ] || fail "$file does not exist"
   [ -n "$pattern" ] || fail "$file has no pattern"
   cat "$here/../$pkg"/*_test.go | sed -n 's/^func \(Test[A-Za-z0-9_]*\)(.*/\1/p' | grep -qE "$pattern" ||
     fail "$file: no test of $pkg has a name like $pattern"
