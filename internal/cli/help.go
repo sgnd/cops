@@ -92,7 +92,8 @@ func (f helpFlag) name() string {
 }
 
 // help says what comes next at the level the words reach. It is the only
-// help there is: no help command, no help topics. A word that is not in the
+// help there is: run turns the word help in front into --help, and there are
+// no help topics. A word that is not in the
 // table is the same usage error it is without --help. command is the
 // table's words that were reached. Only what leads to a built command is
 // listed.
@@ -163,7 +164,8 @@ func (d helpData) text(top bool) string {
 	block(&b, "tiers, which cops schema gives for each command", tiers)
 	block(&b, "flags", flags)
 	if top {
-		b.WriteString("\nCommands that are coming soon are left out; cops schema --coming-soon lists them.\n")
+		b.WriteString("\nCommands that are coming soon are left out; cops schema --coming-soon lists them.\n" +
+			"This text is for a terminal. In a pipe or a file, or with COPS_AGENT=1, every answer is one line of JSON.\n")
 	}
 	return b.String()
 }

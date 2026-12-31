@@ -62,9 +62,12 @@ fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/cops-install.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
-# fetch URL FILE: download over HTTPS only, redirects included
+# fetch URL FILE [OPTION...]: download over HTTPS only, redirects included,
+# with more options for curl
 fetch() {
-  curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o "$2" "$1"
+  url=$1 to=$2
+  shift 2
+  curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "$@" -o "$to" "$url"
 }
 
 # latest_prerelease_tag: the tag_name of the newest release from the API
@@ -110,18 +113,31 @@ sha256_of() {
 
 echo "Downloading $file ..."
 # With no COPS_VERSION, releases/latest/download serves the newest full
-# release. Until v1.0.0 there is none, so that fetch 404s: fall back to the
-# newest prerelease named by the API. The guard keeps set -e from exiting on
-# the probe's failed fetch; if the API names no tag, base stays as it was and
-# get() prints its helpful error.
+# release. Until v1.0.0 there is none, so that fetch 404s: only then fall back
+# to the newest prerelease named by the API. If the API names no tag, base
+# stays as it was and get() prints its helpful error. When there is a full
+# release, GitHub sends the fetch on to releases/download/TAG first, so a 404
+# there means that release has no such file. Any other failure, such as a
+# dropped line, says nothing about the releases and stops the script; curl has
+# then said why on stderr.
 if [ -z "$v" ]; then
-  if ! fetch "$base/$file" "$tmp/$file"; then
-    tag=$(latest_prerelease_tag)
-    if [ -n "$tag" ]; then
-      echo "No stable release yet, installing $tag, a release candidate." >&2
-      base="https://github.com/$REPO/releases/download/$tag"
-    fi
-    get "$base/$file" "$tmp/$file"
+  if ! answer=$(fetch "$base/$file" "$tmp/$file" -w '%{http_code} %{url_effective}'); then
+    case "$answer" in
+      "404 "*/releases/download/*)
+        echo "The newest release has no $file; nothing was installed. See https://github.com/$REPO/releases" >&2
+        exit 1 ;;
+      "404 "*)
+        tag=$(latest_prerelease_tag)
+        if [ -n "$tag" ]; then
+          echo "No stable release yet, installing $tag, a release candidate." >&2
+          base="https://github.com/$REPO/releases/download/$tag"
+        fi
+        get "$base/$file" "$tmp/$file" ;;
+      *)
+        echo "The download of $base/$file failed (HTTP status ${answer%% *}; 000 means no answer); nothing was installed." >&2
+        echo "Check the internet connection (and HTTPS_PROXY), then run the line again." >&2
+        exit 1 ;;
+    esac
   fi
 else
   get "$base/$file" "$tmp/$file"
@@ -176,4 +192,4 @@ echo "(needs the GitHub CLI, gh):"
 echo "  curl --proto '=https' --tlsv1.2 -fsSLO $base/$file"
 echo "  gh attestation verify $file --repo $REPO --signer-workflow $REPO/.github/workflows/release.yml"
 echo
-echo "Next: cops version, then cops blue check in a folder you want to check."
+echo "Next: cops version, then cops update --data, then cops blue check in a folder you want to check."

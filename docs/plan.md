@@ -66,7 +66,7 @@ The command table holds more commands than work today. Each has its safety tier,
 | Across teams | `export` `import` `status` |
 | About Cops | `agent` `audit` `doctor` |
 
-Under the two teams, `check` is built, and on the red team the saved permissions `cops red grant add`, `list` and `remove`, and attack-surface discovery `cops red domain discover`, are built too. The blue team also has the types project, image, cloud and cluster, and the red team has the type site; those answer `COMING_SOON`. Plain synonyms: `ls` for `list`, `rm` for `remove`.
+Under the two teams, `check` is built, and on the red team the saved permissions `cops red grant add`, `list` and `remove`, and attack-surface discovery `cops red domain discover`, are built too. The blue team also has the types project, image, cloud and cluster, and the red team has the type site; those answer `COMING_SOON`. Plain synonyms: `ls` for `list`, `rm` for `remove`, and `cops help` for `cops --help`.
 
 ## Comes next
 

@@ -31,6 +31,15 @@ func newUpdateFlags() *updateFlags {
 	return f
 }
 
+// newerVersionHint says how to get a newer cops until update does it. It is
+// fixed text: cops does not look up which version is the newest. COPS_VERSION
+// stands before sh, as in front of curl the script would not see it.
+const newerVersionHint = "to get a newer cops, run the install line again: " +
+	"curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/sgnd/cops/main/install.sh | sh " +
+	"(before sh, put COPS_VERSION=vX.Y.Z for a version you choose, and the same COPS_INSTALL_DIR=DIR if you installed with one). " +
+	"Windows and details: https://github.com/sgnd/cops#install. " +
+	"For newer advisory data, run cops update --data"
+
 // runUpdate fetches the advisory data with --data. An agent may do that: it
 // fetches data from fixed addresses and no code. cops itself is not updated
 // by it yet, and that will need a person.
@@ -46,7 +55,7 @@ func runUpdate(c call) (Result, *out.Error) {
 		return Result{}, out.Usage("--timeout is not above zero")
 	}
 	if !f.data {
-		return Result{}, out.Errf(out.ExitError, "COMING_SOON", "cops update --data fetches the advisory data", "update of cops itself is coming soon")
+		return Result{}, out.Errf(out.ExitError, "COMING_SOON", newerVersionHint, "update of cops itself is coming soon")
 	}
 	dir, err := home.Dir()
 	if err != nil {

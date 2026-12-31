@@ -96,6 +96,26 @@ func TestBlueCheckPassesACleanFolder(t *testing.T) {
 	}
 }
 
+// A gate that passed over findings says how many, by severity. The verdict
+// and the exit code stay those of a pass, and a pass with none says no more.
+func TestAPassedGateCountsTheFindingsBelowIt(t *testing.T) {
+	root := tree(t, map[string]string{"Dockerfile": "FROM alpine:latest\nUSER app\n"})
+	r := run(t, false, "blue", "check", root, "--only", "iac")
+	if want := "blue team: passed, with 1 finding below what fails the gate (1 medium)\n"; r.code != out.ExitOK || !strings.HasPrefix(r.stdout, want) {
+		t.Errorf("exit %d, want 0 and the first line %q:\n%s", r.code, want, r.stdout)
+	}
+
+	d := checkData{Team: "red", Findings: []finding.Finding{{Severity: finding.SeverityInfo}, {Severity: finding.SeverityMedium}, {Severity: finding.SeverityLow}, {Severity: finding.SeverityMedium}}}
+	d.Gate.Passed = true
+	if want := "red team: passed, with 4 findings below what fails the gate (2 medium, 1 low, 1 info)\n"; !strings.HasPrefix(d.text(), want) {
+		t.Errorf("text = %q, want the first line %q", d.text(), want)
+	}
+	d.Findings = nil
+	if !strings.HasPrefix(d.text(), "red team: passed\n") {
+		t.Errorf("text = %q, want a plain pass", d.text())
+	}
+}
+
 // An advisory with no severity gives an unrated finding, which fails the
 // gate under its own rule and is never called medium.
 func TestUnratedAdvisoryFailsTheGate(t *testing.T) {
@@ -133,6 +153,39 @@ func TestBlueCheckFailsOnASecretAndNeverPrintsIt(t *testing.T) {
 	}
 }
 
+// A named rule and the generic one report the same key as two findings, each
+// with its own ID. The text says once, at the second, that both are one place.
+func TestTwoRulesAtOnePlaceAreSaidToBe(t *testing.T) {
+	// Built from parts, so this file holds no whole value.
+	value := "gh" + "p_" + strings.Repeat("Q7xK2mW9", 4) + "Rt5v"
+	root := tree(t, map[string]string{"settings.ini": "[app]\ntoken = " + value + "\n"})
+	_, a, _ := check(t, "blue", "check", root, "--only", "secret")
+	if len(a.Findings) != 2 || a.Findings[0].ID == a.Findings[1].ID || a.Findings[0].Rule == a.Findings[1].Rule {
+		t.Fatalf("findings = %+v, want two of different rules", a.Findings)
+	}
+	text := run(t, false, "blue", "check", root, "--only", "secret").stdout
+	line := "         rule " + a.Findings[0].Rule + " above reports settings.ini:2 too: this may be one secret, not two\n"
+	if strings.Count(text, "this may be one secret") != 1 || !strings.Contains(text, "secret found by rule "+a.Findings[1].Rule+"\n         at settings.ini:2\n"+line) {
+		t.Errorf("the text lacks %q at the second finding:\n%s", line, text)
+	}
+}
+
+// Two values of one rule on a line, the same line number in another file or
+// commit, and findings that are no secrets are not said to be one secret.
+func TestOtherPlacesAreNotSaidToBeOneSecret(t *testing.T) {
+	at := func(kind finding.Kind, rule, file, commit string) finding.Finding {
+		return finding.Finding{Kind: kind, Rule: rule, Locations: []finding.Location{{File: file, Line: 2, Commit: commit}}}
+	}
+	d := checkData{Findings: []finding.Finding{
+		at(finding.KindSecret, "a", "x", ""), at(finding.KindSecret, "a", "x", ""),
+		at(finding.KindSecret, "b", "y", ""), at(finding.KindSecret, "b", "x", "c1"),
+		at(finding.KindIaC, "c", "z", ""), at(finding.KindIaC, "d", "z", ""),
+	}}
+	if text := d.text(); strings.Contains(text, "one secret") {
+		t.Errorf("the text joins findings of different places:\n%s", text)
+	}
+}
+
 // A lockfile cops cannot read is not a clean project.
 func TestBlueCheckFailsWhenItLeftSomethingOut(t *testing.T) {
 	root := tree(t, map[string]string{
@@ -146,10 +199,18 @@ func TestBlueCheckFailsWhenItLeftSomethingOut(t *testing.T) {
 }
 
 // A kind that is asked for and coming soon fails; it is not left out quietly.
+// The reason says that it is coming soon.
 func TestAskingForAComingSoonKindFails(t *testing.T) {
 	code, a, _ := check(t, "blue", "check", "--only=code", tree(t, nil))
 	if code != out.ExitGateFailed || !slices.Contains(a.Gate.FailedRules, "kind-failed") {
 		t.Errorf("exit %d, gate %+v", code, a.Gate)
+	}
+	const reason = "this kind is coming soon, so it was not checked"
+	if len(a.Kinds) != 1 || a.Kinds[0].Kind != "code" || a.Kinds[0].Status != "failed" || a.Kinds[0].Reason != reason {
+		t.Errorf("kinds = %+v, want code failed: %s", a.Kinds, reason)
+	}
+	if text := run(t, false, "blue", "check", "--only=code", tree(t, nil)).stdout; !strings.Contains(text, "code       failed: "+reason+"\n") {
+		t.Errorf("the text does not say that the kind is coming soon:\n%s", text)
 	}
 }
 
