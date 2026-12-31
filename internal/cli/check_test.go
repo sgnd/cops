@@ -382,8 +382,9 @@ func TestRedCheckOfThisMachine(t *testing.T) {
 }
 
 // --templates on a red check loads the folder's templates and hands them to a
-// second engine, held to the same egress scope as the built ones. The target
-// is this machine here, so that scope is loopback only.
+// second engine, held to the same egress scope as the built ones, with the
+// rate of --rate. The target is this machine here, so that scope is loopback
+// only.
 func TestRedCheckTemplatesWiring(t *testing.T) {
 	var got []template.Config
 	newTemplate = func(c template.Config) *template.Engine { got = append(got, c); return template.New(c) }
@@ -391,12 +392,15 @@ func TestRedCheckTemplatesWiring(t *testing.T) {
 	dir := tree(t, map[string]string{
 		"http.yaml": "id: header-probe\ninfo:\n  name: Header probe\n  severity: info\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/\"\n    matchers:\n      - type: word\n        words:\n          - \"cops\"\n",
 	})
-	_, a, _ := check(t, "red", "check", "127.0.0.1", "--templates", dir)
+	_, a, _ := check(t, "red", "check", "127.0.0.1", "--templates", dir, "--rate", "2")
 	if len(got) != 1 {
 		t.Fatalf("the template engine was built %d times, want once", len(got))
 	}
 	if !got[0].OnlyLoopback || got[0].ScopeToTarget || got[0].Allow != nil {
 		t.Errorf("template scope = %+v, want loopback only", got[0])
+	}
+	if got[0].Rate != 2 {
+		t.Errorf("template rate = %v, want the 2 of --rate", got[0].Rate)
 	}
 	if len(got[0].Templates) != 1 || got[0].Templates[0].ID != "header-probe" {
 		t.Errorf("templates = %+v, want the one that was loaded", got[0].Templates)

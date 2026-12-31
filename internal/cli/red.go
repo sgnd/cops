@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"flag"
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,9 +28,9 @@ const (
 	modeActive  = "active"
 )
 
-// redFlags are the red check's flags: every check's, plus the mode and the
-// request rate an active run may use, and a folder of open-format templates
-// whose data-only checks run beside the built engines on a passive run.
+// redFlags are the red check's flags: every check's, plus the mode, a folder
+// of open-format templates whose data-only checks run beside the built engines
+// on a passive run, and the request rate of the active checks or the templates.
 type redFlags struct {
 	*checkFlags
 	mode      string
@@ -39,9 +41,33 @@ type redFlags struct {
 func newRedFlags() *redFlags {
 	f := &redFlags{checkFlags: newCheckFlags(redKinds)}
 	f.set.StringVar(&f.mode, "mode", modePassive, "how intrusive to be: `MODE` passive (read only) or active (proof-only web checks; needs a grant marked active)")
-	f.set.IntVar(&f.rate, "rate", 0, "the most requests a second an active run may send, up to the ceiling; 0 uses the ceiling")
-	f.set.StringVar(&f.templates, "templates", "", "also run the data-only checks in this `FOLDER` of open-format templates (http, tls, dns and tcp; a code or browser template is refused)")
+	f.set.IntVar(&f.rate, "rate", 0, "the most requests a second the active checks or the templates may send, up to the ceiling; 0 uses the ceiling; only with --mode active or --templates")
+	f.set.StringVar(&f.templates, "templates", "", "also run the data-only checks in this `FOLDER` of open-format templates (http, tls, dns and tcp; a code or browser template is refused); not together with --mode active")
 	return f
+}
+
+// check refuses a value or a mix of flags that would otherwise be dropped
+// without a word. The active checks and the templates each send through a
+// request budget of their own, so one run never does both: it would send more
+// than one run may.
+func (f *redFlags) check() *out.Error {
+	if f.mode != modePassive && f.mode != modeActive {
+		return out.Usage("--mode is passive or active")
+	}
+	if f.rate < 0 {
+		return out.Usage("--rate is below zero; give a number of requests a second, or 0 for the ceiling")
+	}
+	templatesGiven := false
+	f.set.Visit(func(fl *flag.Flag) { templatesGiven = templatesGiven || fl.Name == "templates" })
+	switch {
+	case templatesGiven && f.mode == modeActive:
+		return out.Usage("--templates and --mode active do not run together; run two checks, one with --templates and one with --mode active")
+	case templatesGiven && f.templates == "":
+		return out.Usage("--templates names no folder; give one, or leave the flag out")
+	case f.rate > 0 && !templatesGiven && f.mode != modeActive:
+		return out.Usage("--rate sets the pace of the active checks or the templates; use it with --mode active or --templates, or leave it out")
+	}
+	return nil
 }
 
 // activeBudget builds the shared request budget an active run paces through,
@@ -76,12 +102,15 @@ func runRedCheck(c call) (Result, *out.Error) {
 	if uerr != nil {
 		return Result{}, uerr
 	}
-	if f.mode != modePassive && f.mode != modeActive {
-		return Result{}, out.Usage("--mode is passive or active")
+	if uerr := f.check(); uerr != nil {
+		return Result{}, uerr
 	}
 	kinds, leftOut, uerr := f.kinds(redKinds, redComingSoon)
 	if uerr != nil {
 		return Result{}, uerr
+	}
+	if f.mode == modeActive && !slices.Contains(kinds, finding.KindWeb) {
+		return Result{}, out.Usage("--mode active checks only the web kind, which --only or --skip leaves out; keep web in, or leave --mode active out")
 	}
 	if target == "" {
 		return Result{}, out.Usage("give the host to look at: a name or an address")
@@ -114,6 +143,7 @@ func runRedCheck(c call) (Result, *out.Error) {
 				Allow:         allow,
 				Person:        c.confirm != nil && !c.agent,
 				Agent:         c.agent,
+				Rate:          float64(f.rate),
 			}))
 		}
 		return es
