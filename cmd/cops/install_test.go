@@ -28,11 +28,15 @@ const api = "https://api.github.com/repos/sgnd/cops/releases"
 // fakeCurl answers as curl -o FILE URL does: the file, or exit 22 (what
 // curl -f gives for a 404). It also serves the releases API from
 // $FAKE_SITE/api-releases.json, printed to stdout as the real API would.
+// With -w it prints the status and the last address of a 404. When
+// $FAKE_ANSWER is set, the first download fails: curl -w prints that, and
+// the exit code is $FAKE_EXIT.
 const fakeCurl = `#!/bin/sh
 echo "$*" >>"$FAKE_ARGS"
-out= url=
+out= url= w=
 while [ $# -gt 0 ]; do
   case "$1" in
+    -w) w=1; shift 2 ;;
     -o) out=$2; shift 2 ;;
     *) url=$1; shift ;;
   esac
@@ -44,7 +48,14 @@ case "$url" in
     cat "$FAKE_SITE/api-releases.json" ;;
   ` + releases + `*)
     p=${url#` + releases + `}
-    [ -f "$FAKE_SITE/$p" ] || exit 22
+    if [ -n "${FAKE_ANSWER:-}" ] && [ "${p#latest/}" != "$p" ]; then
+      [ -z "$w" ] || printf '%s' "$FAKE_ANSWER"
+      exit "$FAKE_EXIT"
+    fi
+    if [ ! -f "$FAKE_SITE/$p" ]; then
+      [ -z "$w" ] || printf '%s' "404 $url"
+      exit 22
+    fi
     cp "$FAKE_SITE/$p" "$out" ;;
   *) exit 6 ;;
 esac
@@ -306,6 +317,36 @@ func TestInstallNewestPrerelease(t *testing.T) {
 	}
 	if !hitAPI {
 		t.Errorf("fetched %q, want the releases API to be asked", r.fetched)
+	}
+}
+
+// Only the 404 that means there is no full release leads to a release
+// candidate (TestInstallNewestPrerelease). After any other failure of the first
+// download the script stops with the reason, does not ask for a candidate and
+// installs nothing, though there is one here.
+func TestInstallTakesNoCandidateAfterAnotherFailure(t *testing.T) {
+	const name = "cops_linux_amd64.tar.gz"
+	for _, tt := range []struct{ name, answer, exit, stderr string }{
+		{"no answer", "000 " + releases + "latest/download/" + name, "6", "failed (HTTP status 000;"},
+		{"a server error", "503 " + releases + "latest/download/" + name, "22", "failed (HTTP status 503;"},
+		{"a download that broke off", "200 https://files.example.invalid/x", "18", "failed (HTTP status 200;"},
+		{"a full release without the file", "404 " + releases + "download/v1.2.3/" + name, "22", "The newest release has no " + name},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			site := t.TempDir()
+			release(t, site, "download/v1.3.0-rc.1", map[string][]byte{name: archive(t, "#!/bin/sh\necho candidate\n")}, false)
+			write(t, filepath.Join(site, "api-releases.json"), []byte(`[{"tag_name": "v1.3.0-rc.1"}]`+"\n"), 0o644)
+			r := runInstall(t, site, "Linux", "x86_64", "FAKE_ANSWER="+tt.answer, "FAKE_EXIT="+tt.exit)
+			if r.code != 1 || !strings.Contains(r.stderr, tt.stderr) || !strings.Contains(r.stderr, "nothing was installed") {
+				t.Errorf("exit %d, stderr %q, want exit 1 and %q", r.code, r.stderr, tt.stderr)
+			}
+			if want := releases + "latest/download/" + name; strings.Join(r.fetched, " ") != want {
+				t.Errorf("fetched %q, want only %q", r.fetched, want)
+			}
+			if got := installed(t, filepath.Join(r.home, ".local", "bin", "cops")); got != "" {
+				t.Errorf("installed %q, want nothing", got)
+			}
+		})
 	}
 }
 
