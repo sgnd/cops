@@ -43,8 +43,8 @@ OPTIONS, redirects, variables, or another host or port than 443: the notes name
 it with the reason, and it did not run). `--templates` and
 `--mode active` do not run together: run two checks. `--rate N` lowers the
 requests a second, only with one of those two. When a note says `not
-complete`, a limit stopped the check, answers or headers did not come, or every
-page refused: tell the human what was not checked. The count `refused` is the
+complete`, a limit stopped the check, answers or headers did not come,
+answers came compressed, or every page refused: tell the human what was not checked. The count `refused` is the
 pages that answered with HTTP 401, 403, 429 or 5xx: say that the result there
 is about that page, not about the application. A note that says `could not be judged` names
 a TLS offer the host left without an answer: say that too, it does not fail

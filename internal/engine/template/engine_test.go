@@ -474,3 +474,28 @@ func TestARunThatIsRefusedByEveryPage(t *testing.T) {
 		})
 	}
 }
+
+// A body compressed without being asked for is not read: no match in it is
+// not_seen. A matcher that needs only the status is sure of its answer.
+func TestACompressedBodyIsNotSeen(t *testing.T) {
+	status := "id: s\ninfo:\n  name: s\n  severity: info\nhttp:\n  - path:\n      - \"{{BaseURL}}/\"\n    matchers:\n      - type: status\n        status:\n          - 200\n"
+	for _, tt := range []struct {
+		name, tmpl, rule string
+		notSeen          int
+		found            bool
+	}{
+		{"a word", httpTmpl, "missing-admin-page", 1, false},
+		{"the status", status, "s", 0, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			port, _ := serveTLS(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Encoding", "gzip")
+				_, _ = w.Write([]byte("packed"))
+			}))
+			res := runOn(t, New(Config{OnlyLoopback: true, Templates: []*Template{mustParse(t, tt.tmpl)}}), port, "127.0.0.1")
+			if res.Counts[engine.CountNotSeen] != tt.notSeen || res.Counts[engine.CountCut] != 0 || (hasRule(res, tt.rule) != nil) != tt.found {
+				t.Errorf("counts %v, findings %d; want not_seen %d and found %v", res.Counts, len(res.Findings), tt.notSeen, tt.found)
+			}
+		})
+	}
+}

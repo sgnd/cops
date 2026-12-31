@@ -125,7 +125,7 @@ func probeNotes(kinds []engine.KindReport) []string {
 			notes = append(notes, fmt.Sprintf("%s: not complete: %s stopped before the end, at %s; what was found until then is listed, the rest was not checked", ks, who, limitText(e.Stopped, level)))
 		}
 		if n := e.Counts[engine.CountNotSeen]; n > 0 {
-			notes = append(notes, fmt.Sprintf("%s: not complete: %d of %d requests of %s got no whole answer, so what they ask was not checked", ks, n, e.Counts[engine.CountRequests], who))
+			notes = append(notes, fmt.Sprintf("%s: not complete: %d of %d requests of %s got no whole answer, or a compressed one, which Cops does not read, so what they ask was not checked", ks, n, e.Counts[engine.CountRequests], who))
 		}
 		if n := e.Counts[engine.CountCut]; n > 0 {
 			notes = append(notes, fmt.Sprintf("%s: cut %d counts answers to %s that are longer than the %d KiB Cops reads of one; nothing was found in that part, and the rest was not checked", ks, n, who, most>>10))

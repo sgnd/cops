@@ -89,6 +89,19 @@ func TestCleanResponseHasNoWebFinding(t *testing.T) {
 	}
 }
 
+// An interim answer stands before the final one, and has none of its headers.
+func TestAnInterimAnswerIsPassedOver(t *testing.T) {
+	port, _ := serve(t, baseConfig(t, validCert(t)), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusEarlyHints)
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	res := run(t, New(Config{OnlyLoopback: true}), "127.0.0.1", port)
+	if has(res, "web-missing-referrer-policy") || res.Counts[engine.CountRefused] != 1 || res.Counts[engine.CountUnreadable] != 0 {
+		t.Errorf("the final answer was not judged: %v, counts %v", rules(res), res.Counts)
+	}
+}
+
 // A bare response (no security headers, no CSP) gives a finding for each
 // missing header and the missing policy.
 func TestMissingHeadersAreFound(t *testing.T) {

@@ -498,3 +498,17 @@ func TestALimitIsNamedBeforeTheRefusals(t *testing.T) {
 		t.Errorf("counts %v, stopped %q, %v", res.Counts, res.Stopped, err)
 	}
 }
+
+// A page compressed without being asked for is not read, so its probes are
+// not_seen.
+func TestACompressedPageIsNotSeen(t *testing.T) {
+	_, port, _ := tlsServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write([]byte("packed"))
+	})
+	e := newEngine(t, Config{OnlyLoopback: true, Active: true}, newTestBudget(100), port)
+	res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
+	if err != nil || res.Counts[engine.CountNotSeen] != len(probeParams) || res.Counts[engine.CountCut] != 0 {
+		t.Errorf("counts = %v, %v; want %d not_seen", res.Counts, err, len(probeParams))
+	}
+}

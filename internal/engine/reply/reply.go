@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/sgnd/cops/internal/egress"
 )
@@ -37,13 +38,14 @@ func Refused(status int) bool {
 	return status >= 500
 }
 
-// Cut says why a body is not whole.
+// Cut says why a body is not whole, or cannot be read as it is.
 type Cut int
 
 const (
-	Whole   Cut = iota // all of the body was read
-	Broken             // the answer stopped before its end: a timeout or a closed connection
-	TooLong            // the answer is longer than the limit
+	Whole      Cut = iota // all of the body was read
+	Broken                // the answer stopped before its end: a timeout or a closed connection
+	TooLong               // the answer is longer than the limit
+	Compressed            // the body came in a Content-Encoding nobody asked for, and nothing here unpacks it
 )
 
 // Final reads the headers of the final answer to req. An interim one, such as
@@ -55,6 +57,15 @@ func Final(r *bufio.Reader, req *http.Request) (*http.Response, error) {
 			return resp, err
 		}
 	}
+}
+
+// compressed reports whether the headers name a content coding. "identity" is
+// the name for none.
+func compressed(h http.Header) bool {
+	return slices.ContainsFunc(h.Values("Content-Encoding"), func(v string) bool {
+		v = strings.TrimSpace(v)
+		return v != "" && !strings.EqualFold(v, "identity")
+	})
 }
 
 // Read reads the answer to req from conn, at most limit bytes of it with its
@@ -71,6 +82,8 @@ func Read(conn io.Reader, req *http.Request, limit int64) (*http.Response, []byt
 	// one that stops at the limit gives no error.
 	noEnd := resp.ContentLength < 0 && !slices.Contains(resp.TransferEncoding, "chunked")
 	switch {
+	case len(body) > 0 && compressed(resp.Header):
+		return resp, body, Compressed, nil
 	case lr.N <= 0 && (err != nil || noEnd):
 		return resp, body, TooLong, nil
 	case err != nil:

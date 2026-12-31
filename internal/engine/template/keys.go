@@ -202,8 +202,9 @@ func each(v any, f func(map[string]any) error) error {
 // other without a word.
 var headerRe = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 
-// httpLineRe is the end of an HTTP request line.
-var httpLineRe = regexp.MustCompile(`(?i)[ \t]HTTP/[0-9]`)
+// httpLineRe is the end of an HTTP request line, after any of the separators
+// a server may take: a space, a tab, a vertical tab, a form feed or a bare CR.
+var httpLineRe = regexp.MustCompile(`(?i)[\s\v]HTTP/[0-9]`)
 
 // overrides are the names, in small letters and with dashes, by which a
 // request asks a server to treat it as one of another method.

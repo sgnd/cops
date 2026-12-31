@@ -310,7 +310,8 @@ func (r *run) runHTTP(t *Template, req *HTTPRequest, v vars) error {
 		}
 		switch judge(req.MatchersCondition, req.Matchers, resp) {
 		case unsure:
-			// Nothing in the part that was read, and the rest was not.
+			// Nothing in the part that was read, and the rest was not, or
+			// the body is compressed.
 			if resp.Cut == reply.TooLong {
 				r.counts[engine.CountCut]++
 			} else {

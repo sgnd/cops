@@ -21,6 +21,9 @@ func TestReadSaysWhetherTheBodyIsWhole(t *testing.T) {
 		{"broken in chunks", ok + "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n", Broken},
 		{"too long", ok + "Content-Length: 500\r\n\r\n" + long, TooLong},
 		{"too long, ends with the connection", ok + "\r\n" + long, TooLong},
+		{"compressed", ok + "Content-Encoding: gzip\r\nContent-Length: 5\r\n\r\nhello", Compressed},
+		{"compressed and too long", ok + "Content-Encoding: br\r\nContent-Length: 500\r\n\r\n" + long, Compressed},
+		{"not compressed, and says so", ok + "Content-Encoding: Identity\r\nContent-Length: 5\r\n\r\nhello", Whole},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			req, err := http.NewRequest(http.MethodGet, "https://a.example/", nil)
