@@ -34,11 +34,10 @@ func newUpdateFlags() *updateFlags {
 // newerVersionHint says how to get a newer cops until update does it. It is
 // fixed text: cops does not look up which version is the newest. COPS_VERSION
 // stands before sh, as in front of curl the script would not see it.
-const newerVersionHint = "for a newer cops on Linux or macOS, run the install line again: " +
+const newerVersionHint = "to get a newer cops, run the install line again: " +
 	"curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/sgnd/cops/main/install.sh | sh " +
-	"(it installs the newest full release, or the newest release candidate while there is no full release; " +
-	"for a version you choose, end the line with | COPS_VERSION=vX.Y.Z sh, or vX.Y.Z-rc.N for a candidate). " +
-	"On Windows, download cops_windows_amd64.zip from https://github.com/sgnd/cops/releases. " +
+	"(before sh, put COPS_VERSION=vX.Y.Z for a version you choose, and the same COPS_INSTALL_DIR=DIR if you installed with one). " +
+	"Windows and details: https://github.com/sgnd/cops#install. " +
 	"For newer advisory data, run cops update --data"
 
 // runUpdate fetches the advisory data with --data. An agent may do that: it

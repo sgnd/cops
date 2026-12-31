@@ -80,8 +80,8 @@ func TestUpdateSaysHowToGetANewerCops(t *testing.T) {
 		t.Errorf("person: %+v, want the hint %q", person, e.Error.Hint)
 	}
 	for _, want := range []string{
-		install, "newest release candidate while there is no full release", "| COPS_VERSION=vX.Y.Z sh", "vX.Y.Z-rc.N",
-		"cops_windows_amd64.zip from https://github.com/sgnd/cops/releases", "cops update --data",
+		install, "before sh, put COPS_VERSION=vX.Y.Z ", "the same COPS_INSTALL_DIR=DIR if you installed with one",
+		"Windows and details: https://github.com/sgnd/cops#install", "cops update --data",
 	} {
 		if !strings.Contains(e.Error.Hint, want) {
 			t.Errorf("the hint lacks %q: %s", want, e.Error.Hint)
