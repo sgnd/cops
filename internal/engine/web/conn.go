@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"github.com/sgnd/cops/internal/engine"
+	"github.com/sgnd/cops/internal/engine/reply"
 )
 
 // userAgent names the client in the one request the header check sends. It is
@@ -55,7 +56,9 @@ func (c *checker) hello() (tls.ConnectionState, http.Header, error) {
 	hdr, err := fetchHeaders(ctx, conn, c.host)
 	if err != nil {
 		// TLS came up; the headers just could not be read. The TLS findings
-		// still stand, so this is not an error for the whole run.
+		// still stand, so this is not an error for the whole run. The
+		// headers were not checked, and that is counted.
+		c.counts[engine.CountUnreadable]++
 		return state, nil, nil
 	}
 	return state, hdr, nil
@@ -80,7 +83,7 @@ func fetchHeaders(ctx context.Context, conn net.Conn, host string) (http.Header,
 	if err := req.Write(conn); err != nil {
 		return nil, err
 	}
-	resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(conn, maxResponse)), req)
+	resp, err := reply.Final(bufio.NewReader(io.LimitReader(conn, maxResponse)), req)
 	if err != nil {
 		return nil, err
 	}

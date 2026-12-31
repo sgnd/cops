@@ -375,6 +375,10 @@ func TestRedCheckOfThisMachine(t *testing.T) {
 			t.Errorf("kind %d = %+v, want %s ok", i, a.Kinds[i], want)
 		}
 	}
+	// Port 443 refuses here, and both checks that ask it say so.
+	if _, _, stdout := check(t, "red", "domain", "discover", "127.0.0.1"); !strings.Contains(stdout, "domain: no HTTPS was found on port 443") {
+		t.Errorf("discovery does not say that there is no HTTPS: %s", stdout)
+	}
 	// The kinds of the blue team are not asked for here, so they do not fail it.
 	if slices.Contains(a.Gate.FailedRules, "kind-skipped") {
 		t.Errorf("gate = %+v", a.Gate)
@@ -435,6 +439,37 @@ func TestRedCheckTemplatesFolderErrors(t *testing.T) {
 	r = run(t, true, "red", "check", "127.0.0.1", "--templates", empty)
 	if e := decode(t, r.stdout); e.Error == nil || e.Error.Code != "USAGE" {
 		t.Errorf("no runnable template: %+v", r)
+	}
+}
+
+// Refused template files are counted and named beside the ones that run.
+// When --only leaves out every kind the templates check, the answer says that
+// none ran, and the template engine stands under no kind.
+func TestRedCheckSaysWhichTemplatesDidNotRun(t *testing.T) {
+	dir := tree(t, map[string]string{
+		"http.yaml":     "id: header-probe\ninfo:\n  name: Header probe\n  severity: info\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/\"\n    matchers:\n      - type: word\n        words:\n          - \"cops\"\n",
+		"sub/code.yaml": "id: x\ninfo:\n  name: x\ncode: []\n",
+	})
+	const refused, none = "templates: 1 refused, so not run: sub/code.yaml (a code template runs code on this machine and is refused)", "templates: no template ran, as --only or --skip leaves out every kind they check: web"
+	_, _, stdout := check(t, "red", "check", "127.0.0.1", "--only", "web", "--templates", dir)
+	if !strings.Contains(stdout, refused) || strings.Contains(stdout, none) || !strings.Contains(stdout, `"name":"template"`) {
+		t.Errorf("with the web kind: %s", stdout)
+	}
+	_, _, stdout = check(t, "red", "check", "127.0.0.1", "--only", "tls", "--templates", dir)
+	if !strings.Contains(stdout, none) || strings.Contains(stdout, `"name":"template"`) {
+		t.Errorf("without the web kind: %s", stdout)
+	}
+}
+
+// The names of refused files are cleaned, and only the first are given.
+func TestTemplateNotesCleanTheNames(t *testing.T) {
+	got := templateNotes(nil, template.Loaded{Files: 3, Refused: 3, RefusedFiles: []template.Refusal{{Name: "a\x1b[2J.yaml", Reason: "why"}, {Name: "b.yaml", Reason: "because"}}}, redKinds)
+	if len(got) != 1 || !strings.Contains(got[0], "templates: 3 refused, so not run: a?[2J.yaml (why), b.yaml (because) and 1 more") {
+		t.Errorf("notes = %q", got)
+	}
+	got = templateNotes(nil, template.Loaded{Files: 1, Refused: 1, RefusedFiles: []template.Refusal{{Name: strings.Repeat("é", 101), Reason: "why"}}}, redKinds)
+	if len(got) != 1 || !strings.Contains(got[0], ": "+strings.Repeat("é", 100)+"... (why)") {
+		t.Errorf("a long name: %q", got)
 	}
 }
 

@@ -1,9 +1,11 @@
 package template
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/sgnd/cops/internal/finding"
@@ -36,6 +38,15 @@ func TestLoadDir(t *testing.T) {
 	}
 	if loaded.Files != 3 || loaded.Refused != 1 {
 		t.Errorf("loaded = %+v, want 3 files, 1 refused", loaded)
+	}
+	if !slices.Equal(loaded.RefusedFiles, []Refusal{{"code.yaml", "a code template runs code on this machine and is refused"}}) {
+		t.Errorf("refused files = %q, want code.yaml and why", loaded.RefusedFiles)
+	}
+	for i := range MaxRefused + 2 {
+		write(fmt.Sprintf("sub/bad%d.yaml", i), "code: []\n")
+	}
+	if _, loaded, err = LoadDir(dir); err != nil || loaded.Refused != MaxRefused+3 || len(loaded.RefusedFiles) != MaxRefused || loaded.RefusedFiles[1].Name != "sub/bad0.yaml" {
+		t.Errorf("many refused: %+v, %v; want %d counted and %d named", loaded, err, MaxRefused+3, MaxRefused)
 	}
 	ids := map[string]bool{}
 	for _, tmpl := range tmpls {

@@ -37,6 +37,8 @@ import (
 	"strings"
 
 	"github.com/goccy/go-yaml"
+
+	"github.com/sgnd/cops/internal/finding"
 )
 
 // The safety errors the parse returns. They are fixed text and name no
@@ -111,9 +113,26 @@ func (t *Template) Protocols() []string {
 	return ps
 }
 
+// Kinds are the kinds the template's requests check, in a fixed order. A
+// scripted template has every kind: it is refused as a whole, and that is
+// counted whatever kind was asked for.
+func (t *Template) Kinds() []finding.Kind {
+	var ks []finding.Kind
+	if t.Scripted || len(t.HTTP) > 0 {
+		ks = append(ks, finding.KindWeb)
+	}
+	if t.Scripted || len(t.SSL) > 0 {
+		ks = append(ks, finding.KindTLS)
+	}
+	if t.Scripted || len(t.TCP) > 0 || len(t.DNS) > 0 {
+		ks = append(ks, finding.KindService)
+	}
+	return ks
+}
+
 // rawTemplate is the shape read from the YAML before the matchers and
-// extractors are compiled. Only the keys the engine reads are named; the top
-// level is inspected apart for protocol keys the engine refuses.
+// extractors are compiled. Only the keys the engine reads are named; checkAllKeys
+// refuses the others.
 type rawTemplate struct {
 	ID   string    `yaml:"id"`
 	Info rawInfo   `yaml:"info"`
@@ -143,7 +162,8 @@ var idRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 
 // Parse reads one template and returns it, or a safety error. It refuses,
 // before the engine ever runs, a code template, a protocol it does not run,
-// and a matcher it cannot evaluate. A scripted template parses and carries
+// a matcher it cannot evaluate, and any key that asks for what the engine does
+// not do (see keys.go). A scripted template parses and carries
 // the Scripted flag; the engine refuses to run it without a person and a
 // verified signature.
 func Parse(data []byte) (*Template, error) {
@@ -232,6 +252,12 @@ func Parse(data []byte) (*Template, error) {
 	}
 	if len(t.Protocols()) == 0 {
 		return nil, ErrNoProtocol
+	}
+	if err := checkAllKeys(top); err != nil {
+		return nil, err
+	}
+	if err := t.checkRequests(); err != nil {
+		return nil, err
 	}
 	return t, nil
 }

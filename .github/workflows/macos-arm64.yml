@@ -1,16 +1,21 @@
 # The unit and integration tests on Apple silicon (macOS arm64), in their own
 # workflow so that a run that waits for an arm64 runner until it is cancelled
-# cannot turn the ci.yml run red. This is not a required check: ci.yml's
-# test (macos-15-intel) is the required macOS gate, and release.yml reads that
-# one (not this workflow). cops has no code for one CPU of macOS only, and
-# release.yml still runs the darwin/arm64 archive on Apple silicon before it
-# publishes.
+# cannot turn the ci.yml run red. It runs on each push to main and by hand,
+# not on pull requests: the hosted arm64 pool often has no runner to give, and
+# this is not a required check. ci.yml's test (macos-15-intel) is the required
+# macOS gate, and release.yml reads that one, not this workflow. The release
+# tool (release.sh) reads this one: it tags a commit only when the runs its
+# push to main started are green. A run started by hand does not count there,
+# so rerun the push's own run when it got no runner; the tool passes over a job
+# without a runner only with a written reason, which the notes then show. cops
+# has no code for one CPU of macOS only, and release.yml still runs the
+# darwin/arm64 archive on Apple silicon before it publishes.
 name: macos-arm64
 
 on:
   push:
     branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read

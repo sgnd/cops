@@ -158,9 +158,20 @@ if own.startswith("127."):
 
 class Answer(socketserver.BaseRequestHandler):
     def handle(self):
+        self.request.settimeout(5)
+        if self.server.server_address[1] == 443:
+            # An answer that is not TLS: a port with no HTTPS. One that closes
+            # without an answer leaves the web and tls checks not complete.
+            try:
+                self.request.sendall(b"HTTP/1.0 400 Bad Request\r\n\r\n")
+                self.request.shutdown(socket.SHUT_WR)
+                while self.request.recv(4096):
+                    pass
+            except OSError:
+                pass
+            return
         if self.server.server_address[1] != 6379:
             return
-        self.request.settimeout(5)
         try:
             if self.request.recv(64).startswith(b"PING"):
                 self.request.sendall(b"+PONG\r\n")

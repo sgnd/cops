@@ -41,6 +41,7 @@ import (
 
 	"github.com/sgnd/cops/internal/egress"
 	"github.com/sgnd/cops/internal/engine"
+	"github.com/sgnd/cops/internal/engine/reply"
 	"github.com/sgnd/cops/internal/finding"
 )
 
@@ -172,9 +173,19 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 
 	// The one reach of discovery that touches the target: read the names its
 	// certificate lists. A certificate that cannot be read leaves discovery to
-	// the canonical name and the resolution; it is not an error for the run.
-	sans, dials, _ := e.sans(ctx, guard, t.Root, addrs[0], e.port)
+	// the canonical name and the resolution; it is not an error for the run,
+	// but it is counted. A port with no HTTPS has no certificate (no_answer);
+	// any other certificate that was not read leaves the map incomplete
+	// (not_seen).
+	sans, dials, serr := e.sans(ctx, guard, t.Root, addrs[0], e.port)
 	counts[engine.CountRequests] += dials
+	switch {
+	case serr == nil:
+	case reply.NoHTTPS(serr):
+		counts[engine.CountNoAnswer]++
+	default:
+		counts[engine.CountNotSeen]++
+	}
 	for _, n := range sans {
 		add(n)
 	}

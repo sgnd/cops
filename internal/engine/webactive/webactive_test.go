@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -154,9 +155,34 @@ func TestBudgetStopsTheRun(t *testing.T) {
 	defer srv.Close()
 	b := newTestBudget(1) // one request, then the kill switch
 	e := newEngine(t, Config{OnlyLoopback: true, Active: true}, b, port)
-	_, _ = e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
+	res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
 	if n := accepted.Load(); n > 1 {
 		t.Errorf("the server was reached %d times on a budget of 1", n)
+	}
+	// What the one request showed is kept, the stop is named, and the request
+	// that was refused is not counted.
+	if !has(res, "web-xss-reflected") || res.Stopped != engine.StopBudget || res.Counts[engine.CountRequests] != 1 {
+		t.Errorf("findings %v, stopped %q, counts %v", rules(res), res.Stopped, res.Counts)
+	}
+	// Six probes and one OPTIONS request: a budget of exactly that is no stop.
+	e = newEngine(t, Config{OnlyLoopback: true, Active: true}, newTestBudget(len(probeParams)+1), port)
+	if res, err = e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind}); err != nil || res.Stopped != "" {
+		t.Errorf("a budget that is enough: stopped %q, %v", res.Stopped, err)
+	}
+}
+
+// An active run that is over keeps no clean face: it names the reason.
+func TestACanceledActiveRunSaysSo(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	b := newTestBudget(100)
+	e := newEngine(t, Config{OnlyLoopback: true, Active: true}, b, 1)
+	cancel()
+	res, err := e.Run(ctx, engine.Target{Root: "127.0.0.1", Kinds: webKind})
+	if err != nil || res.Stopped != engine.StopCanceled {
+		t.Errorf("stopped %q, %v; want %q", res.Stopped, err, engine.StopCanceled)
 	}
 }
 
@@ -360,4 +386,64 @@ func (c countingListener) Accept() (net.Conn, error) {
 		c.n.Add(1)
 	}
 	return conn, err
+}
+
+// A site that answers a plain request and drops every probe was not checked:
+// each probe with no answer is counted.
+func TestDroppedProbesAreNotSeen(t *testing.T) {
+	_, port, _ := tlsServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.RawQuery == "" {
+			_, _ = w.Write([]byte("home"))
+			return
+		}
+		panic(http.ErrAbortHandler)
+	})
+	e := newEngine(t, Config{OnlyLoopback: true, Active: true}, newTestBudget(100), port)
+	res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
+	if want := len(probeParams) + 1; err != nil || res.Counts[engine.CountNotSeen] != want || res.Counts[engine.CountRequests] != want {
+		t.Errorf("counts = %v, %v; want %d requests, all not_seen", res.Counts, err, want)
+	}
+}
+
+// A body that was cut and does not hold the marker is no clean answer: one
+// that broke off is not_seen, one that is too long is cut. A marker in the
+// part that was read stands.
+func TestACutBodyIsNoCleanAnswer(t *testing.T) {
+	n := len(probeParams)
+	for _, tt := range []struct {
+		name          string
+		reflect       bool
+		length        int // the Content-Length; the handler sends all of it only when it is long
+		long          bool
+		notSeen, cuts int
+	}{
+		{"broken", false, 1000, false, n, 0},
+		{"broken, with the marker", true, 1000, false, 0, 0},
+		{"too long", false, MaxResponse + 1, true, 0, n},
+		{"too long, with the marker", true, MaxResponse + 1, true, 0, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, port, _ := tlsServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					return
+				}
+				body := "hello"
+				if tt.reflect {
+					for _, p := range probeParams {
+						body += r.URL.Query().Get(p)
+					}
+				}
+				if tt.long {
+					body += strings.Repeat("a", tt.length-len(body))
+				}
+				w.Header().Set("Content-Length", strconv.Itoa(tt.length))
+				_, _ = w.Write([]byte(body))
+			})
+			e := newEngine(t, Config{OnlyLoopback: true, Active: true}, newTestBudget(100), port)
+			res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
+			if err != nil || res.Counts[engine.CountNotSeen] != tt.notSeen || res.Counts[engine.CountCut] != tt.cuts || has(res, "web-xss-reflected") != tt.reflect {
+				t.Errorf("counts %v, findings %v, %v", res.Counts, rules(res), err)
+			}
+		})
+	}
 }

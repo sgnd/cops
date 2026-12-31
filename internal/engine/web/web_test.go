@@ -8,6 +8,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -16,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sgnd/cops/internal/egress"
 	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/finding"
 )
@@ -279,4 +282,101 @@ func cert(t *testing.T, notBefore, notAfter time.Time) tls.Certificate {
 		t.Fatal(err)
 	}
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+}
+
+// hastyConn gives up on its peer after a second, so a test need not wait for
+// the timeout of the check.
+type hastyConn struct{ net.Conn }
+
+func (c hastyConn) SetDeadline(time.Time) error {
+	return c.Conn.SetDeadline(time.Now().Add(time.Second))
+}
+
+// A host that takes the request and never answers it leaves the web kind
+// incomplete: its headers were not checked.
+func TestHeadersThatDoNotComeAreCounted(t *testing.T) {
+	hold := make(chan struct{})
+	port, _ := serve(t, baseConfig(t, validCert(t)), http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-hold }))
+	t.Cleanup(func() { close(hold) })
+	e := New(Config{OnlyLoopback: true})
+	e.port = port
+	dial := e.dial
+	e.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return hastyConn{conn}, nil
+	}
+	res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: []finding.Kind{finding.KindWeb}})
+	if err != nil || res.Counts[engine.CountUnreadable] != 1 {
+		t.Errorf("counts = %v, %v; want unreadable 1", res.Counts, err)
+	}
+}
+
+// So does a host that closes the connection in place of its headers.
+func TestHeadersOfAClosedConnectionAreCounted(t *testing.T) {
+	port, _ := serve(t, baseConfig(t, validCert(t)), http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	if res := run(t, New(Config{OnlyLoopback: true}), "127.0.0.1", port); res.Counts[engine.CountUnreadable] != 1 {
+		t.Errorf("counts = %v, want unreadable 1", res.Counts)
+	}
+}
+
+// A host with no way to it was not checked. One that refuses the connection
+// has no HTTPS there.
+func TestAHostWithNoWayToItIsNotSeen(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		want engine.Count
+	}{
+		{"no route", errors.New("no route to host"), engine.CountNotSeen},
+		{"refused", egress.ConnRefused, engine.CountNoAnswer},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := New(Config{OnlyLoopback: true})
+			e.dial = func(context.Context, string, string) (net.Conn, error) { return nil, tt.err }
+			if res := run(t, e, "127.0.0.1", 443); res.Counts[tt.want] != 1 || res.Counts[engine.CountNotSeen]+res.Counts[engine.CountNoAnswer] != 1 {
+				t.Errorf("counts = %v, want %s 1", res.Counts, tt.want)
+			}
+		})
+	}
+}
+
+// A host that breaks off the TLS handshake has HTTPS, and nothing of it was
+// checked. Only an answer that is not TLS shows that there is none.
+func TestABrokenHandshakeIsNotSeen(t *testing.T) {
+	for _, tt := range []struct {
+		name, answer string
+		want         engine.Count
+	}{
+		{"a TLS alert", "\x15\x03\x03\x00\x02\x02\x70", engine.CountNotSeen}, // fatal, unrecognized name
+		{"closed without an answer", "", engine.CountNotSeen},
+		{"not TLS", "HTTP/1.0 400 Bad Request\r\n\r\n", engine.CountNoAnswer},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = l.Close() })
+			go func() {
+				for {
+					conn, err := l.Accept()
+					if err != nil {
+						return
+					}
+					_, _ = conn.Read(make([]byte, 4096))
+					_, _ = conn.Write([]byte(tt.answer))
+					_ = conn.(*net.TCPConn).CloseWrite()
+					_, _ = io.Copy(io.Discard, conn) // until the client closes, so no reset overtakes the answer
+					_ = conn.Close()
+				}
+			}()
+			res := run(t, New(Config{OnlyLoopback: true}), "127.0.0.1", l.Addr().(*net.TCPAddr).Port)
+			if res.Counts[tt.want] != 1 || res.Counts[engine.CountNotSeen]+res.Counts[engine.CountNoAnswer] != 1 {
+				t.Errorf("counts = %v, want %s 1", res.Counts, tt.want)
+			}
+		})
+	}
 }

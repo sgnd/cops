@@ -7,9 +7,12 @@ import (
 
 	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/engine/exposure"
+	"github.com/sgnd/cops/internal/engine/template"
 	"github.com/sgnd/cops/internal/engine/web"
+	"github.com/sgnd/cops/internal/engine/webactive"
 	"github.com/sgnd/cops/internal/finding"
 	"github.com/sgnd/cops/internal/out"
+	"github.com/sgnd/cops/internal/ratebudget"
 )
 
 // explained adds the notes on the counts to the answer of a check. It takes
@@ -27,8 +30,9 @@ func explained(r Result, err *out.Error) (Result, *out.Error) {
 // countNotes says what the counts mean that do not explain themselves:
 // allowed, not_found, and the requests of a red check with the ports asked.
 func countNotes(kinds []engine.KindReport) []string {
-	var notes, https []string
-	conns, refused := 0, false
+	notes := probeNotes(kinds)
+	var https []string
+	conns, refused, noHeaders, noHTTPS := 0, false, false, false
 	for _, k := range kinds {
 		if n := k.Counts[engine.CountAllowed]; k.Kind == finding.KindSecret && n > 0 {
 			notes = append(notes, fmt.Sprintf("secret: allowed %d counts what looked like a secret to a rule and was let through, because it reads as a placeholder, a name, a path or the hash of a file; that rule does not report it, but another rule still may", n))
@@ -46,6 +50,7 @@ func countNotes(kinds []engine.KindReport) []string {
 				notes = append(notes, portsNote(n, unseen))
 			case e.Name == web.Name:
 				https, conns, refused = append(https, string(k.Kind)), n, unseen
+				noHeaders, noHTTPS = e.Counts[engine.CountUnreadable] > 0, e.Counts[engine.CountNoAnswer] > 0
 			}
 		}
 	}
@@ -59,7 +64,76 @@ func countNotes(kinds []engine.KindReport) []string {
 		}
 		notes = append(notes, s)
 	}
+	if noHTTPS {
+		notes = append(notes, strings.Join(https, ", ")+": "+noHTTPSNote)
+	}
+	if noHeaders {
+		notes = append(notes, "web: not complete: the host took the connection, but its response headers did not come or could not be read, so they were not checked")
+	}
 	return notes
+}
+
+// noHTTPSNote says what no_answer means for the passive web check and for
+// discovery.
+const noHTTPSNote = "no HTTPS was found on port 443: the host refused the connection, or what answers there is not TLS, so there was nothing to check"
+
+// probeNotes says what the templates and the active checks did not check, once
+// for each of them with its kinds: a limit they stopped at, requests with no
+// whole answer, and answers too long to read.
+func probeNotes(kinds []engine.KindReport) []string {
+	var order []engine.EngineReport
+	under := map[string][]string{}
+	for _, k := range kinds {
+		for _, e := range k.Engines {
+			if e.Name != template.Name && e.Name != webactive.Name {
+				continue
+			}
+			if under[e.Name] == nil {
+				order = append(order, e)
+			}
+			under[e.Name] = append(under[e.Name], string(k.Kind))
+		}
+	}
+	var notes []string
+	for _, e := range order {
+		who, level, most := "the templates", ratebudget.Template, template.MaxResponse
+		if e.Name == webactive.Name {
+			who, level, most = "the active checks", ratebudget.Active, webactive.MaxResponse
+		}
+		ks := strings.Join(under[e.Name], ", ")
+		if e.Stopped != "" {
+			notes = append(notes, fmt.Sprintf("%s: not complete: %s stopped before the end, at %s; what was found until then is listed, the rest was not checked", ks, who, limitText(e.Stopped, level)))
+		}
+		if n := e.Counts[engine.CountNotSeen]; n > 0 {
+			notes = append(notes, fmt.Sprintf("%s: not complete: %d of %d requests of %s got no whole answer, so what they ask was not checked", ks, n, e.Counts[engine.CountRequests], who))
+		}
+		if n := e.Counts[engine.CountCut]; n > 0 {
+			notes = append(notes, fmt.Sprintf("%s: cut %d counts answers to %s that are longer than the %d KiB Cops reads of one; nothing was found in that part, and the rest was not checked", ks, n, who, most>>10))
+		}
+	}
+	return notes
+}
+
+// limitText names a limit, with its number where the budget of level sets it.
+func limitText(s engine.Stop, level ratebudget.Level) string {
+	if s == engine.StopTimeout {
+		return "the time --timeout gives each engine"
+	}
+	lim, ok := ratebudget.LimitsFor(level)
+	if !ok {
+		return string(s)
+	}
+	switch s {
+	case engine.StopTarget:
+		return fmt.Sprintf("the limit of %d requests to one host", lim.PerTarget)
+	case engine.StopRun:
+		return fmt.Sprintf("the limit of %d requests in one run", lim.RunTotal)
+	case engine.StopDeadline:
+		return fmt.Sprintf("the limit of %g minutes for one run", lim.RunWallClock.Minutes())
+	case engine.StopCanceled:
+		return "the moment the run was canceled"
+	}
+	return "a request its request budget refused"
 }
 
 // refusedNote follows a number of connections when some could not be judged:
