@@ -16,7 +16,7 @@ internal/ratebudget/levels.go|internal/ratebudget|.
 internal/ratebudget/ratebudget.go|internal/ratebudget|.
 
 # what needs a person
-internal/cli/red.go|internal/cli|^Test(Red|Active|AgentCannot|AnAgent|Person|Grant|UnknownMode|ParseHost|CheckUsageErrors|FlagErrors|ErrorCodes|SkipNames)
+internal/cli/red.go|internal/cli|^Test(Red|Active|AgentCannot|AnAgent|Person|Grant|UnknownMode|ParseHost|CheckUsageErrors|FlagErrors|ErrorCodes|SkipNames|TemplateNotes|AStopped)
 internal/cli/red_grant.go|internal/cli|^Test(Red|Active|AgentCannot|AnAgent|Person|Grant|UnknownMode|ParseHost|CheckUsageErrors|FlagErrors|ErrorCodes|SkipNames)
 internal/cli/red_discover.go|internal/cli|^Test(Red|Active|AgentCannot|AnAgent|Person|Grant|UnknownMode|ParseHost|CheckUsageErrors|FlagErrors|ErrorCodes|SkipNames)
 
