@@ -217,9 +217,10 @@ func TestAgentSkillNamesOnlyRealFlags(t *testing.T) {
 
 // The release docs must be true on the day v1.0.0 is tagged: no wording left
 // from before the release, and SECURITY.md must name the supported stable
-// line. These phrases were the docs blocker of the v1.0.0 audit.
+// line. The first two phrases were the docs blocker of the v1.0.0 audit; the
+// last two did not say what works today and what is coming soon.
 func TestReleaseDocsAreTrueForTheStableRelease(t *testing.T) {
-	stale := []string{"no release yet", "Until 1.0.0"}
+	stale := []string{"no release yet", "Until 1.0.0", "What it will do", "today or coming soon"}
 	for _, f := range []string{"../../README.md", "../../docs/plan.md", "../../SECURITY.md"} {
 		doc := readFile(t, f)
 		for _, s := range stale {

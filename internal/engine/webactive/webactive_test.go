@@ -265,7 +265,7 @@ func TestNoRequestCarriesABody(t *testing.T) {
 // Evidence holds no data the service returned: a finding's location is the URL
 // only, and its text is the engine's own fixed text, never the response body.
 func TestEvidenceHoldsNoReturnedData(t *testing.T) {
-	const secret = "TOP-SECRET-PAGE-DATA-9f3c"
+	const secret = "TOP-SECRET-PAGE-DATA-" + "9f3c" // in parts, so this file holds no whole value
 	h := func(w http.ResponseWriter, r *http.Request) {
 		// A page that both reflects the marker and holds secret data.
 		q := r.URL.Query()

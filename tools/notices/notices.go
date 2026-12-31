@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -197,6 +198,34 @@ func inLicenceFolder(rel string) bool {
 	return false
 }
 
+// sourceExts are the extensions of the files the go command compiles.
+var sourceExts = []string{
+	".go", ".c", ".cc", ".cpp", ".cxx", ".m", ".h", ".hh", ".hpp", ".hxx",
+	".f", ".for", ".f90", ".s", ".sx", ".swig", ".swigcxx",
+}
+
+func isSource(name string) bool {
+	return slices.Contains(sourceExts, strings.ToLower(filepath.Ext(name)))
+}
+
+// isFixture reports whether the file at the slash path rel of m is on the
+// exception list. Only a file under a testdata folder can be.
+func isFixture(m Module, rel string) bool {
+	_, listed := fixtureFiles[m.Path+"@"+m.Version+"/"+rel]
+	return listed && slices.Contains(strings.Split(path.Dir(rel), "/"), "testdata")
+}
+
+// readHead reads the first maxFileSize bytes of a source file. A licence
+// header stands at the top, so a larger file is not refused.
+func readHead(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxFileSize))
+}
+
 func readLimited(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -261,7 +290,7 @@ func readModule(m Module) (entry, error) {
 	}
 	e := entry{path: m.Path, version: m.Version}
 	var problem string
-	var noticeIDs []string // denied licences a NOTICE file names
+	var named []string // licences that NOTICE files and source headers name
 	files, total := 0, 0
 	err := filepath.WalkDir(m.Dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -277,12 +306,25 @@ func readModule(m Module) (entry, error) {
 			return fs.SkipAll
 		}
 		rel = filepath.ToSlash(rel)
+		if isFixture(m, rel) {
+			return nil
+		}
 		kind := fileKind(d.Name())
 		if kind == "" && inLicenceFolder(rel) && !strings.HasSuffix(strings.ToUpper(d.Name()), ".GO") {
 			kind = kindLicence
 		}
 		switch {
+		case kind == "" && !isSource(d.Name()):
+			return nil
+		case kind == "" && !d.Type().IsRegular():
+			problem = "a source file is not a regular file"
 		case kind == "":
+			head, err := readHead(p)
+			if err != nil {
+				problem = "a source file cannot be read"
+				return fs.SkipAll
+			}
+			named = append(named, spdxIDs(head)...)
 			return nil
 		case !validFileName.MatchString(rel):
 			problem = "a licence or notice file name is not valid"
@@ -314,8 +356,9 @@ func readModule(m Module) (entry, error) {
 		if kind == kindNotice {
 			e.notices = append(e.notices, f)
 			if id := deniedIn([]byte(raw)); id != "" {
-				noticeIDs = append(noticeIDs, id)
+				named = append(named, id)
 			}
+			named = append(named, spdxIDs([]byte(raw))...)
 		} else {
 			e.licences = append(e.licences, f)
 			if id := detect([]byte(raw)); !slices.Contains(e.ids, id) {
@@ -338,7 +381,7 @@ func readModule(m Module) (entry, error) {
 	if len(e.licences) == 0 {
 		e.ids = []string{idNone}
 	}
-	for _, id := range noticeIDs {
+	for _, id := range named {
 		if !slices.Contains(e.ids, id) {
 			e.ids = append(e.ids, id)
 		}

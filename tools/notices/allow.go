@@ -18,3 +18,12 @@ func allowedLicence(id string) bool {
 	_, ok := allowed[id]
 	return ok
 }
+
+// fixtureFiles are the licence fixtures of linked modules that the check
+// passes over: files a module's own tests read, which are not linked into
+// cops. A key is one file, "module@version/path", with the path under a
+// testdata folder; the value is the reason. A new version of the module needs
+// its entry read and written again. No linked module needs one today.
+//
+// Adding a file here is a policy change: say why in the pull request.
+var fixtureFiles = map[string]string{}
