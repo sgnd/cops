@@ -122,3 +122,26 @@ func TestStopNotesNameTheLimit(t *testing.T) {
 		}
 	}
 }
+
+// Requests without a whole answer, answers too long to read and headers that
+// did not come each have a note of their own.
+func TestNotesOfWhatWasNotRead(t *testing.T) {
+	kind := func(name string, c map[engine.Count]int) []engine.KindReport {
+		return []engine.KindReport{{Kind: finding.KindWeb, Status: engine.StatusOK, Engines: []engine.EngineReport{{Name: name, Status: engine.StatusOK, Counts: c}}}}
+	}
+	for _, tt := range []struct {
+		name   string
+		counts map[engine.Count]int
+		want   string
+	}{
+		{"webactive", map[engine.Count]int{engine.CountRequests: 7, engine.CountNotSeen: 6}, "web: not complete: 6 of 7 requests of the active checks got no whole answer"},
+		{"webactive", map[engine.Count]int{engine.CountRequests: 7, engine.CountCut: 6}, "web: cut 6 counts answers to the active checks that are longer than the 256 KiB"},
+		{"template", map[engine.Count]int{engine.CountRequests: 7, engine.CountCut: 1}, "web: cut 1 counts answers to the templates that are longer than the 1024 KiB"},
+		{"web", map[engine.Count]int{engine.CountRequests: 1, engine.CountUnreadable: 1}, "web: not complete: the host took the connection, but its response headers did not come"},
+	} {
+		got := strings.Join(countNotes(kind(tt.name, tt.counts)), "\n")
+		if !strings.Contains(got, tt.want) || strings.Contains(got, "outside the permission") {
+			t.Errorf("%s %v: %q, want %q", tt.name, tt.counts, got, tt.want)
+		}
+	}
+}

@@ -30,9 +30,9 @@ func explained(r Result, err *out.Error) (Result, *out.Error) {
 // countNotes says what the counts mean that do not explain themselves:
 // allowed, not_found, and the requests of a red check with the ports asked.
 func countNotes(kinds []engine.KindReport) []string {
-	notes := stopNotes(kinds)
+	notes := probeNotes(kinds)
 	var https []string
-	conns, refused := 0, false
+	conns, refused, noHeaders := 0, false, false
 	for _, k := range kinds {
 		if n := k.Counts[engine.CountAllowed]; k.Kind == finding.KindSecret && n > 0 {
 			notes = append(notes, fmt.Sprintf("secret: allowed %d counts what looked like a secret to a rule and was let through, because it reads as a placeholder, a name, a path or the hash of a file; that rule does not report it, but another rule still may", n))
@@ -50,6 +50,7 @@ func countNotes(kinds []engine.KindReport) []string {
 				notes = append(notes, portsNote(n, unseen))
 			case e.Name == web.Name:
 				https, conns, refused = append(https, string(k.Kind)), n, unseen
+				noHeaders = e.Counts[engine.CountUnreadable] > 0
 			}
 		}
 	}
@@ -63,17 +64,21 @@ func countNotes(kinds []engine.KindReport) []string {
 		}
 		notes = append(notes, s)
 	}
+	if noHeaders {
+		notes = append(notes, "web: not complete: the host took the connection, but its response headers did not come or could not be read, so they were not checked")
+	}
 	return notes
 }
 
-// stopNotes says which engines stopped at a limit before their checks were
-// done, under which kinds, and what the limit is.
-func stopNotes(kinds []engine.KindReport) []string {
+// probeNotes says what the templates and the active checks did not check, once
+// for each of them with its kinds: a limit they stopped at, requests with no
+// whole answer, and answers too long to read.
+func probeNotes(kinds []engine.KindReport) []string {
 	var order []engine.EngineReport
 	under := map[string][]string{}
 	for _, k := range kinds {
 		for _, e := range k.Engines {
-			if e.Stopped == "" {
+			if e.Name != template.Name && e.Name != webactive.Name {
 				continue
 			}
 			if under[e.Name] == nil {
@@ -84,15 +89,20 @@ func stopNotes(kinds []engine.KindReport) []string {
 	}
 	var notes []string
 	for _, e := range order {
-		who, level := "the engine "+e.Name, ratebudget.Level("")
-		switch e.Name {
-		case template.Name:
-			who, level = "the templates", ratebudget.Template
-		case webactive.Name:
-			who, level = "the active checks", ratebudget.Active
+		who, level, most := "the templates", ratebudget.Template, template.MaxResponse
+		if e.Name == webactive.Name {
+			who, level, most = "the active checks", ratebudget.Active, webactive.MaxResponse
 		}
-		notes = append(notes, fmt.Sprintf("%s: not complete: %s stopped before the end, at %s; what was found until then is listed, the rest was not checked",
-			strings.Join(under[e.Name], ", "), who, limitText(e.Stopped, level)))
+		ks := strings.Join(under[e.Name], ", ")
+		if e.Stopped != "" {
+			notes = append(notes, fmt.Sprintf("%s: not complete: %s stopped before the end, at %s; what was found until then is listed, the rest was not checked", ks, who, limitText(e.Stopped, level)))
+		}
+		if n := e.Counts[engine.CountNotSeen]; n > 0 {
+			notes = append(notes, fmt.Sprintf("%s: not complete: %d of %d requests of %s got no whole answer, so what they ask was not checked", ks, n, e.Counts[engine.CountRequests], who))
+		}
+		if n := e.Counts[engine.CountCut]; n > 0 {
+			notes = append(notes, fmt.Sprintf("%s: cut %d counts answers to %s that are longer than the %d KiB Cops reads of one; nothing was found in that part, and the rest was not checked", ks, n, who, most>>10))
+		}
 	}
 	return notes
 }

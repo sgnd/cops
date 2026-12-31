@@ -67,7 +67,8 @@ and `meta`.
   confidence `low`; a secret of a named rule has `medium`.
 - `data.kinds[]`: per kind its `status` (`ok`, `failed`, `skipped`) and
   `reason`. A kind that failed or was skipped was not checked, whatever the
-  finding list says. When the package check failed, `data.notes` names the
+  finding list says. A kind can read `ok` and still be incomplete: decide by
+  `data.gate`, never by this status. When the package check failed, `data.notes` names the
   file or the cause.
 - `data.left_out`, `data.coming_soon` and `data.notes`: what was not checked.
   Say this to the human together with the result.

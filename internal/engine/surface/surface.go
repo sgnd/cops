@@ -173,17 +173,17 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 	// The one reach of discovery that touches the target: read the names its
 	// certificate lists. A certificate that cannot be read leaves discovery to
 	// the canonical name and the resolution; it is not an error for the run,
-	// but it is counted: not_seen for a host outside the scope or one that is
-	// silent, no_answer for one that has no TLS on the port.
+	// but it is counted. A host that refuses the connection has no HTTPS there
+	// (no_answer); any other certificate that was not read leaves the map
+	// incomplete (not_seen).
 	sans, dials, serr := e.sans(ctx, guard, t.Root, addrs[0], e.port)
 	counts[engine.CountRequests] += dials
-	var ne net.Error
 	switch {
 	case serr == nil:
-	case errors.Is(serr, egress.ErrOutOfScope), errors.As(serr, &ne) && ne.Timeout():
-		counts[engine.CountNotSeen]++
-	default:
+	case errors.Is(serr, egress.ConnRefused):
 		counts[engine.CountNoAnswer]++
+	default:
+		counts[engine.CountNotSeen]++
 	}
 	for _, n := range sans {
 		add(n)

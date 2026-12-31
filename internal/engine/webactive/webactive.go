@@ -39,12 +39,10 @@
 package webactive
 
 import (
-	"bufio"
 	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -52,6 +50,7 @@ import (
 
 	"github.com/sgnd/cops/internal/egress"
 	"github.com/sgnd/cops/internal/engine"
+	"github.com/sgnd/cops/internal/engine/reply"
 	"github.com/sgnd/cops/internal/finding"
 )
 
@@ -60,11 +59,11 @@ const Name = "webactive"
 
 const (
 	httpsPort = 443
-	// maxResponse bounds how much of a response body the reflection check
+	// MaxResponse bounds how much of a response body the reflection check
 	// reads. The body is read only to look for cops's own marker; no content
 	// of the page is kept or reported. This is a read cap, not a pacing
 	// number: how fast and how many requests go is the shared budget's.
-	maxResponse = 256 << 10
+	MaxResponse = 256 << 10
 )
 
 // errNeedsActive is the refusal when a run has no active grant. It is fixed
@@ -240,12 +239,22 @@ func (c *checker) send(method, path, query string) (*response, error) {
 	}
 	defer release()
 	c.requests++
+	resp, err := c.exchange(reqCtx, method, path, query)
+	if resp == nil && err == nil {
+		c.counts[engine.CountNotSeen]++ // no answer: this probe checked nothing
+	}
+	return resp, err
+}
+
+// exchange sends the one request of send and reads the reply. A reply that
+// does not come is nil with no error.
+func (c *checker) exchange(reqCtx context.Context, method, path, query string) (*response, error) {
 	raw, err := c.dial(reqCtx, "tcp", c.dialAddr())
 	if err != nil {
 		if c.ctx.Err() != nil {
 			return nil, errStopHere
 		}
-		return nil, nil // a host that will not answer leaves no finding
+		return nil, nil
 	}
 	defer raw.Close()
 	if dl, ok := reqCtx.Deadline(); ok {
@@ -265,13 +274,11 @@ func (c *checker) send(method, path, query string) (*response, error) {
 	if err := req.Write(conn); err != nil {
 		return nil, nil
 	}
-	resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(conn, maxResponse)), req)
+	resp, body, cut, err := reply.Read(conn, req, MaxResponse)
 	if err != nil {
 		return nil, nil
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	return &response{status: resp.StatusCode, header: resp.Header, body: body}, nil
+	return &response{status: resp.StatusCode, header: resp.Header, body: body, cut: cut}, nil
 }
 
 // response is the minimal part of a reply the checks read: the status, the
@@ -280,6 +287,7 @@ type response struct {
 	status int
 	header http.Header
 	body   []byte
+	cut    reply.Cut // whether the body is whole
 }
 
 // add appends a web finding, building its ID from the host and rule. The

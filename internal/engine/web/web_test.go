@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"math/big"
 	"net"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sgnd/cops/internal/egress"
 	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/finding"
 )
@@ -291,7 +293,7 @@ func (c hastyConn) SetDeadline(time.Time) error {
 
 // A host that takes the request and never answers it leaves the web kind
 // incomplete: its headers were not checked.
-func TestHeadersThatDoNotComeAreNotSeen(t *testing.T) {
+func TestHeadersThatDoNotComeAreCounted(t *testing.T) {
 	hold := make(chan struct{})
 	port, _ := serve(t, baseConfig(t, validCert(t)), http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-hold }))
 	t.Cleanup(func() { close(hold) })
@@ -306,7 +308,36 @@ func TestHeadersThatDoNotComeAreNotSeen(t *testing.T) {
 		return hastyConn{conn}, nil
 	}
 	res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: []finding.Kind{finding.KindWeb}})
-	if err != nil || res.Counts[engine.CountNotSeen] != 1 {
-		t.Errorf("counts = %v, %v; want not_seen 1", res.Counts, err)
+	if err != nil || res.Counts[engine.CountUnreadable] != 1 {
+		t.Errorf("counts = %v, %v; want unreadable 1", res.Counts, err)
+	}
+}
+
+// So does a host that closes the connection in place of its headers.
+func TestHeadersOfAClosedConnectionAreCounted(t *testing.T) {
+	port, _ := serve(t, baseConfig(t, validCert(t)), http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	if res := run(t, New(Config{OnlyLoopback: true}), "127.0.0.1", port); res.Counts[engine.CountUnreadable] != 1 {
+		t.Errorf("counts = %v, want unreadable 1", res.Counts)
+	}
+}
+
+// A host with no way to it was not checked. One that refuses the connection
+// has no HTTPS there.
+func TestAHostWithNoWayToItIsNotSeen(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		want engine.Count
+	}{
+		{"no route", errors.New("no route to host"), engine.CountNotSeen},
+		{"refused", egress.ConnRefused, engine.CountNoAnswer},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := New(Config{OnlyLoopback: true})
+			e.dial = func(context.Context, string, string) (net.Conn, error) { return nil, tt.err }
+			if res := run(t, e, "127.0.0.1", 443); res.Counts[tt.want] != 1 || res.Counts[engine.CountNotSeen]+res.Counts[engine.CountNoAnswer] != 1 {
+				t.Errorf("counts = %v, want %s 1", res.Counts, tt.want)
+			}
+		})
 	}
 }

@@ -1,7 +1,6 @@
 package template
 
 import (
-	"bufio"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/sgnd/cops/internal/egress"
 	"github.com/sgnd/cops/internal/engine"
+	"github.com/sgnd/cops/internal/engine/reply"
 	"github.com/sgnd/cops/internal/finding"
 	"github.com/sgnd/cops/internal/ratebudget"
 )
@@ -27,9 +27,12 @@ const Name = "template"
 const (
 	dialTimeout = 5 * time.Second
 	httpsPort   = 443
-	maxResponse = 1 << 20 // 1 MiB of a response is read; the rest is dropped
 	dnsPort     = 53
 )
+
+// MaxResponse is how much of a response is read, with its headers. The rest is
+// not judged, and Count "cut" says so when nothing was found before it.
+const MaxResponse = 1 << 20
 
 // acquirer is the slice of ratebudget.Budget this engine uses: one slot per
 // outbound request, from the one shared budget. The engine never paces or
@@ -296,8 +299,15 @@ func (r *run) runHTTP(t *Template, req *HTTPRequest, v vars) error {
 			r.counts[engine.CountNotSeen]++
 			continue
 		}
-		cond := req.MatchersCondition
-		if matches(cond, req.Matchers, resp) {
+		switch judge(req.MatchersCondition, req.Matchers, resp) {
+		case unsure:
+			// Nothing in the part that was read, and the rest was not.
+			if resp.Cut == reply.TooLong {
+				r.counts[engine.CountCut]++
+			} else {
+				r.counts[engine.CountNotSeen]++
+			}
+		case yes:
 			r.record(t, finding.KindWeb, req.Matchers, req.Extractors, resp, r.scheme+"://"+hostURL(host, r.port)+path, path)
 			if req.StopAtFirstMatch {
 				return nil
@@ -344,15 +354,13 @@ func (r *run) sendHTTP(ctx context.Context, req *HTTPRequest, path, host string,
 	if err := httpReq.Write(conn); err != nil {
 		return response{}, false
 	}
-	resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(conn, maxResponse)), httpReq)
+	resp, body, cut, err := reply.Read(conn, httpReq, MaxResponse)
 	if err != nil {
 		return response{}, false
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
 	var hdr strings.Builder
 	_ = resp.Header.Write(&hdr)
-	return response{Status: resp.StatusCode, Header: []byte(hdr.String()), Body: body}, true
+	return response{Status: resp.StatusCode, Header: []byte(hdr.String()), Body: body, Cut: cut}, true
 }
 
 func bodyReader(body string, v vars) io.Reader {
@@ -419,7 +427,7 @@ func (r *run) sendNet(ctx context.Context, network string, req *NetRequest, v va
 			return response{}, false
 		}
 	}
-	buf, _ := io.ReadAll(io.LimitReader(conn, maxResponse))
+	buf, _ := io.ReadAll(io.LimitReader(conn, MaxResponse))
 	if len(buf) == 0 {
 		return response{}, false
 	}

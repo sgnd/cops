@@ -1,0 +1,35 @@
+package reply
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func TestReadSaysWhetherTheBodyIsWhole(t *testing.T) {
+	const ok = "HTTP/1.1 200 OK\r\n"
+	long := strings.Repeat("a", 500)
+	for _, tt := range []struct {
+		name, answer string
+		want         Cut
+	}{
+		{"whole", ok + "Content-Length: 5\r\n\r\nhello", Whole},
+		{"whole, ends with the connection", ok + "\r\nhello", Whole},
+		{"whole, in chunks", ok + "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n", Whole},
+		{"broken", ok + "Content-Length: 50\r\n\r\nhello", Broken},
+		{"broken in chunks", ok + "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n", Broken},
+		{"too long", ok + "Content-Length: 500\r\n\r\n" + long, TooLong},
+		{"too long, ends with the connection", ok + "\r\n" + long, TooLong},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodGet, "https://a.example/", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, body, cut, err := Read(strings.NewReader(tt.answer), req, 200)
+			if err != nil || cut != tt.want || len(body) == 0 {
+				t.Errorf("cut = %d, %d bytes, %v; want %d", cut, len(body), err, tt.want)
+			}
+		})
+	}
+}

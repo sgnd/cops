@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -395,4 +396,48 @@ func indexOf(s, sub string) int {
 		}
 	}
 	return -1
+}
+
+// A body that was cut is judged on the part that was read: a match there
+// stands, and no match is counted, not taken for a clean answer. A negative
+// matcher finds nothing in a cut body either.
+func TestACutBodyIsNoCleanAnswer(t *testing.T) {
+	negative := strings.Replace(httpTmpl, "        part: body\n        words:", "        part: body\n        negative: true\n        words:", 1)
+	for _, tt := range []struct {
+		name, tmpl, body string
+		long, found      bool
+		count            engine.Count
+	}{
+		{"broken", httpTmpl, "hello", false, false, engine.CountNotSeen},
+		{"broken, with a match", httpTmpl, "admin panel v1", false, true, ""},
+		{"broken, negative", negative, "hello", false, false, engine.CountNotSeen},
+		{"broken, negative, with the word", negative, "admin panel v1", false, false, ""},
+		{"too long", httpTmpl, "hello", true, false, engine.CountCut},
+		{"too long, with a match", httpTmpl, "admin panel v1 ", true, true, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			port, _ := serveTLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, length := tt.body, 1000
+				if tt.long {
+					length = MaxResponse + 1
+					body += strings.Repeat("a", length-len(body))
+				}
+				w.Header().Set("Content-Length", strconv.Itoa(length))
+				_, _ = w.Write([]byte(body))
+			}))
+			res := runOn(t, New(Config{OnlyLoopback: true, Templates: []*Template{mustParse(t, tt.tmpl)}}), port, "127.0.0.1")
+			if got := hasRule(res, "missing-admin-page") != nil; got != tt.found {
+				t.Errorf("finding = %v, want %v", got, tt.found)
+			}
+			for _, c := range []engine.Count{engine.CountNotSeen, engine.CountCut} {
+				want := 0
+				if c == tt.count {
+					want = 1
+				}
+				if res.Counts[c] != want {
+					t.Errorf("%s = %d, want %d", c, res.Counts[c], want)
+				}
+			}
+		})
+	}
 }

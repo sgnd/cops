@@ -149,6 +149,7 @@ type checker struct {
 	port             int
 	now              func() time.Time
 	wantWeb, wantTLS bool
+	connected        bool // the main connection was made
 	weakProto        bool // set once a weak protocol is seen, to report it once
 	counts           map[engine.Count]int
 	findings         []finding.Finding
@@ -182,12 +183,13 @@ func (c *checker) run() error {
 	return c.ctx.Err()
 }
 
-// countUnreached records why the host gave no answer: a blocked egress or a
-// timeout leaves the check incomplete (not_seen); a refused or reset
-// connection is a definite "no HTTPS here" (no_answer).
+// countUnreached records why the host gave no answer. A connection that was
+// not made (a blocked egress, no route) and a timeout leave the check
+// incomplete (not_seen). A host that refuses the connection, or takes it and
+// speaks no TLS, is a definite "no HTTPS here" (no_answer).
 func (c *checker) countUnreached(err error) {
 	switch {
-	case errors.Is(err, egress.ErrOutOfScope), isTimeout(err):
+	case !c.connected && !errors.Is(err, egress.ConnRefused), isTimeout(err):
 		c.counts[engine.CountNotSeen]++
 	default:
 		c.counts[engine.CountNoAnswer]++

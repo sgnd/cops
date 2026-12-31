@@ -154,7 +154,7 @@ func (p probe) once(ctx context.Context, dial egress.DialFunc, host string, a ne
 	if err != nil {
 		var ne net.Error
 		switch {
-		case errors.Is(err, connRefused):
+		case errors.Is(err, egress.ConnRefused):
 			return closed, p.svc
 		case errors.As(err, &ne) && ne.Timeout():
 			return silent, p.svc

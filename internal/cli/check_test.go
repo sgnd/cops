@@ -463,6 +463,10 @@ func TestTemplateNotesCleanTheNames(t *testing.T) {
 	if len(got) != 1 || !strings.Contains(got[0], "templates: 3 refused, so not run: a?[2J.yaml, b.yaml and 1 more;") {
 		t.Errorf("notes = %q", got)
 	}
+	got = templateNotes(nil, template.Loaded{Files: 1, Refused: 1, RefusedFiles: []string{strings.Repeat("é", 101)}}, redKinds)
+	if len(got) != 1 || !strings.Contains(got[0], ": "+strings.Repeat("é", 100)+"...;") {
+		t.Errorf("a long name: %q", got)
+	}
 }
 
 func TestParseHost(t *testing.T) {

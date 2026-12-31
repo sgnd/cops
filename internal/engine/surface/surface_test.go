@@ -145,7 +145,8 @@ func TestACertificateThatIsNotReadIsCounted(t *testing.T) {
 	}{
 		{"silent", context.DeadlineExceeded, engine.CountNotSeen},
 		{"outside the scope", egress.ErrOutOfScope, engine.CountNotSeen},
-		{"no TLS", errors.New("refused"), engine.CountNoAnswer},
+		{"no route", errors.New("no route to host"), engine.CountNotSeen},
+		{"refused", egress.ConnRefused, engine.CountNoAnswer},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			e := New(Config{OnlyLoopback: true})

@@ -233,15 +233,22 @@ func loadTemplates(dir string) ([]*template.Template, template.Loaded, *out.Erro
 	return tmpls, loaded, nil
 }
 
+// maxNameShown is how many characters of the name of a refused file a note
+// gives.
+const maxNameShown = 100
+
 // templateNotes says which template files were refused, and that no template
 // ran when kinds, the kinds asked for, has none that they check. File names
-// are text from the folder, so they are cleaned.
+// are text from the folder, so they are cleaned and cut.
 func templateNotes(tmpls []*template.Template, l template.Loaded, kinds []finding.Kind) []string {
 	var notes []string
 	if l.Refused > 0 {
 		names := make([]string, len(l.RefusedFiles))
 		for i, n := range l.RefusedFiles {
 			names[i] = clean(n)
+			if r := []rune(names[i]); len(r) > maxNameShown {
+				names[i] = string(r[:maxNameShown]) + "..."
+			}
 		}
 		s := fmt.Sprintf("templates: %d refused, so not run: %s", l.Refused, strings.Join(names, ", "))
 		if more := l.Refused - len(names); more > 0 {

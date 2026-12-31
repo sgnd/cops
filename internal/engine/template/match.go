@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+
+	"github.com/sgnd/cops/internal/engine/reply"
 )
 
 // httpReadOnlyMethods is the allowlist of HTTP methods a template may use. A
@@ -94,6 +96,7 @@ type response struct {
 	Status int
 	Header []byte
 	Body   []byte
+	Cut    reply.Cut // whether an http body is whole
 }
 
 // part returns the bytes of the named part of the response. An unknown part
@@ -109,33 +112,55 @@ func (r response) part(name string) []byte {
 	}
 }
 
+// verdict is what matchers say of a response. unsure is for a body that was
+// cut: what they look for is not in the part that was read, and may be in the
+// rest.
+type verdict int
+
+const (
+	no verdict = iota
+	yes
+	unsure
+)
+
 // matches reports whether the request's matchers, under its condition, all or
 // any hold for the response.
-func matches(cond string, ms []Matcher, r response) bool {
+func matches(cond string, ms []Matcher, r response) bool { return judge(cond, ms, r) == yes }
+
+// judge combines the matchers under the request's condition.
+func judge(cond string, ms []Matcher, r response) verdict {
 	if len(ms) == 0 {
-		return false
+		return no
 	}
-	and := cond == "and"
+	// One no settles "and", one yes settles "or"; else one unsure leaves it
+	// unsure.
+	settles, rest := yes, no
+	if cond == "and" {
+		settles, rest = no, yes
+	}
 	for _, m := range ms {
-		ok := m.match(r)
-		if and && !ok {
-			return false
-		}
-		if !and && ok {
-			return true
+		switch v := m.match(r); v {
+		case settles:
+			return settles
+		case unsure:
+			rest = unsure
 		}
 	}
-	return and
+	return rest
 }
 
-// match reports whether one matcher holds for the response. A negative
-// matcher inverts the result.
-func (m Matcher) match(r response) bool {
+// match says whether one matcher holds for the response. A negative matcher
+// inverts the result. In a body that was cut, a hit is a hit, and no hit is
+// unsure; its size is not known at all.
+func (m Matcher) match(r response) verdict {
 	ok := m.hit(r)
-	if m.Negative {
-		return !ok
+	if r.Cut != reply.Whole && m.Type != "status" && m.Part != "header" && (!ok || m.Type == "size") {
+		return unsure
 	}
-	return ok
+	if ok != m.Negative {
+		return yes
+	}
+	return no
 }
 
 func (m Matcher) hit(r response) bool {
