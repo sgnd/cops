@@ -221,6 +221,36 @@ func TestInstallLatestWithAndWithoutAttestation(t *testing.T) {
 	}
 }
 
+// The last line of the installer names the first steps of the README, in the
+// same order.
+func TestInstallEndsWithTheFirstSteps(t *testing.T) {
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A checkout on Windows may end its lines in CR LF.
+	_, section, _ := strings.Cut(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n## First steps\n\n```sh\n")
+	block, _, ok := strings.Cut(section, "\n```\n")
+	if !ok {
+		t.Fatal("README.md has no code block at the top of First steps")
+	}
+	var steps []string
+	for _, l := range strings.Split(block, "\n") {
+		command, _, _ := strings.Cut(l, "#")
+		steps = append(steps, strings.TrimSpace(command))
+	}
+	if want := "cops version, cops update --data, cops blue check"; strings.Join(steps, ", ") != want {
+		t.Errorf("the first steps of the README are %q, want %q", steps, want)
+	}
+
+	site := t.TempDir()
+	release(t, site, "latest/download", map[string][]byte{"cops_linux_amd64.tar.gz": archive(t, "#!/bin/sh\necho cops\n")}, false)
+	r := runInstall(t, site, "Linux", "x86_64")
+	if want := "\nNext: " + strings.Join(steps, ", then ") + " in a folder you want to check.\n"; r.code != 0 || !strings.HasSuffix(r.stdout, want) {
+		t.Errorf("exit %d, want the last line %q:\n%s", r.code, want, r.stdout)
+	}
+}
+
 // COPS_VERSION names a release, with or without the v; uname's names map
 // to the archive's (Darwin arm64 to darwin_arm64). COPS_INSTALL_DIR picks
 // the folder, which is made when missing.

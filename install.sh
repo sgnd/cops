@@ -176,4 +176,4 @@ echo "(needs the GitHub CLI, gh):"
 echo "  curl --proto '=https' --tlsv1.2 -fsSLO $base/$file"
 echo "  gh attestation verify $file --repo $REPO --signer-workflow $REPO/.github/workflows/release.yml"
 echo
-echo "Next: cops version, then cops blue check in a folder you want to check."
+echo "Next: cops version, then cops update --data, then cops blue check in a folder you want to check."

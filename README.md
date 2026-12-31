@@ -89,6 +89,12 @@ The key cannot be made again. After it is gone, a new install makes another one,
 
 ## First steps
 
+```sh
+cops version          # what you installed
+cops update --data    # fetch the advisory data, once
+cops blue check       # check the folder you are in
+```
+
 The first `cops blue check` on a machine without advisory data fails the gate, because Cops has no data to look packages up in. Fetch the data once with `cops update --data`, or leave the package check out on purpose with `--skip dependency`; the answer then names it as left out.
 
 ## What works today
