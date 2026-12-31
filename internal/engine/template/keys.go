@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -49,7 +50,7 @@ var (
 		"self-contained": off, "stop-at-first-match": off,
 	}
 	httpKeys = map[string]keyRule{
-		"method": read, "path": read, "headers": read, "body": read, "stop-at-first-match": read,
+		"method": read, "path": read, "headers": read, "body": only(""), "stop-at-first-match": read,
 		"matchers": read, "matchers-condition": condition, "extractors": read,
 		"redirects": off, "host-redirects": off, "cookie-reuse": off, "disable-cookie": on,
 		"unsafe": off, "race": off, "pipeline": off, "self-contained": off,
@@ -201,6 +202,38 @@ func each(v any, f func(map[string]any) error) error {
 // other without a word.
 var headerRe = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 
+// httpLineRe is the end of an HTTP request line.
+var httpLineRe = regexp.MustCompile(`(?i)[ \t]HTTP/[0-9]`)
+
+// overrides are the names, in small letters and with dashes, by which a
+// request asks a server to treat it as one of another method.
+var overrides = []string{"x-http-method-override", "x-http-method", "x-method-override", "-method"}
+
+// isOverride says whether a header or a query name is one of them. Many
+// servers read "_" and "-" in a header name as the same.
+func isOverride(name string) bool {
+	return slices.Contains(overrides, strings.ToLower(strings.ReplaceAll(strings.TrimSpace(name), "_", "-")))
+}
+
+// overridesMethod says whether the query of path asks for a method that is
+// not read-only.
+func overridesMethod(path string) bool {
+	_, query, _ := strings.Cut(path, "?")
+	for _, pair := range strings.FieldsFunc(query, func(r rune) bool { return r == '&' || r == ';' || r == '?' }) {
+		name, value, _ := strings.Cut(pair, "=")
+		if n, err := url.QueryUnescape(name); err == nil {
+			name = n
+		}
+		if v, err := url.QueryUnescape(value); err == nil {
+			value = v
+		}
+		if isOverride(name) && !httpMethodAllowed(strings.ToUpper(strings.TrimSpace(value))) {
+			return true
+		}
+	}
+	return false
+}
+
 // checkRequests refuses a template with a request that could not be sent or
 // judged as it is written.
 func (t *Template) checkRequests() error {
@@ -213,14 +246,21 @@ func (t *Template) checkRequests() error {
 			if !ok {
 				return ErrUnknownVar
 			}
-			if _, _, ok := requestPath(u, loadHost, "https", httpsPort); !ok {
+			path, _, ok := requestPath(u, loadHost, "https", httpsPort)
+			if !ok {
 				return ErrOtherTarget
+			}
+			if overridesMethod(path) {
+				return ErrDisallowedMethod
 			}
 		}
 		for k, v := range r.Headers {
 			v, ok := interpolate(v, loadVars)
 			if !ok {
 				return ErrUnknownVar
+			}
+			if isOverride(k) {
+				return ErrDisallowedMethod
 			}
 			switch http.CanonicalHeaderKey(k) {
 			case "Host":
@@ -245,18 +285,21 @@ func (t *Template) checkRequests() error {
 				return fmt.Errorf("%w: headers", ErrUnsupportedKey)
 			}
 		}
-		if _, ok := interpolate(r.Body, loadVars); !ok {
-			return ErrUnknownVar
-		}
 		if err := checkJudges(r.Matchers, r.Extractors, true); err != nil {
 			return err
 		}
 	}
 	for _, r := range t.TCP {
+		var sent strings.Builder
 		for _, in := range r.Inputs {
-			if _, ok := interpolate(in, loadVars); !ok {
+			s, ok := interpolate(in, loadVars)
+			if !ok {
 				return ErrUnknownVar
 			}
+			sent.WriteString(s)
+		}
+		if httpLineRe.MatchString(sent.String()) {
+			return ErrDisallowedMethod // an http block says what it sends, and that is checked
 		}
 		if err := checkJudges(r.Matchers, r.Extractors, false); err != nil {
 			return err

@@ -31,14 +31,13 @@ func httpMethodAllowed(method string) bool { return httpReadOnlyMethods[method] 
 // the matcher and extractor types below.
 
 // HTTPRequest is one http block: a method, a set of paths (each with the
-// template variables), optional headers and body, and the matchers and
+// template variables), optional headers, and the matchers and
 // extractors to judge the response. Raw requests, payloads and fuzzing are
 // not read: those drive active checks, which are a separate engine.
 type HTTPRequest struct {
 	Method            string
 	Paths             []string
 	Headers           map[string]string
-	Body              string
 	MatchersCondition string // and / or across the matchers; default or
 	StopAtFirstMatch  bool
 	Matchers          []Matcher
@@ -290,7 +289,6 @@ type rawHTTP struct {
 	Method            string            `yaml:"method"`
 	Path              []string          `yaml:"path"`
 	Headers           map[string]string `yaml:"headers"`
-	Body              string            `yaml:"body"`
 	MatchersCondition string            `yaml:"matchers-condition"`
 	StopAtFirstMatch  bool              `yaml:"stop-at-first-match"`
 	Matchers          []rawMatcher      `yaml:"matchers"`
@@ -314,7 +312,7 @@ func (r rawHTTP) build() (HTTPRequest, error) {
 		return HTTPRequest{}, ErrDisallowedMethod
 	}
 	return HTTPRequest{
-		Method: method, Paths: r.Path, Headers: r.Headers, Body: r.Body,
+		Method: method, Paths: r.Path, Headers: r.Headers,
 		MatchersCondition: strings.ToLower(r.MatchersCondition), StopAtFirstMatch: r.StopAtFirstMatch,
 		Matchers: ms, Extractors: exs,
 	}, nil

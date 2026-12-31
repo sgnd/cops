@@ -340,7 +340,7 @@ func (r *run) sendHTTP(ctx context.Context, req *HTTPRequest, path, host string,
 	if err := conn.HandshakeContext(ctx); err != nil {
 		return response{}, false
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, req.Method, r.scheme+"://"+host+path, bodyReader(req.Body, v))
+	httpReq, err := http.NewRequestWithContext(ctx, req.Method, r.scheme+"://"+host+path, nil)
 	if err != nil {
 		return response{}, false
 	}
@@ -361,16 +361,6 @@ func (r *run) sendHTTP(ctx context.Context, req *HTTPRequest, path, host string,
 	var hdr strings.Builder
 	_ = resp.Header.Write(&hdr)
 	return response{Status: resp.StatusCode, Header: []byte(hdr.String()), Body: body, Cut: cut}, true
-}
-
-func bodyReader(body string, v vars) io.Reader {
-	if body == "" {
-		return nil
-	}
-	if b, ok := interpolate(body, v); ok {
-		return strings.NewReader(b)
-	}
-	return strings.NewReader(body)
 }
 
 // runNet sends a tcp or dns request's inputs over one guarded connection and

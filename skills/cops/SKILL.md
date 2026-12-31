@@ -37,8 +37,9 @@ taken out of a file but are still in a commit) and `--advisories FOLDER`
 `--templates FOLDER` (open-format templates whose data-only checks — http,
 tls, dns and tcp — run beside the built engines, inside the same permission
 and egress scope; a code or browser template is refused, and so is one that
-asks for `raw` requests, `payloads`, redirects, variables, or another host or
-port than 443: the notes name it with the reason, and it did not run). `--templates` and
+asks for `raw` requests, `payloads`, a body, a method other than GET, HEAD and
+OPTIONS, redirects, variables, or another host or port than 443: the notes name
+it with the reason, and it did not run). `--templates` and
 `--mode active` do not run together: run two checks. `--rate N` lowers the
 requests a second, only with one of those two. When a note says `not
 complete`, a limit stopped the check, or answers or headers did not come: tell
