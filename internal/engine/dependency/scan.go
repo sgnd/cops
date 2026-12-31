@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/sgnd/cops/internal/finding"
+	"github.com/sgnd/cops/internal/openfile"
 )
 
 // The scan's errors. They are fixed text: no path, no content.
@@ -684,7 +685,7 @@ func readRegular(p string, info fs.FileInfo, max int64) ([]byte, bool, error) {
 	if again, err := os.Lstat(p); err != nil || !again.Mode().IsRegular() || !os.SameFile(info, again) {
 		return nil, false, errRead
 	}
-	f, err := os.Open(p)
+	f, err := openfile.Open(p)
 	if err != nil {
 		return nil, false, errRead
 	}
@@ -726,7 +727,7 @@ func (r rootReader) read(rel string, s *Summary) ([]byte, bool) {
 		s.NotRegular++
 		return nil, false
 	}
-	f, err := r.root.Open(name)
+	f, err := openfile.In(r.root, name)
 	if err != nil {
 		return nil, false
 	}

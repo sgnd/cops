@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/sgnd/cops/internal/finding"
+	"github.com/sgnd/cops/internal/openfile"
 )
 
 // The limits GitLab sets: files in one pipeline, levels of extends, and
@@ -148,7 +149,7 @@ func (g *glScan) load(rel string) (*glFile, error) {
 		return nil, nil
 	}
 	// The root refuses a path that a link leads out of it.
-	h, err := g.root.Open(name)
+	h, err := openfile.In(g.root, name)
 	if err != nil {
 		g.sum.NotRegular++
 		return nil, nil

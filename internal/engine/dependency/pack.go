@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/sgnd/cops/internal/openfile"
 )
 
 // pack is what the advisory data says about the packages of one scan.
@@ -114,11 +116,15 @@ func (l *loader) folder(dir string) error {
 // zip reads the .json files of the zip file at p, several at once: a file
 // with every npm advisory has a quarter of a million.
 func (l *loader) zip(p string) error {
-	z, err := zip.OpenReader(p)
+	f, info, err := openfile.Regular(p)
 	if err != nil {
 		return errPackRead
 	}
-	defer z.Close()
+	defer f.Close()
+	z, err := zip.NewReader(f, info.Size())
+	if err != nil {
+		return errPackRead
+	}
 	var files []*zip.File
 	for _, f := range z.File {
 		if strings.HasSuffix(f.Name, ".json") {

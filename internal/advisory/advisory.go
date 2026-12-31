@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/sgnd/cops/internal/engine/dependency"
+	"github.com/sgnd/cops/internal/openfile"
 )
 
 // Files are the places of the data on this machine.
@@ -112,7 +113,12 @@ func Find(dir string) (Files, error) {
 const timeSuffix = ".fetched"
 
 func fetchedAt(p string) (time.Time, bool) {
-	b, err := os.ReadFile(p + timeSuffix)
+	f, _, err := openfile.Regular(p + timeSuffix)
+	if err != nil {
+		return time.Time{}, false
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 100)) // a time is far shorter
 	if err != nil {
 		return time.Time{}, false
 	}

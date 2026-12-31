@@ -33,6 +33,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/sgnd/cops/internal/openfile"
 )
 
 // The limits. A repository past one of them fails; its history is never
@@ -174,8 +176,13 @@ func (r *Repo) openWorktree(dotgit string, info fs.FileInfo) error {
 	if info.Size() > 4096 {
 		return ErrPlace
 	}
-	b, err := os.ReadFile(dotgit)
+	f, now, err := openfile.Regular(dotgit)
 	if err != nil {
+		return ErrPlace
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 4097))
+	if err != nil || len(b) > 4096 || !os.SameFile(info, now) {
 		return ErrPlace
 	}
 	line, ok := strings.CutPrefix(string(b), "gitdir: ")
@@ -252,7 +259,7 @@ func small(o *os.Root, name string) ([]byte, error) {
 	if info.Size() > maxSmall {
 		return nil, ErrTooLarge
 	}
-	f, err := o.Open(name)
+	f, err := openfile.In(o, name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
