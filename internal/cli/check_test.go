@@ -96,6 +96,26 @@ func TestBlueCheckPassesACleanFolder(t *testing.T) {
 	}
 }
 
+// A gate that passed over findings says how many, by severity. The verdict
+// and the exit code stay those of a pass, and a pass with none says no more.
+func TestAPassedGateCountsTheFindingsBelowIt(t *testing.T) {
+	root := tree(t, map[string]string{"Dockerfile": "FROM alpine:latest\nUSER app\n"})
+	r := run(t, false, "blue", "check", root, "--only", "iac")
+	if want := "blue team: passed, with 1 finding below what fails the gate (1 medium)\n"; r.code != out.ExitOK || !strings.HasPrefix(r.stdout, want) {
+		t.Errorf("exit %d, want 0 and the first line %q:\n%s", r.code, want, r.stdout)
+	}
+
+	d := checkData{Team: "red", Findings: []finding.Finding{{Severity: finding.SeverityInfo}, {Severity: finding.SeverityMedium}, {Severity: finding.SeverityLow}, {Severity: finding.SeverityMedium}}}
+	d.Gate.Passed = true
+	if want := "red team: passed, with 4 findings below what fails the gate (2 medium, 1 low, 1 info)\n"; !strings.HasPrefix(d.text(), want) {
+		t.Errorf("text = %q, want the first line %q", d.text(), want)
+	}
+	d.Findings = nil
+	if !strings.HasPrefix(d.text(), "red team: passed\n") {
+		t.Errorf("text = %q, want a plain pass", d.text())
+	}
+}
+
 // An advisory with no severity gives an unrated finding, which fails the
 // gate under its own rule and is never called medium.
 func TestUnratedAdvisoryFailsTheGate(t *testing.T) {

@@ -267,7 +267,7 @@ func internalErr(err error) *out.Error {
 func (d checkData) text() string {
 	var b strings.Builder
 	if d.Gate.Passed {
-		fmt.Fprintf(&b, "%s team: passed\n", d.Team)
+		fmt.Fprintf(&b, "%s team: passed%s\n", d.Team, belowGate(d.Findings))
 	} else {
 		fmt.Fprintf(&b, "%s team: FAILED (%s)\n", d.Team, strings.Join(d.Gate.FailedRules, ", "))
 	}
@@ -306,6 +306,29 @@ func (d checkData) text() string {
 		fmt.Fprintf(&b, "not checked (coming soon): %s\n", join(d.ComingSoon))
 	}
 	return b.String()
+}
+
+// belowGate says how many findings a passed gate let through, by severity, the
+// most severe first. It is empty when there are none.
+func belowGate(fs []finding.Finding) string {
+	if len(fs) == 0 {
+		return ""
+	}
+	count := map[finding.Severity]int{}
+	for _, f := range fs {
+		count[f.Severity]++
+	}
+	var by []string
+	for s := finding.SeverityCritical; s >= finding.SeverityUnrated; s-- {
+		if count[s] > 0 {
+			by = append(by, fmt.Sprintf("%d %s", count[s], s))
+		}
+	}
+	noun := "findings"
+	if len(fs) == 1 {
+		noun = "finding"
+	}
+	return fmt.Sprintf(", with %d %s below what fails the gate (%s)", len(fs), noun, strings.Join(by, ", "))
 }
 
 // failedDependencyNote says why no package was checked, and names the file
