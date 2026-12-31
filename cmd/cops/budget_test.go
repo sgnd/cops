@@ -18,9 +18,9 @@ import (
 const (
 	// startBudget bounds what cops version takes from start to exit beyond a
 	// Go program that does nothing, both timed in turns on the same machine:
-	// the median of the differences. So it holds cops, and not how busy the
-	// machine is: a bound of 300 ms on the time itself failed once on a busy
-	// Windows runner, at 225 to 446 ms. 20 runs of a release build on an Apple
+	// the median of the differences. So a busy machine weighs less: a bound of
+	// 300 ms on the time itself failed once on a busy Windows runner, at 225 to
+	// 446 ms. 20 runs of a release build on an Apple
 	// silicon Mac took 12 to 19 ms in all, median 15 ms.
 	startBudget = 150 * time.Millisecond
 	// archiveBudget bounds the bytes of each release archive: 6 MiB. The

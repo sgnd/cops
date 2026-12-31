@@ -87,6 +87,10 @@ jobs:
       # make test, without make: Windows runners have no make
       - name: Test
         run: go test -race -count=1 ./...
+      # go test prints what a passing test logs only with -v: these are the
+      # numbers behind the bound in cmd/cops/budget_test.go.
+      - name: Start time (what cops adds to an empty program)
+        run: go test ./cmd/cops -run '^TestVersionStartsWithinBudget$' -count=1 -v
 
   # Known vulnerabilities in the module's dependencies and in the standard
   # library of the pinned toolchain. govulncheck reports only the ones a
