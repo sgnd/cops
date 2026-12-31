@@ -1,6 +1,6 @@
 # Contributor License Agreement
 
-Thank you for contributing to cops. This agreement explains what
+Thank you for contributing to Cops. This agreement explains what
 happens to your contribution. Please read it before you send a pull
 request. You sign it in the description of each pull request
 (see [How to sign](#how-to-sign)).
@@ -9,9 +9,9 @@ request. You sign it in the description of each pull request
 
 - **You keep the copyright** of what you wrote.
 - You give the maintainer permission to use your contribution, including
-  in the [commercially licensed](COMMERCIAL_LICENSE.md) version of cops.
-  This is what keeps cops funded.
-- **cops stays open source.** Every contribution will always also be
+  in the [commercially licensed](COMMERCIAL_LICENSE.md) version of Cops.
+  This is what keeps Cops funded.
+- **Cops stays open source.** Every contribution will always also be
   available under the AGPL-3.0 or another open-source licence approved by
   the [Open Source Initiative](https://opensource.org/licenses).
 - You confirm that you are allowed to give your contribution.
@@ -21,28 +21,28 @@ The full text below is what counts.
 ## Agreement
 
 **1. Who.** "You" means the person or the company signing this agreement.
-"The Maintainer" means Sugeng Agung Suganda, and anyone cops's
+"The Maintainer" means Sugeng Agung Suganda, and anyone Cops's
 copyright is later transferred to, such as a company. "Contribution" means
-any code, documentation or other work you submit to cops, for example
+any code, documentation or other work you submit to Cops, for example
 in a pull request, an issue or a patch.
 
 **2. Copyright licence.** You give the Maintainer, and everyone who
-receives cops from the Maintainer, a permanent, worldwide,
+receives Cops from the Maintainer, a permanent, worldwide,
 non-exclusive, free of charge, irrevocable licence to use, copy, change,
 publish, distribute and sublicense your Contribution and works based on
 it, under any licence terms, including the AGPL-3.0 and commercial
 licences.
 
 **3. Patent licence.** If you own patents that your Contribution uses, you
-give the Maintainer, and everyone who receives cops, a permanent,
+give the Maintainer, and everyone who receives Cops, a permanent,
 worldwide, non-exclusive, free of charge, irrevocable licence under those
 patents to make, use, sell and distribute your Contribution, alone or as
-part of cops. If anyone sues claiming that cops or your
+part of Cops. If anyone sues claiming that Cops or your
 Contribution infringes a patent, the patent licences they received under
 this agreement end on the day the suit is filed.
 
 **4. Open-source promise.** The Maintainer promises that every
-Contribution accepted into cops will also stay available to the public
+Contribution accepted into Cops will also stay available to the public
 under the AGPL-3.0 or another licence approved by the Open Source
 Initiative.
 

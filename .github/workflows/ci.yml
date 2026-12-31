@@ -29,6 +29,17 @@ jobs:
           go-version-file: go.mod
       - name: Gate (gofmt, vet, test, build, notices and licence check)
         run: make gate
+      # The program make gate built, run over this repository. Any finding fails
+      # the step, whatever its severity. It prints the rule and the place of a
+      # finding, never a value. Packages are left out: they need advisory data,
+      # and the govulncheck job looks them up.
+      - name: Cops on its own repository
+        run: |
+          status=0
+          bin/cops blue check --skip dependency >"$RUNNER_TEMP/own-check.json" || status=$?
+          jq '{error, gate: .data.gate, kinds: [.data.kinds[]? | {kind, status, reason, counts}], findings: [.data.findings[]? | {rule, severity, locations}]}' "$RUNNER_TEMP/own-check.json"
+          [ "$status" -eq 0 ]
+          jq -e '.ok and .data.gate.passed and (.data.findings | length) == 0' "$RUNNER_TEMP/own-check.json"
       # The program make gate built, run on fixtures as a user runs it. A step
       # of this job and not a job of its own: gate is the required check. The
       # sysctl lets its listener watch port 443 without running as root.

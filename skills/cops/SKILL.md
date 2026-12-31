@@ -1,11 +1,11 @@
 ---
 name: cops
-description: Check a folder for leaked secrets, vulnerable or malicious packages, Dockerfile, GitHub Actions and GitLab CI problems, or check a host for services that others can reach, through the cops command line. Use whenever a task asks whether code or a project is safe to ship, whether a secret leaked, whether a dependency has a known vulnerability, or when the user mentions cops, a security scan or a gate.
+description: Check a folder for leaked secrets, vulnerable or malicious packages, Dockerfile, GitHub Actions and GitLab CI problems, or check a host for services that others can reach, through the Cops command line. Use whenever a task asks whether code or a project is safe to ship, whether a secret leaked, whether a dependency has a known vulnerability, or when the user mentions Cops, a security scan or a gate.
 ---
 
-# cops
+# Cops
 
-cops is one local command line for DevSecOps. It reads your files and, for a
+Cops is one local command line for DevSecOps. It reads your files and, for a
 red check, asks a host harmless questions. It has no account and uploads
 nothing. Run security checks through it, and read what it answers: it says
 what it did not check.
@@ -79,9 +79,9 @@ Exit codes: 0 the gate passed, 9 the gate failed, 1 error (`COMING_SOON` too),
 
 The gate fails on any secret, any finding of severity high or critical, a
 finding no one rated, a vulnerability known to be exploited, a check that
-failed, a check that had to leave something out (a lockfile cops cannot
+failed, a check that had to leave something out (a lockfile Cops cannot
 read, a host that does not answer) and a kind the run asked for and
-skipped. `unresolved` in a package list means cops could not tell the
+skipped. `unresolved` in a package list means Cops could not tell the
 version, so it was not looked up and the gate fails on purpose.
 
 Fixes: read `fix` of each finding and tell the human, or apply a fix to
@@ -98,7 +98,7 @@ skip the kind and do not change the files on your own. Tell the human:
 
 1. that the gate failed only on secret findings in the folders they named,
    with the rule, file and line of each;
-2. that cops has no way yet to accept a finding;
+2. that Cops has no way yet to accept a finding;
 3. the choices, which are theirs: build the fake value from parts when the
    test runs, so no whole value is in a file; remove the value; or tell you
    to run the check with `--skip secret`, which you then report as left
@@ -106,7 +106,7 @@ skip the kind and do not change the files on your own. Tell the human:
 
 The folders of installed packages (a `node_modules` beside a `package.json`
 or a lockfile, and what Composer installed in its vendor-dir) are passed
-over by cops itself, counted as `installed` and named in
+over by Cops itself, counted as `installed` and named in
 `installed_folders` of the kind; they need nothing from the human.
 
 ## Rules
@@ -115,7 +115,7 @@ over by cops itself, counted as `installed` and named in
    When the gate fails, report the failed rules and the findings; do not
    explain the failure away.
 2. **Never waive a finding.** Do not hide, ignore or mark a finding as
-   accepted, in cops or in any file, to make the gate pass.
+   accepted, in Cops or in any file, to make the gate pass.
 3. **Never loosen the gate.** Do not add `--skip` or a narrower `--only` to
    turn a failing run into a passing one, and do not change a setting that
    decides the gate. `--skip` is for a kind the human told you to leave out;
@@ -128,7 +128,7 @@ over by cops itself, counted as `installed` and named in
    permission for, and only inside the scope it allows. Discovery never widens
    that scope: a discovered host outside it is reported as found, not checked,
    and needs its own permission before you may look at it. Saving or removing a
-   permission asks at the terminal: an agent running cops as a program gets
+   permission asks at the terminal: an agent running Cops as a program gets
    `NEEDS_PERSON` (exit 6). That gate refuses a program with no terminal, but it
    does not yet stop one that opens a terminal of its own and answers; an
    OS-level person check is coming. Never work around it, and never check a host
@@ -144,4 +144,4 @@ over by cops itself, counted as `installed` and named in
 
 - The commands that are coming soon: `cops schema --coming-soon` lists them, and each answers `COMING_SOON`. Do not plan work around them.
 - Fixing a finding for the person: read the `fix` line and apply it only where the person asked you to change the code.
-- Waivers, policy files and the paid apps and hosted service of cops: none of them is part of the command line today.
+- Waivers, policy files and the paid apps and hosted service of Cops: none of them is part of the command line today.
