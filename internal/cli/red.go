@@ -245,16 +245,17 @@ func templateNotes(tmpls []*template.Template, l template.Loaded, kinds []findin
 	if l.Refused > 0 {
 		names := make([]string, len(l.RefusedFiles))
 		for i, n := range l.RefusedFiles {
-			names[i] = clean(n)
+			names[i] = clean(n.Name)
 			if r := []rune(names[i]); len(r) > maxNameShown {
 				names[i] = string(r[:maxNameShown]) + "..."
 			}
+			names[i] += " (" + n.Reason + ")"
 		}
 		s := fmt.Sprintf("templates: %d refused, so not run: %s", l.Refused, strings.Join(names, ", "))
 		if more := l.Refused - len(names); more > 0 {
 			s += fmt.Sprintf(" and %d more", more)
 		}
-		notes = append(notes, s+"; cops cannot read them, or does not run what they hold")
+		notes = append(notes, s)
 	}
 	var checks []finding.Kind
 	for _, t := range tmpls {

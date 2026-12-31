@@ -131,8 +131,8 @@ func (t *Template) Kinds() []finding.Kind {
 }
 
 // rawTemplate is the shape read from the YAML before the matchers and
-// extractors are compiled. Only the keys the engine reads are named; the top
-// level is inspected apart for protocol keys the engine refuses.
+// extractors are compiled. Only the keys the engine reads are named; checkAllKeys
+// refuses the others.
 type rawTemplate struct {
 	ID   string    `yaml:"id"`
 	Info rawInfo   `yaml:"info"`
@@ -162,7 +162,8 @@ var idRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 
 // Parse reads one template and returns it, or a safety error. It refuses,
 // before the engine ever runs, a code template, a protocol it does not run,
-// and a matcher it cannot evaluate. A scripted template parses and carries
+// a matcher it cannot evaluate, and any key that asks for what the engine does
+// not do (see keys.go). A scripted template parses and carries
 // the Scripted flag; the engine refuses to run it without a person and a
 // verified signature.
 func Parse(data []byte) (*Template, error) {
@@ -251,6 +252,12 @@ func Parse(data []byte) (*Template, error) {
 	}
 	if len(t.Protocols()) == 0 {
 		return nil, ErrNoProtocol
+	}
+	if err := checkAllKeys(top); err != nil {
+		return nil, err
+	}
+	if err := t.checkRequests(); err != nil {
+		return nil, err
 	}
 	return t, nil
 }

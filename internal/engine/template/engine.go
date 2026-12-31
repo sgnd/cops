@@ -523,11 +523,15 @@ func (r *run) record(t *Template, kind finding.Kind, ms []Matcher, exs []Extract
 }
 
 // requestPath reads the path and query of an interpolated URL, and the host
-// it names, refusing a URL whose host is not the target: the engine dials
-// only the one granted address, so a template cannot aim it elsewhere.
+// it names, refusing a URL whose scheme, host or port is not the target's: the
+// engine dials only the one granted address and port, so a template cannot aim
+// it elsewhere.
 func requestPath(urlStr, host, scheme string, port int) (path, named string, ok bool) {
 	s := urlStr
 	if i := strings.Index(s, "://"); i >= 0 {
+		if !strings.EqualFold(s[:i], scheme) {
+			return "", "", false
+		}
 		s = s[i+3:]
 	} else {
 		// A bare path (no scheme or host) is taken as-is against the target.
@@ -546,6 +550,9 @@ func requestPath(urlStr, host, scheme string, port int) (path, named string, ok 
 	h := hostport
 	if i := strings.LastIndexByte(hostport, ':'); i >= 0 {
 		h = hostport[:i]
+		if hostport[i+1:] != strconv.Itoa(port) {
+			return "", "", false
+		}
 	}
 	if !strings.EqualFold(h, host) {
 		return "", "", false

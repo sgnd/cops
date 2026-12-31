@@ -67,7 +67,7 @@ type SSLRequest struct {
 // parse, never treated as no match.
 type Matcher struct {
 	Type      string // word, status, regex, size, binary
-	Part      string // body, header, all, raw (http); all/raw (others)
+	Part      string // see httpParts and netParts
 	Condition string // and / or within this matcher; default or
 	Negative  bool
 	Words     []string
@@ -99,13 +99,13 @@ type response struct {
 	Cut    reply.Cut // whether an http body is whole
 }
 
-// part returns the bytes of the named part of the response. An unknown part
-// name reads as the body, the format's default.
+// part returns the bytes of the named part of the response. A template with a
+// part the engine does not have is refused at the parse (checkJudges).
 func (r response) part(name string) []byte {
 	switch name {
 	case "header":
 		return r.Header
-	case "all", "raw", "response":
+	case "all":
 		return append(append([]byte(nil), r.Header...), r.Body...)
 	default: // "body" and anything unset
 		return r.Body
@@ -330,7 +330,6 @@ type rawNet struct {
 
 type rawInput struct {
 	Data string `yaml:"data"`
-	Read int    `yaml:"read"`
 }
 
 func (r rawNet) build() (NetRequest, error) {

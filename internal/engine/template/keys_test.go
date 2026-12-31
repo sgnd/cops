@@ -1,0 +1,85 @@
+package template
+
+import (
+	"errors"
+	"testing"
+)
+
+const (
+	keysHead  = "id: k\ninfo:\n  name: k\n  severity: info\n"
+	keysMatch = "    matchers:\n      - type: word\n        words:\n          - \"x\"\n"
+	keysHTTP  = keysHead + "http:\n  - path:\n      - \"{{BaseURL}}/\"\n"
+	keysTCP   = keysHead + "tcp:\n  - inputs:\n      - data: \"x\"\n"
+	keysDNS   = keysHead + "dns:\n  - name:\n      - \"a.example\"\n"
+	keysSSL   = keysHead + "ssl:\n  - id: s\n"
+)
+
+// A template that asks for what the engine does not do is refused: it would
+// send or match something else, or nothing, and read as done.
+func TestParseRefusesWhatItDoesNotCarryOut(t *testing.T) {
+	for _, tt := range []struct {
+		name, tmpl string
+		want       error
+	}{
+		{"raw alone", keysHead + "http:\n  - raw:\n      - |\n        GET / HTTP/1.1\n        Host: {{Hostname}}\n" + keysMatch, ErrUnsupportedKey},
+		{"raw beside a path", keysHTTP + "    raw:\n      - \"GET / HTTP/1.1\"\n" + keysMatch, ErrUnsupportedKey},
+		{"payloads", keysHTTP + "    payloads:\n      user:\n        - admin\n" + keysMatch, ErrUnsupportedKey},
+		{"no path", keysHead + "http:\n  - method: GET\n" + keysMatch, ErrNothingToSend},
+		{"follows redirects", keysHTTP + "    redirects: true\n" + keysMatch, ErrUnsupportedKey},
+		{"keeps cookies", keysHTTP + "    cookie-reuse: true\n" + keysMatch, ErrUnsupportedKey},
+		{"limits what is read", keysHTTP + "    max-size: 10\n" + keysMatch, ErrUnsupportedKey},
+		{"an unknown key", keysHTTP + "    new-thing: 1\n" + keysMatch, ErrUnsupportedKey},
+		{"another host in a path", keysHead + "http:\n  - path:\n      - \"https://other.example/\"\n" + keysMatch, ErrOtherTarget},
+		{"another port in a path", keysHead + "http:\n  - path:\n      - \"https://{{Host}}:8443/\"\n" + keysMatch, ErrOtherTarget},
+		{"another scheme in a path", keysHead + "http:\n  - path:\n      - \"http://{{Host}}/\"\n" + keysMatch, ErrOtherTarget},
+		{"another host in a header", keysHTTP + "    headers:\n      Host: other.example\n" + keysMatch, ErrOtherTarget},
+		{"an unknown variable in a header", keysHTTP + "    headers:\n      X-A: \"{{nope}}\"\n" + keysMatch, ErrUnknownVar},
+		{"variables", keysHTTP + keysMatch + "variables:\n  a: b\n", ErrUnsupportedKey},
+		{"tcp port", keysTCP + "    port: 6379\n" + keysMatch, ErrOtherTarget},
+		{"tcp host with a port", keysTCP + "    host:\n      - \"{{Host}}:6379\"\n" + keysMatch, ErrOtherTarget},
+		{"tcp, another host", keysTCP + "    host:\n      - \"other.example\"\n" + keysMatch, ErrOtherTarget},
+		{"tcp over tls", keysTCP + "    host:\n      - \"tls://{{Hostname}}\"\n" + keysMatch, ErrOtherTarget},
+		{"tcp, two hosts", keysTCP + "    host:\n      - \"{{Hostname}}\"\n      - \"{{Host}}:22\"\n" + keysMatch, ErrOtherTarget},
+		{"network port", keysHead + "network:\n  - port: 22\n" + keysMatch, ErrOtherTarget},
+		{"hex input", keysHead + "tcp:\n  - inputs:\n      - data: \"00ff\"\n        type: hex\n" + keysMatch, ErrUnsupportedKey},
+		{"read between inputs", keysHead + "tcp:\n  - inputs:\n      - data: \"x\"\n        read: 8\n" + keysMatch, ErrUnsupportedKey},
+		{"tcp read-size", keysTCP + "    read-size: 8\n" + keysMatch, ErrUnsupportedKey},
+		{"dns type", keysDNS + "    type: TXT\n" + keysMatch, ErrUnsupportedKey},
+		{"dns resolvers", keysDNS + "    resolvers:\n      - 192.0.2.1\n" + keysMatch, ErrUnsupportedKey},
+		{"dns variable", keysHead + "dns:\n  - name:\n      - \"{{FQDN}}\"\n" + keysMatch, ErrUnknownVar},
+		{"ssl address", keysHead + "ssl:\n  - address: \"{{Host}}:8443\"\n" + keysMatch, ErrOtherTarget},
+		{"ssl version", keysSSL + "    max_version: tls10\n" + keysMatch, ErrUnsupportedKey},
+		{"no matcher", keysHTTP, ErrNoMatcher},
+		{"an extractor and no matcher", keysHTTP + "    extractors:\n      - type: regex\n        regex:\n          - \"v[0-9]\"\n", ErrNoMatcher},
+		{"an empty matcher", keysHTTP + "    matchers:\n      - type: word\n", ErrNoMatcher},
+		{"a part it does not have", keysHTTP + "    matchers:\n      - type: word\n        part: interactsh_protocol\n        words:\n          - \"http\"\n", ErrUnsupportedKey},
+		{"a matcher that ignores case", keysHTTP + keysMatch + "        case-insensitive: true\n", ErrUnsupportedKey},
+		{"a hex matcher", keysHTTP + keysMatch + "        encoding: hex\n", ErrUnsupportedKey},
+		{"a condition it does not know", keysHTTP + "    matchers-condition: xor\n" + keysMatch, ErrUnsupportedKey},
+		{"a variable in a matcher", keysHTTP + "    matchers:\n      - type: word\n        words:\n          - \"{{Hostname}}\"\n", ErrUnknownVar},
+		{"a status outside http", keysTCP + "    matchers:\n      - type: status\n        status:\n          - 200\n", ErrUnsupportedKey},
+		{"an internal extractor", keysHTTP + keysMatch + "    extractors:\n      - type: regex\n        internal: true\n        regex:\n          - \"v[0-9]\"\n", ErrUnsupportedKey},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := Parse([]byte(tt.tmpl)); !errors.Is(err, tt.want) {
+				t.Errorf("Parse = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+// Keys that ask for what the engine does, or that change nothing, are taken.
+func TestParseTakesWhatItCarriesOut(t *testing.T) {
+	for name, tmpl := range map[string]string{
+		"http": keysHTTP + "    id: a\n    threads: 5\n    redirects: false\n    max-redirects: 2\n    disable-cookie: true\n    stop-at-first-match: true\n" +
+			"    headers:\n      Host: \"{{Hostname}}\"\n      X-A: \"{{md5(Host)}}\"\n    matchers-condition: or\n" + keysMatch +
+			"        name: m\n        part: header\n        condition: and\n        negative: true\n",
+		"tcp": keysTCP + "    host:\n      - \"{{Hostname}}\"\n    port: 443\n    read-all: true\n" + keysMatch,
+		"dns": keysDNS + "    type: A\n    class: inet\n    recursion: true\n    retries: 3\n" + keysMatch,
+		"ssl": keysSSL + "    address: \"{{Host}}:{{Port}}\"\n" + keysMatch,
+	} {
+		if _, err := Parse([]byte(tmpl)); err != nil {
+			t.Errorf("%s: Parse = %v, want it taken", name, err)
+		}
+	}
+}
