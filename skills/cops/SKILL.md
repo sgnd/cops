@@ -18,7 +18,8 @@ what it did not check.
 2. `cops blue check --help` (or `cops red check --help`) whenever you are
    unsure about a flag.
 
-If `cops` is not installed, stop and ask the human to install it.
+If `cops` is not installed, stop and ask the human to install it. For a newer
+version, ask the human too: the hint of `cops update` says how.
 
 ## Commands
 

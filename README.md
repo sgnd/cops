@@ -40,7 +40,7 @@ On Linux or macOS:
 curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/sgnd/cops/main/install.sh | sh
 ```
 
-The script downloads the archive for your system — the newest release, or, until v1.0.0 is out, the newest release candidate (every release so far is a candidate, `vX.Y.Z-rc.N`, so the script installs that) — checks its SHA-256 against the release's `checksums.txt`, refuses it when they differ, and puts `cops` in `~/.local/bin`. Set `COPS_VERSION=vX.Y.Z-rc.N` to pin a candidate, `COPS_VERSION=v1.0.0` for that release once it is out, and `COPS_INSTALL_DIR=DIR` for another folder. To read the script first, download it, read it, then run it with `sh install.sh`.
+The script downloads the archive for your system — the newest release, or, until v1.0.0 is out, the newest release candidate (every release so far is a candidate, `vX.Y.Z-rc.N`, so the script installs that) — checks its SHA-256 against the release's `checksums.txt`, refuses it when they differ, and puts `cops` in `~/.local/bin`. Set `COPS_VERSION=vX.Y.Z-rc.N` to pin a candidate, `COPS_VERSION=v1.0.0` for that release once it is out, and `COPS_INSTALL_DIR=DIR` for another folder. Each goes before `sh`, at the end of the line: `| COPS_VERSION=vX.Y.Z-rc.N sh`. To get a newer version later, run the line again; `cops update` does not do it yet, and says how. To read the script first, download it, read it, then run it with `sh install.sh`.
 
 On Windows, download `cops_windows_amd64.zip` from the [releases](https://github.com/sgnd/cops/releases) and put `cops.exe` in a folder on your `PATH`.
 

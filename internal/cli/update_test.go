@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -53,6 +54,41 @@ func TestUpdate(t *testing.T) {
 		if r.code != out.ExitUsage || strings.Contains(r.stdout, "hunter2") {
 			t.Errorf("update %v: %+v", args, r)
 		}
+	}
+}
+
+// Without --data the answer stays COMING_SOON, and its hint says how to get a
+// newer cops today: the install line of the README, and what the installer
+// takes for a version. It names no version of its own, which would go stale.
+func TestUpdateSaysHowToGetANewerCops(t *testing.T) {
+	updateData = func(context.Context, string, func(string)) ([]advisory.Result, error) {
+		t.Error("fetched")
+		return nil, nil
+	}
+	t.Cleanup(func() { updateData = advisory.Update })
+	const install = "curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/sgnd/cops/main/install.sh | sh"
+	if !strings.Contains(readFile(t, "../../README.md"), "\n"+install) {
+		t.Errorf("the README does not have the install line %q", install)
+	}
+	r := run(t, true, "update")
+	e := decode(t, r.stdout)
+	if r.code != out.ExitError || e.Error == nil || e.Error.Code != "COMING_SOON" {
+		t.Fatalf("update: %+v", r)
+	}
+	person := run(t, false, "update")
+	if person.code != out.ExitError || !strings.Contains(person.stderr, "\nhint: "+e.Error.Hint+"\n") {
+		t.Errorf("person: %+v, want the hint %q", person, e.Error.Hint)
+	}
+	for _, want := range []string{
+		install, "newest release candidate while there is no full release", "| COPS_VERSION=vX.Y.Z sh", "vX.Y.Z-rc.N",
+		"cops_windows_amd64.zip from https://github.com/sgnd/cops/releases", "cops update --data",
+	} {
+		if !strings.Contains(e.Error.Hint, want) {
+			t.Errorf("the hint lacks %q: %s", want, e.Error.Hint)
+		}
+	}
+	if v := regexp.MustCompile(`v[0-9]+\.[0-9]`).FindString(strings.ReplaceAll(e.Error.Hint, "--tlsv1.2", "")); v != "" {
+		t.Errorf("the hint names the version %s: %s", v, e.Error.Hint)
 	}
 }
 
