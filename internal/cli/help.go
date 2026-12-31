@@ -164,7 +164,8 @@ func (d helpData) text(top bool) string {
 	block(&b, "tiers, which cops schema gives for each command", tiers)
 	block(&b, "flags", flags)
 	if top {
-		b.WriteString("\nCommands that are coming soon are left out; cops schema --coming-soon lists them.\n")
+		b.WriteString("\nCommands that are coming soon are left out; cops schema --coming-soon lists them.\n" +
+			"This text is for a terminal. In a pipe or a file, or with COPS_AGENT=1, every answer is one line of JSON.\n")
 	}
 	return b.String()
 }

@@ -338,6 +338,14 @@ func TestHelpShowsOnlyWhatIsBuilt(t *testing.T) {
 	}
 }
 
+// Help at the top says when the answer is JSON in place of text.
+func TestHelpSaysWhenTheAnswerIsJSON(t *testing.T) {
+	const line = "\nThis text is for a terminal. In a pipe or a file, or with COPS_AGENT=1, every answer is one line of JSON.\n"
+	if text := run(t, false, "--help").stdout; !strings.HasSuffix(text, line) {
+		t.Errorf("help does not end with %q:\n%s", line, text)
+	}
+}
+
 // Help at the top has a line for every built command, the kinds that --only
 // and --skip take, and what each tier means.
 func TestHelpExplainsCommandsKindsAndTiers(t *testing.T) {
