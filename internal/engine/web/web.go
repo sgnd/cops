@@ -34,6 +34,7 @@ import (
 
 	"github.com/sgnd/cops/internal/egress"
 	"github.com/sgnd/cops/internal/engine"
+	"github.com/sgnd/cops/internal/engine/reply"
 	"github.com/sgnd/cops/internal/finding"
 )
 
@@ -182,24 +183,15 @@ func (c *checker) run() error {
 	return c.ctx.Err()
 }
 
-// countUnreached records why the host gave no answer: a blocked egress or a
-// timeout leaves the check incomplete (not_seen); a refused or reset
-// connection is a definite "no HTTPS here" (no_answer).
+// countUnreached records why the host gave no answer. A port with no HTTPS is
+// a result (no_answer). Everything else, such as a blocked egress, no route, a
+// timeout, a TLS alert or a reset, leaves the check incomplete (not_seen).
 func (c *checker) countUnreached(err error) {
-	switch {
-	case errors.Is(err, egress.ErrOutOfScope), isTimeout(err):
-		c.counts[engine.CountNotSeen]++
-	default:
+	if reply.NoHTTPS(err) {
 		c.counts[engine.CountNoAnswer]++
+		return
 	}
-}
-
-func isTimeout(err error) bool {
-	if errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
-	var ne net.Error
-	return errors.As(err, &ne) && ne.Timeout()
+	c.counts[engine.CountNotSeen]++
 }
 
 // add appends a finding, building its ID from the host.

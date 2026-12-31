@@ -39,12 +39,10 @@
 package webactive
 
 import (
-	"bufio"
 	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -52,6 +50,7 @@ import (
 
 	"github.com/sgnd/cops/internal/egress"
 	"github.com/sgnd/cops/internal/engine"
+	"github.com/sgnd/cops/internal/engine/reply"
 	"github.com/sgnd/cops/internal/finding"
 )
 
@@ -60,11 +59,11 @@ const Name = "webactive"
 
 const (
 	httpsPort = 443
-	// maxResponse bounds how much of a response body the reflection check
+	// MaxResponse bounds how much of a response body the reflection check
 	// reads. The body is read only to look for cops's own marker; no content
 	// of the page is kept or reported. This is a read cap, not a pacing
 	// number: how fast and how many requests go is the shared budget's.
-	maxResponse = 256 << 10
+	MaxResponse = 256 << 10
 )
 
 // errNeedsActive is the refusal when a run has no active grant. It is fixed
@@ -156,13 +155,15 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 	}
 	runErr := c.run()
 	c.counts[engine.CountRequests] = c.requests
-	// A spent budget or a cancelled context is not a clean result: the run
-	// stopped early, so the findings so far are kept and the error is
-	// returned, never reported as "nothing found".
 	if runErr != nil && !errors.Is(runErr, errStopHere) {
 		return engine.Result{}, runErr
 	}
-	return engine.Result{Findings: c.findings, Counts: c.counts}, ctx.Err()
+	// A spent budget or a run that is over is not a clean result: the findings
+	// so far are kept, and Stopped names the limit.
+	if c.stopped == "" {
+		c.stopped = engine.StopOf(ctx.Err())
+	}
+	return engine.Result{Findings: c.findings, Counts: c.counts, Stopped: c.stopped}, nil
 }
 
 // checker holds one active run against one host. It dials every request
@@ -177,7 +178,8 @@ type checker struct {
 	host     string
 	addr     netip.Addr
 	port     int
-	requests int // how many requests the run made, for the report
+	requests int         // how many requests the run made, for the report
+	stopped  engine.Stop // why the budget refused a request, if it did
 	findings []finding.Finding
 	counts   map[engine.Count]int
 }
@@ -192,10 +194,7 @@ func (c *checker) run() error {
 	if err := c.xss(); err != nil {
 		return err
 	}
-	if err := c.misconfig(); err != nil {
-		return err
-	}
-	return c.ctx.Err()
+	return c.misconfig()
 }
 
 // url is the request URL: the real host name and the path/query, so the Host
@@ -235,16 +234,27 @@ func (c *checker) send(method, path, query string) (*response, error) {
 	// run deadline, cancellation) stops the run; the findings so far stand.
 	reqCtx, release, err := c.budget.Acquire(c.ctx, c.host)
 	if err != nil {
+		c.stopped = engine.StopOf(err)
 		return nil, errStopHere
 	}
 	defer release()
 	c.requests++
+	resp, err := c.exchange(reqCtx, method, path, query)
+	if resp == nil && err == nil {
+		c.counts[engine.CountNotSeen]++ // no answer: this probe checked nothing
+	}
+	return resp, err
+}
+
+// exchange sends the one request of send and reads the reply. A reply that
+// does not come is nil with no error.
+func (c *checker) exchange(reqCtx context.Context, method, path, query string) (*response, error) {
 	raw, err := c.dial(reqCtx, "tcp", c.dialAddr())
 	if err != nil {
 		if c.ctx.Err() != nil {
 			return nil, errStopHere
 		}
-		return nil, nil // a host that will not answer leaves no finding
+		return nil, nil
 	}
 	defer raw.Close()
 	if dl, ok := reqCtx.Deadline(); ok {
@@ -264,13 +274,11 @@ func (c *checker) send(method, path, query string) (*response, error) {
 	if err := req.Write(conn); err != nil {
 		return nil, nil
 	}
-	resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(conn, maxResponse)), req)
+	resp, body, cut, err := reply.Read(conn, req, MaxResponse)
 	if err != nil {
 		return nil, nil
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	return &response{status: resp.StatusCode, header: resp.Header, body: body}, nil
+	return &response{status: resp.StatusCode, header: resp.Header, body: body, cut: cut}, nil
 }
 
 // response is the minimal part of a reply the checks read: the status, the
@@ -279,6 +287,7 @@ type response struct {
 	status int
 	header http.Header
 	body   []byte
+	cut    reply.Cut // whether the body is whole
 }
 
 // add appends a web finding, building its ID from the host and rule. The

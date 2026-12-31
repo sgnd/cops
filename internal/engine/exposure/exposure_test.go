@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sgnd/cops/internal/egress"
 	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/finding"
 )
@@ -329,7 +330,7 @@ func TestRunCanceledDuringTheLastProbe(t *testing.T) {
 		if dials++; dials == len(probes) {
 			cancel()
 		}
-		return nil, connRefused
+		return nil, egress.ConnRefused
 	}
 	if _, err := e.Run(ctx, engine.Target{Root: "127.0.0.1"}); err == nil || dials != len(probes) {
 		t.Errorf("err = %v after %d dials, want an error after %d", err, dials, len(probes))
@@ -380,7 +381,7 @@ func TestASilentHostIsNotSeen(t *testing.T) {
 	}
 	res = runWith(t, []string{"203.0.113.7"}, func(_ context.Context, _, address string) (net.Conn, error) {
 		if strings.HasSuffix(address, ":6379") {
-			return nil, connRefused
+			return nil, egress.ConnRefused
 		}
 		return nil, timeoutErr{}
 	})
@@ -400,7 +401,7 @@ func TestALostPortKeepsTheOtherFindings(t *testing.T) {
 		case strings.HasSuffix(address, ":5432"):
 			return nil, syscall.EHOSTUNREACH
 		}
-		return nil, connRefused
+		return nil, egress.ConnRefused
 	})
 	if len(res.Findings) != 1 || res.Findings[0].Rule != "redis-no-login" || res.Counts[engine.CountNotSeen] != 1 {
 		t.Errorf("findings %v, counts %v", res.Findings, res.Counts)
@@ -412,7 +413,7 @@ func TestAddressesOverTheCapAreCounted(t *testing.T) {
 	for i := range MaxAddresses + 2 {
 		addrs = append(addrs, "203.0.113."+strconv.Itoa(i+1))
 	}
-	res := runWith(t, addrs, func(context.Context, string, string) (net.Conn, error) { return nil, connRefused })
+	res := runWith(t, addrs, func(context.Context, string, string) (net.Conn, error) { return nil, egress.ConnRefused })
 	if res.Counts[engine.CountCapped] != 2 || res.Counts[engine.CountRequests] != MaxAddresses*len(probes) {
 		t.Errorf("counts = %v", res.Counts)
 	}
@@ -432,7 +433,7 @@ func TestEgressScopeRefusesAnAddressOutsideIt(t *testing.T) {
 	var reached []string
 	e.dial = func(_ context.Context, _, address string) (net.Conn, error) {
 		reached = append(reached, address)
-		return nil, connRefused
+		return nil, egress.ConnRefused
 	}
 	if _, err := e.Run(context.Background(), engine.Target{Root: "host.invalid"}); err != nil {
 		t.Fatalf("Run = %v", err)

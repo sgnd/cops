@@ -13,12 +13,16 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/finding"
+	"github.com/sgnd/cops/internal/ratebudget"
 )
 
 // serveTLS starts a loopback HTTPS server with a self-signed certificate and
@@ -251,8 +255,104 @@ func TestRunStopsWhenBudgetRefuses(t *testing.T) {
 	if hits.Load() > 5 {
 		t.Errorf("the run made %d requests, past the budget of 5", hits.Load())
 	}
-	if res.Counts[engine.CountRequests] > 5 {
-		t.Errorf("requests counted = %d, past the budget", res.Counts[engine.CountRequests])
+	if res.Counts[engine.CountRequests] != 5 {
+		t.Errorf("requests counted = %d, want the 5 the budget let through", res.Counts[engine.CountRequests])
+	}
+	if res.Stopped != engine.StopBudget {
+		t.Errorf("stopped = %q, want %q", res.Stopped, engine.StopBudget)
+	}
+}
+
+// errBudget lets left requests through, then refuses with err.
+type errBudget struct {
+	left int
+	err  error
+}
+
+func (b *errBudget) Acquire(ctx context.Context, _ string) (context.Context, func(), error) {
+	if b.left == 0 {
+		return nil, func() {}, b.err
+	}
+	b.left--
+	return ctx, func() {}, nil
+}
+
+// A run that stops at a limit keeps what it found and names the limit. One
+// that needs no more than the budget gives has no stop.
+func TestAStoppedRunKeepsItsFindingsAndNamesTheLimit(t *testing.T) {
+	port, _ := serveTLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("admin panel v1.4"))
+	}))
+	two := []*Template{mustParse(t, httpTmpl), mustParse(t, strings.Replace(httpTmpl, "missing-admin-page", "second", 1))}
+	for _, tt := range []struct {
+		name string
+		left int
+		err  error
+		want engine.Stop
+	}{
+		{"cap for one host", 1, ratebudget.ErrTargetBudget, engine.StopTarget},
+		{"cap for the run", 1, ratebudget.ErrRunBudget, engine.StopRun},
+		{"deadline of the run", 1, ratebudget.ErrRunDeadline, engine.StopDeadline},
+		{"canceled", 1, context.Canceled, engine.StopCanceled},
+		{"enough", 2, ratebudget.ErrTargetBudget, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := New(Config{OnlyLoopback: true, Templates: two})
+			e.newBudget = func(float64) (acquirer, error) { return &errBudget{tt.left, tt.err}, nil }
+			res := runOn(t, e, port, "127.0.0.1")
+			if res.Stopped != tt.want || hasRule(res, "missing-admin-page") == nil || res.Counts[engine.CountRequests] != tt.left {
+				t.Errorf("stopped %q, findings %d, counts %v; want %q, the first finding and %d requests", res.Stopped, len(res.Findings), res.Counts, tt.want, tt.left)
+			}
+		})
+	}
+}
+
+// The rate of the Config is the rate the budget is made with.
+func TestRateReachesTheBudget(t *testing.T) {
+	e := New(Config{OnlyLoopback: true, Rate: 2, Templates: []*Template{mustParse(t, httpTmpl)}})
+	var got float64
+	e.newBudget = func(rate float64) (acquirer, error) {
+		got = rate
+		return &errBudget{0, ratebudget.ErrTargetBudget}, nil
+	}
+	runOn(t, e, 1, "127.0.0.1")
+	if got != 2 {
+		t.Errorf("the budget was made with rate %v, want 2", got)
+	}
+}
+
+// Each protocol is sent when its kind is asked for, and not when it is left
+// out; the engine names only the kinds its templates check.
+func TestEachProtocolFollowsItsKind(t *testing.T) {
+	const head, match = "id: x\ninfo:\n  name: x\n  severity: info\n", "    matchers:\n      - type: word\n        words:\n          - \"x\"\n"
+	all := []finding.Kind{finding.KindWeb, finding.KindTLS, finding.KindService}
+	for _, tt := range []struct {
+		name, body string
+		kind       finding.Kind
+	}{
+		{"tcp", "tcp:\n  - inputs:\n      - data: \"hello\"\n" + match, finding.KindService},
+		{"dns", "dns:\n  - name:\n      - \"example.test\"\n" + match, finding.KindService},
+		{"ssl", "ssl:\n  - matchers:\n      - type: word\n        words:\n          - \"x\"\n", finding.KindTLS},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := New(Config{OnlyLoopback: true, Templates: []*Template{mustParse(t, head+tt.body)}})
+			dials := 0
+			e.dial = func(context.Context, string, string) (net.Conn, error) { dials++; return nil, errors.New("refused") }
+			others := slices.DeleteFunc(slices.Clone(all), func(k finding.Kind) bool { return k == tt.kind })
+			for _, ask := range []struct {
+				kinds []finding.Kind
+				want  int
+			}{{others, 0}, {[]finding.Kind{tt.kind}, 1}} {
+				dials = 0
+				res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: ask.kinds})
+				if err != nil || dials != ask.want || res.Counts[engine.CountRequests] != ask.want {
+					t.Errorf("asked %v: %d dials, counts %v, err %v; want %d", ask.kinds, dials, res.Counts, err, ask.want)
+				}
+			}
+			if ks := e.Spec().Kinds; !slices.Equal(ks, []finding.Kind{tt.kind}) {
+				t.Errorf("the engine names the kinds %v, want only %s", ks, tt.kind)
+			}
+		})
 	}
 }
 
@@ -296,4 +396,48 @@ func indexOf(s, sub string) int {
 		}
 	}
 	return -1
+}
+
+// A body that was cut is judged on the part that was read: a match there
+// stands, and no match is counted, not taken for a clean answer. A negative
+// matcher finds nothing in a cut body either.
+func TestACutBodyIsNoCleanAnswer(t *testing.T) {
+	negative := strings.Replace(httpTmpl, "        part: body\n        words:", "        part: body\n        negative: true\n        words:", 1)
+	for _, tt := range []struct {
+		name, tmpl, body string
+		long, found      bool
+		count            engine.Count
+	}{
+		{"broken", httpTmpl, "hello", false, false, engine.CountNotSeen},
+		{"broken, with a match", httpTmpl, "admin panel v1", false, true, ""},
+		{"broken, negative", negative, "hello", false, false, engine.CountNotSeen},
+		{"broken, negative, with the word", negative, "admin panel v1", false, false, ""},
+		{"too long", httpTmpl, "hello", true, false, engine.CountCut},
+		{"too long, with a match", httpTmpl, "admin panel v1 ", true, true, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			port, _ := serveTLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, length := tt.body, 1000
+				if tt.long {
+					length = MaxResponse + 1
+					body += strings.Repeat("a", length-len(body))
+				}
+				w.Header().Set("Content-Length", strconv.Itoa(length))
+				_, _ = w.Write([]byte(body))
+			}))
+			res := runOn(t, New(Config{OnlyLoopback: true, Templates: []*Template{mustParse(t, tt.tmpl)}}), port, "127.0.0.1")
+			if got := hasRule(res, "missing-admin-page") != nil; got != tt.found {
+				t.Errorf("finding = %v, want %v", got, tt.found)
+			}
+			for _, c := range []engine.Count{engine.CountNotSeen, engine.CountCut} {
+				want := 0
+				if c == tt.count {
+					want = 1
+				}
+				if res.Counts[c] != want {
+					t.Errorf("%s = %d, want %d", c, res.Counts[c], want)
+				}
+			}
+		})
+	}
 }

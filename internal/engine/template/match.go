@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+
+	"github.com/sgnd/cops/internal/engine/reply"
 )
 
 // httpReadOnlyMethods is the allowlist of HTTP methods a template may use. A
@@ -29,14 +31,13 @@ func httpMethodAllowed(method string) bool { return httpReadOnlyMethods[method] 
 // the matcher and extractor types below.
 
 // HTTPRequest is one http block: a method, a set of paths (each with the
-// template variables), optional headers and body, and the matchers and
+// template variables), optional headers, and the matchers and
 // extractors to judge the response. Raw requests, payloads and fuzzing are
 // not read: those drive active checks, which are a separate engine.
 type HTTPRequest struct {
 	Method            string
 	Paths             []string
 	Headers           map[string]string
-	Body              string
 	MatchersCondition string // and / or across the matchers; default or
 	StopAtFirstMatch  bool
 	Matchers          []Matcher
@@ -65,7 +66,7 @@ type SSLRequest struct {
 // parse, never treated as no match.
 type Matcher struct {
 	Type      string // word, status, regex, size, binary
-	Part      string // body, header, all, raw (http); all/raw (others)
+	Part      string // see httpParts and netParts
 	Condition string // and / or within this matcher; default or
 	Negative  bool
 	Words     []string
@@ -94,48 +95,71 @@ type response struct {
 	Status int
 	Header []byte
 	Body   []byte
+	Cut    reply.Cut // whether an http body is whole
 }
 
-// part returns the bytes of the named part of the response. An unknown part
-// name reads as the body, the format's default.
+// part returns the bytes of the named part of the response. A template with a
+// part the engine does not have is refused at the parse (checkJudges).
 func (r response) part(name string) []byte {
 	switch name {
 	case "header":
 		return r.Header
-	case "all", "raw", "response":
+	case "all":
 		return append(append([]byte(nil), r.Header...), r.Body...)
 	default: // "body" and anything unset
 		return r.Body
 	}
 }
 
+// verdict is what matchers say of a response. unsure is for a body that was
+// cut: what they look for is not in the part that was read, and may be in the
+// rest.
+type verdict int
+
+const (
+	no verdict = iota
+	yes
+	unsure
+)
+
 // matches reports whether the request's matchers, under its condition, all or
 // any hold for the response.
-func matches(cond string, ms []Matcher, r response) bool {
+func matches(cond string, ms []Matcher, r response) bool { return judge(cond, ms, r) == yes }
+
+// judge combines the matchers under the request's condition.
+func judge(cond string, ms []Matcher, r response) verdict {
 	if len(ms) == 0 {
-		return false
+		return no
 	}
-	and := cond == "and"
+	// One no settles "and", one yes settles "or"; else one unsure leaves it
+	// unsure.
+	settles, rest := yes, no
+	if cond == "and" {
+		settles, rest = no, yes
+	}
 	for _, m := range ms {
-		ok := m.match(r)
-		if and && !ok {
-			return false
-		}
-		if !and && ok {
-			return true
+		switch v := m.match(r); v {
+		case settles:
+			return settles
+		case unsure:
+			rest = unsure
 		}
 	}
-	return and
+	return rest
 }
 
-// match reports whether one matcher holds for the response. A negative
-// matcher inverts the result.
-func (m Matcher) match(r response) bool {
+// match says whether one matcher holds for the response. A negative matcher
+// inverts the result. In a body that was cut, a hit is a hit, and no hit is
+// unsure; its size is not known at all.
+func (m Matcher) match(r response) verdict {
 	ok := m.hit(r)
-	if m.Negative {
-		return !ok
+	if r.Cut != reply.Whole && m.Type != "status" && m.Part != "header" && (!ok || m.Type == "size") {
+		return unsure
 	}
-	return ok
+	if ok != m.Negative {
+		return yes
+	}
+	return no
 }
 
 func (m Matcher) hit(r response) bool {
@@ -265,7 +289,6 @@ type rawHTTP struct {
 	Method            string            `yaml:"method"`
 	Path              []string          `yaml:"path"`
 	Headers           map[string]string `yaml:"headers"`
-	Body              string            `yaml:"body"`
 	MatchersCondition string            `yaml:"matchers-condition"`
 	StopAtFirstMatch  bool              `yaml:"stop-at-first-match"`
 	Matchers          []rawMatcher      `yaml:"matchers"`
@@ -289,7 +312,7 @@ func (r rawHTTP) build() (HTTPRequest, error) {
 		return HTTPRequest{}, ErrDisallowedMethod
 	}
 	return HTTPRequest{
-		Method: method, Paths: r.Path, Headers: r.Headers, Body: r.Body,
+		Method: method, Paths: r.Path, Headers: r.Headers,
 		MatchersCondition: strings.ToLower(r.MatchersCondition), StopAtFirstMatch: r.StopAtFirstMatch,
 		Matchers: ms, Extractors: exs,
 	}, nil
@@ -305,7 +328,6 @@ type rawNet struct {
 
 type rawInput struct {
 	Data string `yaml:"data"`
-	Read int    `yaml:"read"`
 }
 
 func (r rawNet) build() (NetRequest, error) {

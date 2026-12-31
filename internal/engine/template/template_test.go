@@ -114,7 +114,7 @@ func TestParseRefusesUnsupportedMatcher(t *testing.T) {
 func TestParseRefusesStateChangingMethod(t *testing.T) {
 	tmpl := func(method string) []byte {
 		return []byte("id: m\ninfo:\n  name: x\n  severity: info\nhttp:\n  - method: " +
-			method + "\n    path:\n      - \"{{BaseURL}}/x\"\n")
+			method + "\n    path:\n      - \"{{BaseURL}}/x\"\n" + keysMatch)
 	}
 	for _, m := range []string{"POST", "PUT", "DELETE", "PATCH", "post", "Delete"} {
 		if _, err := Parse(tmpl(m)); !errors.Is(err, ErrDisallowedMethod) {
@@ -132,7 +132,7 @@ func TestParseRefusesStateChangingMethod(t *testing.T) {
 		}
 	}
 	// An empty method defaults to GET and is accepted.
-	noMethod := []byte("id: m\ninfo:\n  name: x\n  severity: info\nhttp:\n  - path:\n      - \"{{BaseURL}}/x\"\n")
+	noMethod := []byte("id: m\ninfo:\n  name: x\n  severity: info\nhttp:\n  - path:\n      - \"{{BaseURL}}/x\"\n" + keysMatch)
 	parsed, err := Parse(noMethod)
 	if err != nil {
 		t.Fatalf("Parse of a template with no method = %v, want ok (defaults to GET)", err)

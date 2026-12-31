@@ -1,7 +1,6 @@
 package template
 
 import (
-	"bufio"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/sgnd/cops/internal/egress"
 	"github.com/sgnd/cops/internal/engine"
+	"github.com/sgnd/cops/internal/engine/reply"
 	"github.com/sgnd/cops/internal/finding"
 	"github.com/sgnd/cops/internal/ratebudget"
 )
@@ -27,9 +27,12 @@ const Name = "template"
 const (
 	dialTimeout = 5 * time.Second
 	httpsPort   = 443
-	maxResponse = 1 << 20 // 1 MiB of a response is read; the rest is dropped
 	dnsPort     = 53
 )
+
+// MaxResponse is how much of a response is read, with its headers. The rest is
+// not judged, and Count "cut" says so when nothing was found before it.
+const MaxResponse = 1 << 20
 
 // acquirer is the slice of ratebudget.Budget this engine uses: one slot per
 // outbound request, from the one shared budget. The engine never paces or
@@ -107,10 +110,21 @@ func New(cfg Config) *Engine {
 	}
 }
 
-// Spec says the engine covers the web, tls and service kinds, over the
-// network.
+// Spec says the engine covers the kinds its templates check, over the
+// network, so it is not named under a kind it does nothing for. With no
+// template it names every kind it can check.
 func (e *Engine) Spec() engine.Spec {
-	return engine.Spec{Name: Name, Kinds: []finding.Kind{finding.KindWeb, finding.KindTLS, finding.KindService}, Network: true}
+	all := []finding.Kind{finding.KindWeb, finding.KindTLS, finding.KindService}
+	var ks []finding.Kind
+	for _, k := range all {
+		if slices.ContainsFunc(e.templates, func(t *Template) bool { return slices.Contains(t.Kinds(), k) }) {
+			ks = append(ks, k)
+		}
+	}
+	if len(ks) == 0 {
+		ks = all
+	}
+	return engine.Spec{Name: Name, Kinds: ks, Network: true}
 }
 
 func resolve(ctx context.Context, host string) ([]netip.Addr, error) {
@@ -121,7 +135,8 @@ func resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 }
 
 // Run runs the templates against the host named by t.Root, and of each only
-// the requests of a kind in t.Kinds.
+// the requests of a kind in t.Kinds. A run that stops at a limit keeps its
+// findings and names the limit in Result.Stopped.
 func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error) {
 	addrs, err := e.resolve(ctx, t.Root)
 	if err != nil || len(addrs) == 0 {
@@ -155,11 +170,14 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 		if err := r.runTemplate(tmpl); err != nil {
 			return engine.Result{}, err
 		}
-		if r.stopped || ctx.Err() != nil {
+		if r.stopped != "" || ctx.Err() != nil {
 			break
 		}
 	}
-	return engine.Result{Findings: r.findings(), Counts: r.counts}, ctx.Err()
+	if r.stopped == "" {
+		r.stopped = engine.StopOf(ctx.Err()) // the last request may have been cut short
+	}
+	return engine.Result{Findings: r.findings(), Counts: r.counts, Stopped: r.stopped}, nil
 }
 
 // run holds one Run against one host. The shared budget (internal/ratebudget)
@@ -175,7 +193,7 @@ type run struct {
 	scheme  string
 	eng     *Engine
 	budget  acquirer
-	stopped bool // the budget refused a request: no more requests this run
+	stopped engine.Stop // why the budget refused a request: no more requests this run
 	found   map[string]*finding.Finding
 	counts  map[engine.Count]int
 }
@@ -239,13 +257,13 @@ func (r *run) scriptedAllowed(t *Template) bool {
 }
 
 // acquire asks the shared budget for one request slot to the target. ok is
-// false when the budget refuses (a per-target or run-wide cap, or the run
-// deadline): the run then stops making requests. The caller must call release
+// false when the budget refuses (a per-target or run-wide cap, the run
+// deadline, or a run that is over): the run then stops making requests. The caller must call release
 // when the request finishes.
 func (r *run) acquire() (context.Context, func(), bool) {
 	reqCtx, release, err := r.budget.Acquire(r.ctx, r.host)
 	if err != nil {
-		r.stopped = true
+		r.stopped = engine.StopOf(err)
 		return nil, nil, false
 	}
 	return reqCtx, release, true
@@ -255,7 +273,7 @@ func (r *run) acquire() (context.Context, func(), bool) {
 // matchers hold.
 func (r *run) runHTTP(t *Template, req *HTTPRequest, v vars) error {
 	for _, raw := range req.Paths {
-		if r.stopped || r.ctx.Err() != nil {
+		if r.stopped != "" || r.ctx.Err() != nil {
 			return nil
 		}
 		urlStr, ok := interpolate(raw, v)
@@ -281,8 +299,15 @@ func (r *run) runHTTP(t *Template, req *HTTPRequest, v vars) error {
 			r.counts[engine.CountNotSeen]++
 			continue
 		}
-		cond := req.MatchersCondition
-		if matches(cond, req.Matchers, resp) {
+		switch judge(req.MatchersCondition, req.Matchers, resp) {
+		case unsure:
+			// Nothing in the part that was read, and the rest was not.
+			if resp.Cut == reply.TooLong {
+				r.counts[engine.CountCut]++
+			} else {
+				r.counts[engine.CountNotSeen]++
+			}
+		case yes:
 			r.record(t, finding.KindWeb, req.Matchers, req.Extractors, resp, r.scheme+"://"+hostURL(host, r.port)+path, path)
 			if req.StopAtFirstMatch {
 				return nil
@@ -315,7 +340,7 @@ func (r *run) sendHTTP(ctx context.Context, req *HTTPRequest, path, host string,
 	if err := conn.HandshakeContext(ctx); err != nil {
 		return response{}, false
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, req.Method, r.scheme+"://"+host+path, bodyReader(req.Body, v))
+	httpReq, err := http.NewRequestWithContext(ctx, req.Method, r.scheme+"://"+host+path, nil)
 	if err != nil {
 		return response{}, false
 	}
@@ -329,31 +354,19 @@ func (r *run) sendHTTP(ctx context.Context, req *HTTPRequest, path, host string,
 	if err := httpReq.Write(conn); err != nil {
 		return response{}, false
 	}
-	resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(conn, maxResponse)), httpReq)
+	resp, body, cut, err := reply.Read(conn, httpReq, MaxResponse)
 	if err != nil {
 		return response{}, false
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
 	var hdr strings.Builder
 	_ = resp.Header.Write(&hdr)
-	return response{Status: resp.StatusCode, Header: []byte(hdr.String()), Body: body}, true
-}
-
-func bodyReader(body string, v vars) io.Reader {
-	if body == "" {
-		return nil
-	}
-	if b, ok := interpolate(body, v); ok {
-		return strings.NewReader(b)
-	}
-	return strings.NewReader(body)
+	return response{Status: resp.StatusCode, Header: []byte(hdr.String()), Body: body, Cut: cut}, true
 }
 
 // runNet sends a tcp or dns request's inputs over one guarded connection and
 // matches the reply.
 func (r *run) runNet(t *Template, network string, kind finding.Kind, req *NetRequest, v vars) error {
-	if r.stopped || r.ctx.Err() != nil {
+	if r.stopped != "" || r.ctx.Err() != nil {
 		return nil
 	}
 	reqCtx, release, ok := r.acquire()
@@ -404,7 +417,7 @@ func (r *run) sendNet(ctx context.Context, network string, req *NetRequest, v va
 			return response{}, false
 		}
 	}
-	buf, _ := io.ReadAll(io.LimitReader(conn, maxResponse))
+	buf, _ := io.ReadAll(io.LimitReader(conn, MaxResponse))
 	if len(buf) == 0 {
 		return response{}, false
 	}
@@ -414,7 +427,7 @@ func (r *run) sendNet(ctx context.Context, network string, req *NetRequest, v va
 // runSSL does the TLS handshake through the guard and matches against the
 // certificate and the negotiated parameters, written as text.
 func (r *run) runSSL(t *Template, req *SSLRequest, v vars) error {
-	if r.stopped || r.ctx.Err() != nil {
+	if r.stopped != "" || r.ctx.Err() != nil {
 		return nil
 	}
 	reqCtx, release, ok := r.acquire()
@@ -500,11 +513,15 @@ func (r *run) record(t *Template, kind finding.Kind, ms []Matcher, exs []Extract
 }
 
 // requestPath reads the path and query of an interpolated URL, and the host
-// it names, refusing a URL whose host is not the target: the engine dials
-// only the one granted address, so a template cannot aim it elsewhere.
+// it names, refusing a URL whose scheme, host or port is not the target's: the
+// engine dials only the one granted address and port, so a template cannot aim
+// it elsewhere.
 func requestPath(urlStr, host, scheme string, port int) (path, named string, ok bool) {
 	s := urlStr
 	if i := strings.Index(s, "://"); i >= 0 {
+		if !strings.EqualFold(s[:i], scheme) {
+			return "", "", false
+		}
 		s = s[i+3:]
 	} else {
 		// A bare path (no scheme or host) is taken as-is against the target.
@@ -523,6 +540,9 @@ func requestPath(urlStr, host, scheme string, port int) (path, named string, ok 
 	h := hostport
 	if i := strings.LastIndexByte(hostport, ':'); i >= 0 {
 		h = hostport[:i]
+		if hostport[i+1:] != strconv.Itoa(port) {
+			return "", "", false
+		}
 	}
 	if !strings.EqualFold(h, host) {
 		return "", "", false

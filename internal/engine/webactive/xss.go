@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/sgnd/cops/internal/engine"
+	"github.com/sgnd/cops/internal/engine/reply"
 	"github.com/sgnd/cops/internal/finding"
 )
 
@@ -41,16 +43,25 @@ func newMarker() marker {
 func (c *checker) xss() error {
 	m := newMarker()
 	reflected, dom := false, false
+	var stop error
 	for _, p := range probeParams {
 		resp, err := c.get("/", p+"="+url.QueryEscape(m.probe))
 		if err != nil {
-			return err // a stop (budget/deadline) ends the check; findings so far stand
+			stop = err // a stop (budget/deadline) ends the check; what was seen so far is still reported
+			break
 		}
 		if resp == nil {
 			continue
 		}
 		where, ok := reflects(resp.body, m.probe)
 		if !ok {
+			// No marker in a body that was cut says nothing of the rest.
+			switch resp.cut {
+			case reply.Broken:
+				c.counts[engine.CountNotSeen]++
+			case reply.TooLong:
+				c.counts[engine.CountCut]++
+			}
 			continue
 		}
 		if where == inScript {
@@ -79,7 +90,7 @@ func (c *checker) xss() error {
 			return err
 		}
 	}
-	return nil
+	return stop
 }
 
 // where a reflection landed.

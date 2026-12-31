@@ -37,7 +37,10 @@ import (
 // nothing to count. "installed_folders", present only when there are some,
 // names the folders an engine passed over as installed (the count
 // "installed"), sorted, at most MaxInstalled; for a kind, the first of its
-// engines' together. Its paths are text from the scanned folder. "reason"
+// engines' together. Its paths are text from the scanned folder. "stopped",
+// present only for an engine that stopped before its checks were done, names
+// the limit it stopped at; its status is ok, its findings are kept and it
+// counts as capped, so the kind is incomplete. "reason"
 // is empty for ok and one of the fixed
 // reasons otherwise. "findings" are the merged findings of the engines that
 // ended ok, and the findings that merged of an engine failed for a merge
@@ -73,7 +76,8 @@ type EngineReport struct {
 	Reason    Reason        `json:"reason"`
 	Counts    map[Count]int `json:"counts"`
 	Installed []string      `json:"installed_folders,omitempty"`
-	File      string        `json:"-"` // what the engine stopped at, if it said (Failure)
+	Stopped   Stop          `json:"stopped,omitempty"` // the limit it stopped at before its checks were done
+	File      string        `json:"-"`                 // what the engine stopped at, if it said (Failure)
 }
 
 // Failed is true when a kind failed, or no kind was checked at all. A gate

@@ -36,10 +36,14 @@ taken out of a file but are still in a commit) and `--advisories FOLDER`
 (OSV files in place of the fetched data). The red check also takes
 `--templates FOLDER` (open-format templates whose data-only checks — http,
 tls, dns and tcp — run beside the built engines, inside the same permission
-and egress scope; a code or browser template is refused). `--templates` and
+and egress scope; a code or browser template is refused, and so is one that
+asks for `raw` requests, `payloads`, a body, a method other than GET, HEAD and
+OPTIONS, redirects, variables, or another host or port than 443: the notes name
+it with the reason, and it did not run). `--templates` and
 `--mode active` do not run together: run two checks. `--rate N` lowers the
-requests a second, only with one of those two. `scan` is a plain
-synonym for `check`.
+requests a second, only with one of those two. When a note says `not
+complete`, a limit stopped the check, or answers or headers did not come: tell
+the human what was not checked. `scan` is a plain synonym for `check`.
 
 The first blue check on a machine without advisory data fails the gate:
 run `cops update --data` once, or leave packages out on purpose with
@@ -65,7 +69,8 @@ and `meta`.
   confidence `low`; a secret of a named rule has `medium`.
 - `data.kinds[]`: per kind its `status` (`ok`, `failed`, `skipped`) and
   `reason`. A kind that failed or was skipped was not checked, whatever the
-  finding list says. When the package check failed, `data.notes` names the
+  finding list says. A kind can read `ok` and still be incomplete: decide by
+  `data.gate`, never by this status. When the package check failed, `data.notes` names the
   file or the cause.
 - `data.left_out`, `data.coming_soon` and `data.notes`: what was not checked.
   Say this to the human together with the result.
