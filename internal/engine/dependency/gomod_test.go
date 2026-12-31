@@ -2,6 +2,7 @@ package dependency
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -210,6 +211,45 @@ func TestGoModGoRefuses(t *testing.T) {
 	} {
 		if _, err := parseGoMod([]byte(src)); err != errGoMod {
 			t.Errorf("%s: err = %v, want the fixed error", name, err)
+		}
+	}
+}
+
+// The Go a module is checked at is the later of its go line and its toolchain
+// line, and only when that names a release.
+func TestGoLowest(t *testing.T) {
+	for _, c := range []struct {
+		lines, want string // "" for none
+	}{
+		{"", ""},
+		{"go 1.22\n", ""},
+		{"go 1.22.3\n", "1.22.3"},
+		{"go 1.22.0\n", "1.22.0"},
+		{"go 1.22rc1\n", "1.22.0-rc.1"},
+		{"go 1.22\ntoolchain go1.22.5\n", "1.22.5"},
+		{"go 1.22\ntoolchain go1.22rc2\n", "1.22.0-rc.2"},
+		{"go 1.22.3\ntoolchain go1.23.1\n", "1.23.1"},
+		{"go 1.23.4\ntoolchain go1.23.1\n", "1.23.4"},
+		{"go 1.24\ntoolchain go1.23.1\n", ""},
+		{"go 1.22.3\ntoolchain go1.23\n", ""},
+		{"go 1.22.3\ntoolchain default\n", "1.22.3"},
+		{"go 1.22\ntoolchain default\n", ""},
+		{"go 1.22.3\ntoolchain go1.23.1-fake\n", ""},
+		{"toolchain go1.23.1\n", "1.23.1"},
+		{"go 1.22." + strings.Repeat("9", 200) + "\n", ""},
+	} {
+		mf, err := parseGoMod([]byte("module example.invalid/fake/app\n" + c.lines))
+		if err != nil {
+			t.Errorf("%q: %v", c.lines, err)
+			continue
+		}
+		var s Summary
+		pkgs := goItself(mf, "go.mod", &s)
+		switch {
+		case c.want == "" && (len(pkgs) != 0 || s.GoUnknown != 1):
+			t.Errorf("%q: %v, %d unknown; want none and 1", c.lines, names(pkgs), s.GoUnknown)
+		case c.want != "" && (!slices.Equal(names(pkgs), []string{"stdlib@" + c.want, "toolchain@" + c.want}) || s.GoUnknown != 0):
+			t.Errorf("%q: %v, %d unknown; want version %s", c.lines, names(pkgs), s.GoUnknown, c.want)
 		}
 	}
 }

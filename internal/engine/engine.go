@@ -107,6 +107,7 @@ const (
 	CountUnreadable   Count = "unreadable"    // files of a data pack that did not parse, not used; text files with a NUL byte, not checked; response headers that did not come or did not parse
 	CountUnsupported  Count = "unsupported"   // manifests, lockfiles, CI and infrastructure files and UTF-32 text no engine reads yet
 	CountUnresolved   Count = "unresolved"    // dependencies a manifest names without a version cops can tell, so not matched
+	CountGoUnknown    Count = "go_unknown"    // go.mod files that name no Go release, so the standard library and the toolchain were not checked for them
 	CountRequests     Count = "requests"      // requests and connections made to the target
 	CountNoAnswer     Count = "no_answer"     // of those, the ones nothing answered at all
 	CountNotSeen      Count = "not_seen"      // ports that could not be judged: no way there, or a host that is silent; and requests of a check that got no whole answer
@@ -123,7 +124,7 @@ const (
 var counts = []Count{
 	CountFiles, CountTooLarge, CountBinary, CountNotRegular, CountCapped,
 	CountAllowed, CountAllowedFiles, CountIgnored, CountIgnoreOther, CountUnknownKeys,
-	CountPackages, CountNotRegistry, CountAdvisories, CountUnreadable, CountUnsupported, CountUnresolved,
+	CountPackages, CountNotRegistry, CountAdvisories, CountUnreadable, CountUnsupported, CountUnresolved, CountGoUnknown,
 	CountRequests, CountNoAnswer, CountNotSeen, CountCommits, CountVersions, CountMissing, CountNotFound, CountOutOfRoot,
 	CountVenvLinks, CountInstalled, CountCut,
 }

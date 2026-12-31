@@ -2,6 +2,7 @@ package dependency
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"regexp"
 	"slices"
@@ -63,17 +64,18 @@ type goReplace struct {
 
 // goModFile is what the engine reads from a go.mod file.
 type goModFile struct {
-	module   string // the path of the module itself, "" without one
-	goLine   string // the version on the go line, "" without one
-	requires []goRequire
-	replaces []goReplace
+	module    string // the path of the module itself, "" without one
+	goLine    string // the version on the go line, "" without one
+	toolchain string // the name on the toolchain line, "" without one
+	requires  []goRequire
+	replaces  []goReplace
 }
 
 // parseGoMod reads a go.mod file with Go's own parser, in its strict
 // mode, so the engine reads exactly what the toolchain reads: an error
 // there (a byte order mark, a second module line, an unknown directive)
 // is an error here. Of what it parsed, the engine takes the go line, the
-// require directives and the replace directives, and checks each path
+// toolchain line, the require directives and the replace directives, and checks each path
 // and version again. Every error is the one fixed text: Go's message
 // quotes the file.
 func parseGoMod(src []byte) (goModFile, error) {
@@ -87,6 +89,9 @@ func parseGoMod(src []byte) (goModFile, error) {
 	}
 	if f.Go != nil {
 		mf.goLine = f.Go.Version
+	}
+	if f.Toolchain != nil {
+		mf.toolchain = f.Toolchain.Name
 	}
 	for _, r := range f.Require {
 		if !goPath(r.Mod.Path) || !goVersion(r.Mod.Version) {
@@ -158,6 +163,75 @@ func prunedGraph(goLine string) bool {
 		return false
 	}
 	return major > 1 || major == 1 && minor >= 17
+}
+
+// The names the Go database gives Go itself: the packages of the standard
+// library, and the go command with its tools. No module has them: the path of
+// one starts with a name that has a dot.
+const (
+	goStdlib    = "stdlib"
+	goToolchain = "toolchain"
+)
+
+// goReleaseRe is a Go version: 1.22, 1.22.3 or 1.22rc1.
+var goReleaseRe = regexp.MustCompile(`^([1-9][0-9]*\.(?:0|[1-9][0-9]*))(\.(?:0|[1-9][0-9]*))?(?:([a-z]+)([0-9]+))?$`)
+
+// goRelease is a Go version as a semantic version, which is how the Go
+// database writes it: 1.22rc1 is 1.22.0-rc.1. named says whether it names a
+// release. "1.22" does not, it is the language: in Go's own order it comes
+// before every release of 1.22, and is 1.22.0-0 here. ver is "" for what is no
+// version of Go's, such as one with the suffix of a changed toolchain.
+func goRelease(s string) (ver string, named bool) {
+	m := goReleaseRe.FindStringSubmatch(s)
+	if m == nil {
+		return "", false
+	}
+	named = m[2] != "" || m[3] != ""
+	ver = m[1] + cmp.Or(m[2], ".0")
+	switch {
+	case m[3] != "":
+		ver += "-" + m[3] + "." + m[4]
+	case !named:
+		ver += "-0"
+	}
+	if _, err := parseVersion(ver); err != nil {
+		return "", false // too long
+	}
+	return ver, named
+}
+
+// goLowest is the lowest Go release a go.mod file lets the go command build
+// the module with: the later of its go line and its toolchain line. An older
+// go command fetches that release, and a newer one is used as it is. It is
+// false when the file names no release.
+func goLowest(mf goModFile) (string, bool) {
+	ver, named := goRelease(mf.goLine)
+	if mf.toolchain == "" || mf.toolchain == "default" {
+		return ver, named
+	}
+	tool, toolNamed := goRelease(strings.TrimPrefix(mf.toolchain, "go"))
+	switch {
+	case tool == "":
+		return "", false
+	case ver == "" || compareVersion(mustParse(tool), mustParse(ver)) > 0:
+		return tool, toolNamed
+	}
+	return ver, named
+}
+
+// goItself is the standard library and the toolchain as packages, at the
+// release goLowest gives. A file that names none is counted.
+func goItself(mf goModFile, file string, s *Summary) []Package {
+	ver, ok := goLowest(mf)
+	if !ok {
+		s.GoUnknown++
+		return nil
+	}
+	var out []Package
+	for _, name := range []string{goStdlib, goToolchain} {
+		out = append(out, Package{Ecosystem: ecosystemGo, Name: name, Version: ver, PURL: purlOf(ecosystemGo, name, ver), File: file})
+	}
+	return out
 }
 
 // goModules are the paths of the modules a go.mod file and its go.sum file

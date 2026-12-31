@@ -933,3 +933,19 @@ func TestTextNamesKindsComingSoon(t *testing.T) {
 		t.Errorf("text = %q, want the line %q", d.text(), want)
 	}
 }
+
+// A go.mod file that names no Go release says that Go itself was not checked,
+// and the gate still passes; one that names a release has no such note.
+func TestGoThatIsNotCheckedIsSaid(t *testing.T) {
+	const note = "dependency: the Go standard library and toolchain were not checked for 1 go.mod file, which names no Go release"
+	for line, unknown := range map[string]bool{"go 1.27": true, "go 1.27.5": false} {
+		root := tree(t, map[string]string{"go.mod": "module example.com/m\n\n" + line + "\n"})
+		code, a, stdout := check(t, "blue", "check", root, "--only", "dependency", "--advisories", advisories(t))
+		if code != out.ExitOK || !a.Gate.Passed || strings.Contains(stdout, note) != unknown || strings.Contains(stdout, `"go_unknown":1`) != unknown {
+			t.Errorf("%s: exit %d, gate %+v, want the note %v: %s", line, code, a.Gate, unknown, stdout)
+		}
+	}
+	if got := goUnknownNote(2); !strings.Contains(got, "for 2 go.mod files, which name no Go release") {
+		t.Errorf("note = %q", got)
+	}
+}

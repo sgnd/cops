@@ -247,6 +247,10 @@ func (p *pack) match(pkg Package, set *finding.Set) error {
 		if h.below && !slices.ContainsFunc(hits, func(o hit) bool { return !o.below && told(o.a, h.a) }) {
 			f.Confidence = finding.ConfidenceMedium
 		}
+		if pkg.Ecosystem == ecosystemGo && (pkg.Name == goStdlib || pkg.Name == goToolchain) {
+			f.Confidence = finding.ConfidenceLow // a build may use a newer Go
+			f.Fix = goFixText(pkg.Version, h.fix)
+		}
 		if err := set.Add(f); err != nil {
 			return errMerge
 		}
@@ -666,7 +670,7 @@ func readLockfile(p, rel, eco string, d fs.DirEntry, max int64, sib *siblings, s
 	for _, p := range goModules(mf, goSum) {
 		sib.goMods[p] = true
 	}
-	return goPackages(mf, goSum, rel, sum), nil
+	return append(goPackages(mf, goSum, rel, sum), goItself(mf, rel, sum)...), nil
 }
 
 // readGoSum reads the go.sum file at p, if there is one. A go.sum that is

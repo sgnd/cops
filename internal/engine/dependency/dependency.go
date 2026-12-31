@@ -15,6 +15,14 @@
 //     line is older than 1.17, or that has none, every version the go.sum
 //     next to it holds is checked as well as go.mod's: a go.sum line the
 //     build does not use can only add a finding, never hide one.
+//     Go itself counts as two packages, the standard library and the
+//     toolchain, at the later of the go line and the toolchain line. That is
+//     the lowest Go a build may use, and a machine may have a newer one, so a
+//     finding says no more than that and has confidence low. A go line
+//     without a third number (1.22) names no release: with no toolchain line
+//     Go itself is not checked, and the file is counted (go_unknown). An
+//     advisory that begins with a later Go than the file names is not
+//     reported.
 //   - npm: package-lock.json and npm-shrinkwrap.json, lockfile version 2
 //     and 3 from "packages", version 1 from "dependencies". Links, folders
 //     and git sources are not from a registry: counted, not matched. A
@@ -161,8 +169,7 @@
 //
 // Licences, an SBOM in or out, other
 // ecosystems (Gradle and the rest, and the lockfiles of Python
-// other than requirements files), the Go standard library
-// and toolchain, reachability and the store are later changes. The engine makes no network call and starts no other
+// other than requirements files), reachability and the store are later changes. The engine makes no network call and starts no other
 // program; a test reads its imports to keep it so.
 package dependency
 
@@ -282,7 +289,7 @@ func reasonOf(err error, file string) engine.Reason {
 // Package is one package a lockfile names.
 type Package struct {
 	Ecosystem string // "Go", "npm", "Maven", "PyPI", "Packagist" or "crates.io", as OSV names them
-	Name      string // the module path, the npm name, group:artifact, the PEP 503 name, vendor/name or the crate name
+	Name      string // the module path (or stdlib and toolchain, for Go itself), the npm name, group:artifact, the PEP 503 name, vendor/name or the crate name
 	Version   string // as the lockfile gives it
 	PURL      string // the package URL
 	File      string // the lockfile, relative to the scan root, with forward slashes
@@ -301,6 +308,7 @@ type Summary struct {
 	Unreadable  int `json:"unreadable"`   // advisories that did not parse and are, or may be, about a package read
 	Unsupported int `json:"unsupported"`  // manifests and lockfiles not read yet
 	Unresolved  int `json:"unresolved"`   // dependencies named without a version cops can tell, so not matched
+	GoUnknown   int `json:"go_unknown"`   // go.mod files that name no Go release, so Go itself was not checked for them
 }
 
 // counts are the Summary as the run report's counts; a zero is left out.
@@ -310,7 +318,7 @@ func (s Summary) counts() map[engine.Count]int {
 		engine.CountNotRegular: s.NotRegular, engine.CountPackages: s.Packages,
 		engine.CountNotRegistry: s.NotRegistry, engine.CountAdvisories: s.Advisories,
 		engine.CountUnreadable: s.Unreadable, engine.CountUnsupported: s.Unsupported,
-		engine.CountUnresolved: s.Unresolved,
+		engine.CountUnresolved: s.Unresolved, engine.CountGoUnknown: s.GoUnknown,
 	}
 	out := map[engine.Count]int{}
 	for c, n := range all {

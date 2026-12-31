@@ -122,7 +122,7 @@ func TestScanFindsCoveredPackages(t *testing.T) {
 		!slices.Equal(g.Locations, []finding.Location{{File: "go.mod", Package: "example.invalid/fake/mod", Version: "v1.4.0"}}) {
 		t.Errorf("go finding = %v", g)
 	}
-	want := Summary{Files: 2, Packages: 3, Advisories: 3}
+	want := Summary{Files: 2, Packages: 3, Advisories: 3, GoUnknown: 1}
 	if sum != want {
 		t.Errorf("summary = %+v, want %+v", sum, want)
 	}
@@ -292,7 +292,7 @@ func TestThroughTheRunner(t *testing.T) {
 		return engine.KindReport{}
 	}
 	kr := runOnce(New(Config{Pack: pack}), true)
-	want := map[engine.Count]int{engine.CountFiles: 2, engine.CountPackages: 3, engine.CountAdvisories: 3}
+	want := map[engine.Count]int{engine.CountFiles: 2, engine.CountPackages: 3, engine.CountAdvisories: 3, engine.CountGoUnknown: 1}
 	if kr.Status != engine.StatusOK || !maps.Equal(kr.Counts, want) {
 		t.Errorf("with a pack = %s %q %v", kr.Status, kr.Reason, kr.Counts)
 	}
@@ -519,6 +519,41 @@ func TestUnsupportedFileNames(t *testing.T) {
 	for _, n := range []string{"go.mod", "package-lock.json", "package.json", "Cargo.lock", "notes.txt", "requirements.md", "docs/readme.txt", "my-requirements.txt.bak"} {
 		if unsupportedFile(filepath.FromSlash(n)) {
 			t.Errorf("%s is counted as unsupported", n)
+		}
+	}
+}
+
+// Go itself is checked at the release go.mod names. The finding says that the
+// file lets a build use it, and is no surer than that.
+func TestGoItselfIsChecked(t *testing.T) {
+	pack := t.TempDir()
+	write(t, pack, "GO-1.json", `{"id": "GO-1", "summary": "Fake flaw in a fake package", "affected": [{"package": {"ecosystem": "Go", "name": "stdlib"},
+	  "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "1.25.4"}, {"introduced": "1.26.0-0"}, {"fixed": "1.26.0-rc.2"}]}]}]}`)
+	write(t, pack, "GO-2.json", `{"id": "GO-2", "affected": [{"package": {"ecosystem": "Go", "name": "toolchain"}, "ranges": [{"type": "SEMVER", "events": [{"introduced": "1.24.0-0"}]}]}]}`)
+	for _, c := range []struct {
+		lines   string
+		want    []string // rule, package and version
+		fix     string   // of the first
+		unknown int
+	}{
+		{"go 1.23.9\n", []string{"GO-1 stdlib 1.23.9"}, "raise the go line or the toolchain line of go.mod to 1.25.4 or later; go.mod lets a build use Go 1.23.9, and a build with a newer Go may have the fix already", 0},
+		{"go 1.25\ntoolchain go1.25.4\n", []string{"GO-2 toolchain 1.25.4"}, "go.mod lets a build use Go 1.25.4; no fixed version is listed in the advisory data", 0},
+		{"go 1.26rc1\n", []string{"GO-1 stdlib 1.26.0-rc.1", "GO-2 toolchain 1.26.0-rc.1"}, "raise the go line or the toolchain line of go.mod to 1.26.0 or later; go.mod lets a build use Go 1.26.0-rc.1, and a build with a newer Go may have the fix already", 0},
+		{"go 1.23\n", nil, "", 1},
+	} {
+		root := t.TempDir()
+		write(t, root, "go.mod", "module example.invalid/fake/app\n\n"+c.lines)
+		fs, sum := scan(t, New(Config{Pack: pack}), root)
+		slices.SortFunc(fs, func(a, b finding.Finding) int { return strings.Compare(a.Rule, b.Rule) })
+		var got []string
+		for _, f := range fs {
+			got = append(got, f.Rule+" "+f.Locations[0].Package+" "+f.Locations[0].Version)
+			if err := f.Validate(); err != nil || f.Confidence != finding.ConfidenceLow {
+				t.Errorf("%q: finding %v, %v; want one of low confidence", c.lines, f, err)
+			}
+		}
+		if !slices.Equal(got, c.want) || sum.GoUnknown != c.unknown || len(fs) > 0 && fs[0].Fix != c.fix {
+			t.Errorf("%q: findings %v, %d unknown; want %v and %d, with the fix %q", c.lines, fs, sum.GoUnknown, c.want, c.unknown, c.fix)
 		}
 	}
 }

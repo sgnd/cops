@@ -158,7 +158,7 @@ func TestDependencyCountsAreInTheList(t *testing.T) {
 	e := newFake("x", finding.KindDependency)
 	e.counts = map[Count]int{
 		CountPackages: 3, CountNotRegistry: 1, CountAdvisories: 2, CountUnreadable: 1,
-		CountUnsupported: 2, CountUnresolved: 4,
+		CountUnsupported: 2, CountUnresolved: 4, CountGoUnknown: 1,
 	}
 	rep := run(t, mustNew(t, 1, e), only(finding.KindDependency))
 	kr := kindOf(t, rep, finding.KindDependency)
@@ -259,7 +259,7 @@ func TestCountNamesAndStatusesAreTheContract(t *testing.T) {
 	for _, c := range []Count{
 		"files", "too_large", "binary", "not_regular", "capped", "allowed", "ignored", "ignore_other",
 		"unknown_keys", "packages", "not_registry", "advisories", "unreadable", "unsupported", "unresolved",
-		"requests", "no_answer", "not_seen", "commits", "versions", "missing", "not_found", "out_of_root", "venv_links", "installed", "cut",
+		"requests", "no_answer", "not_seen", "commits", "versions", "missing", "not_found", "out_of_root", "venv_links", "installed", "cut", "go_unknown",
 	} {
 		if !slices.Contains(Counts(), c) {
 			t.Errorf("the count %q is not in the list", c)
