@@ -16,19 +16,23 @@ import (
 )
 
 const (
-	advisoryPkg = "github.com/sgnd/cops/internal/advisory"
-	exposurePkg = "github.com/sgnd/cops/internal/engine/exposure"
-	webPkg      = "github.com/sgnd/cops/internal/engine/web"
+	advisoryPkg  = "github.com/sgnd/cops/internal/advisory"
+	exposurePkg  = "github.com/sgnd/cops/internal/engine/exposure"
+	templatePkg  = "github.com/sgnd/cops/internal/engine/template"
+	webPkg       = "github.com/sgnd/cops/internal/engine/web"
+	webactivePkg = "github.com/sgnd/cops/internal/engine/webactive"
 )
 
 // factsOf are the packages of the red check a blue check may name, and the
-// only names it may use of each: two engine names, a number, and the list of
-// port numbers. They word the notes both checks share (counts.go). None of
+// only names it may use of each: engine names, numbers that are limits, and
+// the list of port numbers. They word the notes both checks share (counts.go). None of
 // them opens a connection; any other name of these packages counts as the
 // whole package.
 var factsOf = map[string][]string{
-	exposurePkg: {"MaxAddresses", "Name", "Ports"},
-	webPkg:      {"Name"},
+	exposurePkg:  {"MaxAddresses", "Name", "Ports"},
+	templatePkg:  {"MaxResponse", "Name"},
+	webPkg:       {"Name"},
+	webactivePkg: {"MaxResponse", "Name"},
 }
 
 // A blue check reaches no code that can open a connection, look up a name or
