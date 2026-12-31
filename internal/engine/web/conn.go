@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"github.com/sgnd/cops/internal/engine"
+	"github.com/sgnd/cops/internal/engine/reply"
 )
 
 // userAgent names the client in the one request the header check sends. It is
@@ -82,7 +83,7 @@ func fetchHeaders(ctx context.Context, conn net.Conn, host string) (http.Header,
 	if err := req.Write(conn); err != nil {
 		return nil, err
 	}
-	resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(conn, maxResponse)), req)
+	resp, err := reply.Final(bufio.NewReader(io.LimitReader(conn, maxResponse)), req)
 	if err != nil {
 		return nil, err
 	}

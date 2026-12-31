@@ -33,6 +33,16 @@ func TestParseRefusesWhatItDoesNotCarryOut(t *testing.T) {
 		{"another port in a path", keysHead + "http:\n  - path:\n      - \"https://{{Host}}:8443/\"\n" + keysMatch, ErrOtherTarget},
 		{"another scheme in a path", keysHead + "http:\n  - path:\n      - \"http://{{Host}}/\"\n" + keysMatch, ErrOtherTarget},
 		{"another host in a header", keysHTTP + "    headers:\n      Host: other.example\n" + keysMatch, ErrOtherTarget},
+		{"a compressed answer", keysHTTP + "    headers:\n      accept-encoding: \"gzip, identity\"\n" + keysMatch, ErrOtherAnswer},
+		{"a part of the page", keysHTTP + "    headers:\n      Range: bytes=0-9\n" + keysMatch, ErrOtherAnswer},
+		{"only a changed page", keysHTTP + "    headers:\n      If-None-Match: \"*\"\n" + keysMatch, ErrOtherAnswer},
+		{"only a newer page", keysHTTP + "    headers:\n      If-Modified-Since: \"Thu, 01 Jan 2026 00:00:00 GMT\"\n" + keysMatch, ErrOtherAnswer},
+		{"another protocol", keysHTTP + "    headers:\n      Upgrade: websocket\n" + keysMatch, ErrOtherAnswer},
+		{"an open connection", keysHTTP + "    headers:\n      Connection: Upgrade\n" + keysMatch, ErrOtherAnswer},
+		{"an interim answer", keysHTTP + "    headers:\n      Expect: 100-continue\n" + keysMatch, ErrOtherAnswer},
+		{"another transfer coding", keysHTTP + "    headers:\n      TE: gzip\n" + keysMatch, ErrOtherAnswer},
+		{"a second host", keysHTTP + "    headers:\n      Host: \"{{Hostname}}\"\n      host: other.example\n" + keysMatch, ErrOtherTarget},
+		{"tcp name", keysTCP + "    name:\n      - \"x\"\n" + keysMatch, ErrUnsupportedKey},
 		{"an unknown variable in a header", keysHTTP + "    headers:\n      X-A: \"{{nope}}\"\n" + keysMatch, ErrUnknownVar},
 		{"variables", keysHTTP + keysMatch + "variables:\n  a: b\n", ErrUnsupportedKey},
 		{"tcp port", keysTCP + "    port: 6379\n" + keysMatch, ErrOtherTarget},
@@ -72,7 +82,7 @@ func TestParseRefusesWhatItDoesNotCarryOut(t *testing.T) {
 func TestParseTakesWhatItCarriesOut(t *testing.T) {
 	for name, tmpl := range map[string]string{
 		"http": keysHTTP + "    id: a\n    threads: 5\n    redirects: false\n    max-redirects: 2\n    disable-cookie: true\n    stop-at-first-match: true\n" +
-			"    headers:\n      Host: \"{{Hostname}}\"\n      X-A: \"{{md5(Host)}}\"\n    matchers-condition: or\n" + keysMatch +
+			"    headers:\n      Host: \"{{Hostname}}\"\n      X-A: \"{{md5(Host)}}\"\n      Accept-Encoding: Identity\n      Connection: close\n    matchers-condition: or\n" + keysMatch +
 			"        name: m\n        part: header\n        condition: and\n        negative: true\n",
 		"tcp": keysTCP + "    host:\n      - \"{{Hostname}}\"\n    port: 443\n    read-all: true\n" + keysMatch,
 		"dns": keysDNS + "    type: A\n    class: inet\n    recursion: true\n    retries: 3\n" + keysMatch,

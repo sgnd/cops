@@ -20,6 +20,7 @@ var (
 	ErrOtherTarget    = errors.New("template: it asks another host, port or scheme than Cops does")
 	ErrNothingToSend  = errors.New("template: a request has no path or name, so nothing would be sent")
 	ErrNoMatcher      = errors.New("template: a request has no matcher, or an empty one, so it would never find anything")
+	ErrOtherAnswer    = errors.New("template: a header asks for something other than the plain page, such as a compressed or partial one")
 	ErrUnknownVar     = errors.New("template: it uses a {{variable}} or function Cops does not know")
 )
 
@@ -59,7 +60,7 @@ var (
 		"host": ownAddress, "port": ownPort, "inputs": read, "read-all": on,
 		"matchers": read, "matchers-condition": condition, "extractors": read,
 		"stop-at-first-match": off, "self-contained": off,
-		"id": read, "name": read, "threads": read, // no effect
+		"id": read, "threads": read, // no effect
 	}
 	inputKeys = map[string]keyRule{"data": read, "type": only("text")}
 	dnsKeys   = map[string]keyRule{
@@ -228,6 +229,17 @@ func (t *Template) checkRequests() error {
 				}
 			case "Content-Length", "Transfer-Encoding", "Trailer":
 				return fmt.Errorf("%w: headers", ErrUnsupportedKey) // Go writes its own
+			case "Accept-Encoding":
+				if !strings.EqualFold(strings.TrimSpace(v), "identity") {
+					return ErrOtherAnswer // compressed, and nothing here unpacks it
+				}
+			case "Connection":
+				if !strings.EqualFold(strings.TrimSpace(v), "close") {
+					return ErrOtherAnswer
+				}
+			case "Range", "If-Range", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since",
+				"Upgrade", "Expect", "Te":
+				return ErrOtherAnswer
 			}
 			if !headerRe.MatchString(k) {
 				return fmt.Errorf("%w: headers", ErrUnsupportedKey)

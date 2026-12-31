@@ -16,6 +16,7 @@ func TestReadSaysWhetherTheBodyIsWhole(t *testing.T) {
 		{"whole", ok + "Content-Length: 5\r\n\r\nhello", Whole},
 		{"whole, ends with the connection", ok + "\r\nhello", Whole},
 		{"whole, in chunks", ok + "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n", Whole},
+		{"whole, after an interim answer", "HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n" + ok + "Content-Length: 5\r\n\r\nhello", Whole},
 		{"broken", ok + "Content-Length: 50\r\n\r\nhello", Broken},
 		{"broken in chunks", ok + "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n", Broken},
 		{"too long", ok + "Content-Length: 500\r\n\r\n" + long, TooLong},
@@ -26,8 +27,8 @@ func TestReadSaysWhetherTheBodyIsWhole(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, body, cut, err := Read(strings.NewReader(tt.answer), req, 200)
-			if err != nil || cut != tt.want || len(body) == 0 {
+			resp, body, cut, err := Read(strings.NewReader(tt.answer), req, 200)
+			if err != nil || resp.StatusCode != http.StatusOK || cut != tt.want || len(body) == 0 {
 				t.Errorf("cut = %d, %d bytes, %v; want %d", cut, len(body), err, tt.want)
 			}
 		})

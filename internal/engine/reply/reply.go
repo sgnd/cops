@@ -32,11 +32,22 @@ const (
 	TooLong            // the answer is longer than the limit
 )
 
+// Final reads the headers of the final answer to req. An interim one, such as
+// 103 Early Hints, stands before it and is passed over.
+func Final(r *bufio.Reader, req *http.Request) (*http.Response, error) {
+	for {
+		resp, err := http.ReadResponse(r, req)
+		if err != nil || resp.StatusCode >= 200 || resp.StatusCode == http.StatusSwitchingProtocols {
+			return resp, err
+		}
+	}
+}
+
 // Read reads the answer to req from conn, at most limit bytes of it with its
 // headers. An error means that there is no answer to judge.
 func Read(conn io.Reader, req *http.Request, limit int64) (*http.Response, []byte, Cut, error) {
 	lr := &io.LimitedReader{R: conn, N: limit}
-	resp, err := http.ReadResponse(bufio.NewReader(lr), req)
+	resp, err := Final(bufio.NewReader(lr), req)
 	if err != nil {
 		return nil, nil, Whole, err
 	}
