@@ -21,12 +21,15 @@
 #
 # It works on a copy of the checked-out commit; a change that is not committed
 # is not in it. The changes are made by mewt, a pinned release checked by its
-# sha256. The result of each change is kept under a key of the file, its tests
-# (the test files and testdata of their packages, and the pattern), go.mod and
-# go.sum, Go, mewt and the kinds of change. A later run with the same key goes
-# on from there. The key does not hold the other source files: use an empty
-# MUTATION_KEEP to test everything again. Only killed, lived and not-viable
-# (it does not build) are kept; any other result is tried again.
+# sha256. The result of each change is kept under a key of the commit, the
+# file, Go, mewt and the kinds of change, so a run that was cut goes on from
+# there on its own commit only. While a tracked file has a change that is not
+# committed, no result is kept or taken from an earlier run. Only killed, lived
+# and not-viable (it does not build) are kept; any other result is tried again.
+#
+# A change is killed when a test failed or the test program panicked. A test
+# run that ends in another way (a build that ran out of memory, a program that
+# was stopped) is run once more, and is unclear when that says no more.
 #
 # After every 25 changes, and at the end of a file, the tests run once more
 # without a change. Results count and are kept only when they pass then: a full
@@ -46,7 +49,7 @@
 #                     instead of the download (the tests)
 #
 # Needs: go, git, jq, curl, tar with xz, and timeout (gtimeout on macOS).
-# Exit codes; with every one but 0 the log also says NOT A PASS:
+# Exit codes; with every one but 0 and 8 the log also says NOT A PASS:
 #   0    every change is killed or not viable, and each file has a killed one
 #   1    a change lived, timed out or was unclear
 #   2    refused: a wrong argument or setting, or a CI as above
@@ -56,19 +59,22 @@
 #        pattern runs no test
 #   7    nothing was tested in a file: it is not in the commit, it has no
 #        changes, or none was killed
+#   8    as 0, but MUTATION_SLUGS left kinds of change out: no evidence for a
+#        release
 #   9    the copy of the source was not clean after the changes
 #   130  stopped by a signal
 set -eu
 
 mewt_version=4.0.0
 check_every=25
-format=1 # raise it when a result of an older script must not count
+format=2 # raise it when a result of an older script must not count
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 OUT=
 child=
 file=
 files_done=0
+some_kinds=
 
 say() {
   echo "mutation: $*"
@@ -87,7 +93,7 @@ finish() {
     git -C "$REPO" worktree remove --force "$OUT/src" >/dev/null 2>&1 || :
     rm -rf "${OUT:?}/src" "${OUT:?}/gocache" "${OUT:?}/home" "${OUT:?}/tool" "${OUT:?}/gen"
   fi
-  [ "$rc" -eq 0 ] || echo "mutation: NOT A PASS (exit $rc)"
+  [ "$rc" -eq 0 ] || [ -n "$some_kinds" ] || echo "mutation: NOT A PASS (exit $rc)"
   exit "$rc"
 }
 interrupted() {
@@ -181,7 +187,14 @@ mkdir -p "$KEEP" "$(dirname "$SURVIVORS")" "$OUT/home" "$OUT/tool"
 : >"$SURVIVORS"
 SRC=$OUT/src
 git -C "$REPO" worktree add -q --detach "$SRC" HEAD || die 4 "git could not copy the commit"
-say "commit $(git -C "$SRC" rev-parse HEAD), run folder $OUT"
+commit=$(git -C "$SRC" rev-parse HEAD)
+say "commit $commit, run folder $OUT"
+changed=$(git -C "$REPO" status --porcelain --untracked-files=no) || die 4 "git does not say whether a file has changed"
+if [ -n "$changed" ]; then
+  say "a tracked file has a change that is not committed: it is not tested, and no result is kept or taken from an earlier run"
+  KEEP=$OUT/kept
+  mkdir "$KEEP"
+fi
 
 LIST=$SRC/scripts/mutation-targets.txt
 # tests_of FILE: its lines of the list, as package|pattern
@@ -230,7 +243,7 @@ GOMODCACHE=$(go env GOMODCACHE)
 GOCACHE=$OUT/gocache
 export GOMODCACHE GOCACHE
 {
-  echo "format $format, mewt $(sha256 <"$mewt"), kinds ${SLUGS:-all}"
+  echo "commit $commit, format $format, mewt $(sha256 <"$mewt"), kinds ${SLUGS:-all}"
   go -C "$SRC" env GOVERSION GOOS GOARCH GOFLAGS CGO_ENABLED
 } >"$OUT/setup.txt" || die 4 "go does not run"
 # run_tests SECONDS LOG PACKAGE PATTERN [-v]
@@ -287,14 +300,7 @@ make_changes() {
 # find_kept: sets $kept, the file of the kept results of $file, named by the
 # key; a line is the number of a change and its result
 find_kept() {
-  {
-    cat "$OUT/setup.txt" "$gen/changes"
-    git -C "$SRC" ls-files -s -- "$file" go.mod go.sum
-    tests_of "$file"
-    tests_of "$file" | while IFS='|' read -r pkg pattern; do
-      git -C "$SRC" ls-files -s -- "$pkg"
-    done | grep -E '_test\.go$|/testdata/'
-  } >"$gen/key"
+  cat "$OUT/setup.txt" "$gen/changes" >"$gen/key"
   kept=$KEEP/$(echo "$file" | tr / -)-$(sha256 <"$gen/key" | cut -c 1-32).txt
   [ -f "$kept" ] || : >"$kept"
 }
@@ -337,12 +343,13 @@ read_result() {
     0) result=lived ;;
     124 | 137) result=timed-out ;;
     1)
-      if grep -q -e '^signal: ' -e 'no space left' -e 'internal compiler error' "$gen/log"; then
+      if grep -q -e '^signal: ' -e 'signal: killed' -e 'signal: terminated' -e 'out of memory' \
+        -e 'cannot allocate memory' -e 'no space left' -e 'internal compiler error' "$gen/log"; then
         :
       elif grep -q -e '\[build failed\]' -e '\[setup failed\]' "$gen/log"; then
         # only an error at a place in a file comes from the change
         if grep -q '^[^ :]*\.go:[0-9][0-9]*:[0-9][0-9]*: ' "$gen/log"; then result=not-viable; fi
-      elif grep -q "^FAIL$tab" "$gen/log"; then
+      elif grep -q "^FAIL$tab" "$gen/log" && grep -q -e '^--- FAIL: ' -e '^panic: ' "$gen/log"; then
         result=killed
       fi
       ;;
@@ -356,6 +363,10 @@ try_change() {
   while IFS='|' read -r pkg pattern; do
     run_tests "$TIMEOUT" "$gen/log" "$pkg" "$pattern"
     read_result
+    if [ "$result" = unclear ]; then
+      run_tests "$TIMEOUT" "$gen/log" "$pkg" "$pattern"
+      read_result
+    fi
     case $result in
       lived) ;;
       killed | not-viable)
@@ -436,6 +447,8 @@ done <"$OUT/files.txt"
 [ "$untested" -eq 0 ] || die 7 "not every file was tested"
 if [ -n "$SLUGS" ]; then
   say "PASS of the kinds $SLUGS only: $files_done files; the other kinds of change were not tried, so this is no evidence for a release"
+  some_kinds=1
+  exit 8
 else
   say "PASS: $files_done files, every change was noticed or does not build"
 fi

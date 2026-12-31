@@ -32,6 +32,11 @@ case $word in
   LIVE*) printf 'ok\texample.com/m/a\t0.1s\n' ;;
   NOBUILD) printf 'a/guard.go:3:9: undefined: NOBUILD\nFAIL\texample.com/m/a [build failed]\n'; exit 1 ;;
   NOTOOL) printf 'a/guard.go: cannot write\nFAIL\texample.com/m/a [build failed]\n'; exit 1 ;;
+  BARE) printf 'exit status 1\nFAIL\texample.com/m/a\t0.1s\nFAIL\n'; exit 1 ;;
+  NOMEMORY) printf '# example.com/m/a\n/go/tool/compile: signal: killed\nFAIL\texample.com/m/a [build failed]\n'; exit 1 ;;
+  ONCE)
+    if [ "$(grep -c ONCE "$FAKE/tried")" = 1 ]; then printf 'signal: killed\n'; else printf -- '--- FAIL: TestGuard (0.00s)\n'; fi
+    printf 'FAIL\texample.com/m/a\t0.1s\n'; exit 1 ;;
   CRASH) printf 'signal: killed\nFAIL\texample.com/m/a\t0.1s\n'; exit 1 ;;
   HANG) exit 124 ;;
   *) exit 2 ;;
@@ -93,12 +98,13 @@ fresh() {
   echo 1000 >"$FAKE/clock"
 }
 # run EXIT [NAME=VALUE...] [-- ARGUMENT...]: runs the script and holds it to
-# the exit code, and to saying that it is no pass with every code but 0.
+# the exit code, and to saying that it is no pass with every code but 0 and 8.
 run() {
   want=$1
   shift
   : >"$FAKE/tried"
   : >"$FAKE/homes"
+  before=$(git -C "$repo" status --porcelain)
   rc=0
   settings=
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
@@ -111,14 +117,14 @@ run() {
     "MUTATION_MEWT=$FAKE/bin/mewt" "MUTATION_KEEP=$T/keep" "MUTATION_OUT=$T/out/survivors.tsv" \
     "MUTATION_DIR=$T/runs" MUTATION_LIMIT=60 $settings sh "$repo/scripts/mutation.sh" "$@" >"$T/log" 2>&1 || rc=$?
   [ "$rc" -eq "$want" ] || fail "exit $rc, want $want"
-  if [ "$want" -eq 0 ]; then
+  if [ "$want" -eq 0 ] || [ "$want" -eq 8 ]; then
     grep -q '^mutation: PASS' "$T/log" || fail "a pass does not say so"
     ! grep -q 'NOT A PASS' "$T/log" || fail "a pass says it is none"
   else
     grep -q "^mutation: NOT A PASS (exit $want)\$" "$T/log" || fail "it does not say that it is no pass"
     ! grep -q '^mutation: PASS' "$T/log" || fail "it reads as a pass"
   fi
-  [ -z "$(git -C "$repo" status --porcelain)" ] || fail "the checkout was changed"
+  [ "$(git -C "$repo" status --porcelain)" = "$before" ] || fail "the checkout was changed"
   [ "$(git -C "$repo" worktree list | wc -l | tr -d ' ')" = 1 ] || fail "the copy of the source was left behind"
 }
 tried() { [ "$(tr '\n' ' ' <"$FAKE/tried")" = "$1" ] || fail "tried '$(tr '\n' ' ' <"$FAKE/tried")', want '$1'"; }
@@ -145,14 +151,28 @@ done
 run 0 -- --files a/guard.go
 tried "KILL "
 
-name="a changed test file ends the kept results"
-echo '// more' >>"$repo/a/guard_test.go"
-commit test
+name="another commit ends the kept results, whatever it changes"
+echo 'package a' >"$repo/a/other.go"
+commit other
 run 0 -- --files a/guard.go
 tried "KILL NOBUILD PANIC "
 
+name="a change that is not committed: nothing is kept or taken"
+echo '// more' >>"$repo/a/other.go"
+rm -rf "${T:?}/keep"
+run 0 -- --files a/guard.go
+logs "a tracked file has a change that is not committed"
+[ -z "$(ls "$T/keep")" ] || fail "a result was kept"
+git -C "$repo" checkout -q -- a/other.go
+run 0 -- --files a/guard.go
+tried "KILL NOBUILD PANIC "
+echo '// more' >>"$repo/a/other.go"
+run 0 -- --files a/guard.go
+tried "KILL NOBUILD PANIC "
+git -C "$repo" checkout -q -- a/other.go
+
 name="other kinds of change end the kept results"
-run 0 MUTATION_SLUGS=IF,IT -- --files a/guard.go
+run 8 MUTATION_SLUGS=IF,IT -- --files a/guard.go
 tried "KILL NOBUILD PANIC "
 name="a pass of some kinds says that it is one"
 tail -n 1 "$T/log" | grep -q '^mutation: PASS of the kinds IF,IT only: .* no evidence for a release$' || fail "its last line does not say so"
@@ -174,13 +194,19 @@ tried ""
 [ "$(wc -l <"$T/out/survivors.tsv" | tr -d ' ')" = 1 ] || fail "the kept change is not in the result file"
 
 fresh "results that are not clear"
-changes CRASH HANG KILL NOTOOL
+changes BARE CRASH HANG KILL NOMEMORY NOTOOL
 run 1 -- --files a/guard.go
-logs "1 killed, 0 lived, 1 timed out, 2 unclear, 0 not viable"
-[ "$(cut -f 4 "$T/out/survivors.tsv" | tr '\n' ' ')" = "unclear timed-out unclear " ] || fail "result file: $(cat "$T/out/survivors.tsv")"
+logs "1 killed, 0 lived, 1 timed out, 4 unclear, 0 not viable"
+[ "$(cut -f 4 "$T/out/survivors.tsv" | tr '\n' ' ')" = "unclear unclear timed-out unclear unclear " ] || fail "result file: $(cat "$T/out/survivors.tsv")"
 name="results that are not clear are tried again"
 run 1 -- --files a/guard.go
-tried "CRASH HANG NOTOOL "
+tried "BARE BARE CRASH CRASH HANG NOMEMORY NOMEMORY NOTOOL NOTOOL "
+
+fresh "an unclear result that is clear the second time"
+changes ONCE
+run 0 -- --files a/guard.go
+tried "ONCE ONCE "
+logs "1 killed, 0 lived, 0 timed out, 0 unclear, 0 not viable"
 
 fresh "the time limit"
 # each change takes 40 s: 27 fit in 18 minutes, and the last ends at the limit
