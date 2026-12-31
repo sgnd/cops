@@ -240,6 +240,9 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, co
 		if k.Kind == finding.KindService && k.Counts[engine.CountNotSeen] > 0 {
 			d.Notes = append(d.Notes, "service: some ports could not be judged: the host is down, a firewall drops everything from here, or there is no way to it")
 		}
+		if k.Kind == finding.KindDomain && k.Counts[engine.CountNotSeen] > 0 {
+			d.Notes = append(d.Notes, "domain: not complete: the certificate of the host could not be read, as the host is silent or outside the permission, so the names it lists are missing")
+		}
 	}
 	res := Result{Data: d, Text: d.text()}
 	if !d.Gate.Passed {

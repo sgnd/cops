@@ -135,6 +135,7 @@ type job struct {
 	findings  []finding.Finding
 	counts    map[Count]int // set for an engine that returned valid counts
 	installed []string      // the folders passed over as installed, sorted
+	stopped   Stop          // the limit the engine stopped at, if it did
 }
 
 // Run runs the engines that cover the kinds asked for and reports every
@@ -246,18 +247,20 @@ func (ru *job) runEngine(parent context.Context) {
 	case o = <-done:
 	case <-ctx.Done():
 		// Give an engine that watches its context the time to stop, so it
-		// is done when Run returns. Its result is not used either way.
+		// is done when Run returns. Its result is used only when it says
+		// that it stopped at a limit.
 		stop := time.NewTimer(stopGrace)
 		select {
-		case <-done:
+		case o = <-done:
 		case <-stop.C:
 		}
 		stop.Stop()
 	}
+	saidStopped := o.returned && o.err == nil && o.res.Stopped != ""
 	switch {
-	case parent.Err() != nil:
+	case parent.Err() != nil && !saidStopped:
 		ru.status, ru.reason = StatusFailed, ReasonCanceled
-	case ctx.Err() != nil:
+	case ctx.Err() != nil && !saidStopped:
 		// Also when the engine returned at its deadline: a scan cut short
 		// is not a clean scan.
 		ru.status, ru.reason = StatusFailed, ReasonTimeout
@@ -290,7 +293,14 @@ func (ru *job) runEngine(parent context.Context) {
 			ru.status, ru.reason = StatusFailed, ReasonBadCount
 			return
 		}
-		ru.status, ru.findings, ru.counts, ru.installed = StatusOK, fs, cs, in
+		if saidStopped {
+			if !slices.Contains(stops, o.res.Stopped) {
+				ru.status, ru.reason = StatusFailed, ReasonBadCount
+				return
+			}
+			cs[CountCapped]++
+		}
+		ru.status, ru.findings, ru.counts, ru.installed, ru.stopped = StatusOK, fs, cs, in, o.res.Stopped
 	}
 }
 
@@ -415,7 +425,7 @@ func report(want map[finding.Kind]bool, runs []*job, set *finding.Set) Report {
 		}
 		for _, ru := range runs {
 			if slices.Contains(ru.target.Kinds, k) {
-				er := EngineReport{Name: ru.reg.spec.Name, Status: ru.status, Reason: ru.reason, Counts: map[Count]int{}, Installed: slices.Clone(ru.installed), File: ru.file}
+				er := EngineReport{Name: ru.reg.spec.Name, Status: ru.status, Reason: ru.reason, Counts: map[Count]int{}, Installed: slices.Clone(ru.installed), Stopped: ru.stopped, File: ru.file}
 				for c, n := range ru.counts {
 					er.Counts[c] = n
 					kr.Counts[c] += n

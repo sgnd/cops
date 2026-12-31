@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/sgnd/cops/internal/engine/webactive"
 	"github.com/sgnd/cops/internal/grant"
 	"github.com/sgnd/cops/internal/home"
+	"github.com/sgnd/cops/internal/out"
 	"github.com/sgnd/cops/internal/ratebudget"
 )
 
@@ -281,5 +283,47 @@ func TestGrantRemoveRefusesWhenNotConfirmed(t *testing.T) {
 	}
 	if _, found, _ := grantFor(host); !found {
 		t.Error("a declined confirm still removed the grant")
+	}
+}
+
+// spentBudget refuses every request as a host that had its share.
+type spentBudget struct{ recordBudget }
+
+func (spentBudget) Acquire(context.Context, string) (context.Context, func(), error) {
+	return nil, func() {}, ratebudget.ErrTargetBudget
+}
+
+// An active check that stops at its limit fails the gate as incomplete and
+// says which limit, to an agent too.
+func TestAStoppedActiveCheckFailsTheGate(t *testing.T) {
+	const host = "127.0.0.1"
+	saveGrant(t, activeGrant(host))
+	t.Cleanup(func() { removeGrant(t, host) })
+	prev := activeBudget
+	activeBudget = func(int) webactive.Budget { return spentBudget{} }
+	t.Cleanup(func() { activeBudget = prev })
+	r, err := runRedCheck(call{rest: []string{host, "--mode", "active", "--only", "web"}, agent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, ok := r.Data.(checkData)
+	if !ok || r.Exit != out.ExitGateFailed || !slices.Contains(d.Gate.FailedRules, "kind-incomplete") {
+		t.Fatalf("exit %d, answer %+v; want the gate to fail with kind-incomplete", r.Exit, r.Data)
+	}
+	if !strings.Contains(r.Text, "web: not complete: the active checks stopped before the end, at the limit of 2000 requests to one host") {
+		t.Errorf("the answer does not name the limit:\n%s", r.Text)
+	}
+}
+
+// An agent may run the active checks under a saved active permission, so no
+// document says that it is refused.
+func TestDocsSayWhoMayRunTheActiveChecks(t *testing.T) {
+	for _, file := range []string{"../../README.md", "../../docs/plan.md"} {
+		text := readFile(t, file)
+		for _, wrong := range []string{"and an agent is refused", "opt-in and person-only", "built and person-only", "an agent with no terminal never carries it"} {
+			if strings.Contains(text, wrong) {
+				t.Errorf("%s says %q, which the code does not do", file, wrong)
+			}
+		}
 	}
 }

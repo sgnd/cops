@@ -122,10 +122,11 @@ func runRedCheck(c call) (Result, *out.Error) {
 	if f.mode == modeActive {
 		return runActiveRedCheck(c, f, host, kinds, leftOut)
 	}
-	tmpls, uerr := loadTemplates(f.templates)
+	tmpls, loaded, uerr := loadTemplates(f.templates)
 	if uerr != nil {
 		return Result{}, uerr
 	}
+	tmplNotes := templateNotes(tmpls, loaded, kinds)
 	// engines builds the engines a red check runs under one egress scope: the
 	// service (port) and passive web and tls engines always, and the template
 	// engine when a person passed --templates. Every engine shares the one
@@ -149,7 +150,7 @@ func runRedCheck(c call) (Result, *out.Error) {
 		return es
 	}
 	if own {
-		return explained(runCheck(TeamRed, host, false, f.checkFlags, kinds, leftOut, redComingSoon, nil,
+		return explained(runCheck(TeamRed, host, false, f.checkFlags, kinds, leftOut, redComingSoon, tmplNotes,
 			engines(true, false, nil)...))
 	}
 	// A saved, scoped permission lets the check run without asking, inside the
@@ -167,7 +168,7 @@ func runRedCheck(c call) (Result, *out.Error) {
 		if err != nil {
 			return Result{}, out.NeedsPerson("the saved permission for %s allows no address; a person must set its scope again", host)
 		}
-		return explained(runCheck(TeamRed, host, false, f.checkFlags, kinds, leftOut, redComingSoon, []string{grantNote(host, g)},
+		return explained(runCheck(TeamRed, host, false, f.checkFlags, kinds, leftOut, redComingSoon, append([]string{grantNote(host, g)}, tmplNotes...),
 			engines(false, false, prefixes)...))
 	}
 	// No saved permission: only a person at the terminal may allow this one
@@ -178,7 +179,7 @@ func runRedCheck(c call) (Result, *out.Error) {
 	if !c.confirm(host, redQuestion(host)) {
 		return Result{}, out.NeedsPerson("not confirmed, so nothing was sent")
 	}
-	return explained(runCheck(TeamRed, host, false, f.checkFlags, kinds, leftOut, redComingSoon, nil,
+	return explained(runCheck(TeamRed, host, false, f.checkFlags, kinds, leftOut, redComingSoon, tmplNotes,
 		engines(false, true, nil)...))
 }
 
@@ -218,18 +219,54 @@ func runActiveRedCheck(c call, f *redFlags, host string, kinds, leftOut []findin
 // loadTemplates reads the --templates folder, if one was given. It fails when
 // the folder cannot be read, or has no template cops can run (so a typo is not
 // a silent no-op). The folder a person typed is never echoed in the error.
-func loadTemplates(dir string) ([]*template.Template, *out.Error) {
+func loadTemplates(dir string) ([]*template.Template, template.Loaded, *out.Error) {
 	if dir == "" {
-		return nil, nil
+		return nil, template.Loaded{}, nil
 	}
-	tmpls, _, err := template.LoadDir(dir)
+	tmpls, loaded, err := template.LoadDir(dir)
 	if err != nil {
-		return nil, out.Errf(out.ExitNotFound, "NOT_FOUND", "give a folder of template files that can be read", "the templates folder could not be read")
+		return nil, template.Loaded{}, out.Errf(out.ExitNotFound, "NOT_FOUND", "give a folder of template files that can be read", "the templates folder could not be read")
 	}
 	if len(tmpls) == 0 {
-		return nil, out.Usage("the templates folder has no open-format template cops can run")
+		return nil, template.Loaded{}, out.Usage("the templates folder has no open-format template cops can run")
 	}
-	return tmpls, nil
+	return tmpls, loaded, nil
+}
+
+// templateNotes says which template files were refused, and that no template
+// ran when kinds, the kinds asked for, has none that they check. File names
+// are text from the folder, so they are cleaned.
+func templateNotes(tmpls []*template.Template, l template.Loaded, kinds []finding.Kind) []string {
+	var notes []string
+	if l.Refused > 0 {
+		names := make([]string, len(l.RefusedFiles))
+		for i, n := range l.RefusedFiles {
+			names[i] = clean(n)
+		}
+		s := fmt.Sprintf("templates: %d refused, so not run: %s", l.Refused, strings.Join(names, ", "))
+		if more := l.Refused - len(names); more > 0 {
+			s += fmt.Sprintf(" and %d more", more)
+		}
+		notes = append(notes, s+"; cops cannot read them, or does not run what they hold")
+	}
+	var checks []finding.Kind
+	for _, t := range tmpls {
+		if t.Scripted {
+			continue // never run here, and counted as unsupported by the engine
+		}
+		for _, k := range t.Kinds() {
+			if slices.Contains(kinds, k) {
+				return notes
+			}
+			if !slices.Contains(checks, k) {
+				checks = append(checks, k)
+			}
+		}
+	}
+	if len(checks) > 0 {
+		notes = append(notes, fmt.Sprintf("templates: no template ran, as --only or --skip leaves out every kind they check: %s", join(checks)))
+	}
+	return notes
 }
 
 // grantFor reads the saved permission for host, if there is one.

@@ -280,3 +280,33 @@ func cert(t *testing.T, notBefore, notAfter time.Time) tls.Certificate {
 	}
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
+
+// hastyConn gives up on its peer after a second, so a test need not wait for
+// the timeout of the check.
+type hastyConn struct{ net.Conn }
+
+func (c hastyConn) SetDeadline(time.Time) error {
+	return c.Conn.SetDeadline(time.Now().Add(time.Second))
+}
+
+// A host that takes the request and never answers it leaves the web kind
+// incomplete: its headers were not checked.
+func TestHeadersThatDoNotComeAreNotSeen(t *testing.T) {
+	hold := make(chan struct{})
+	port, _ := serve(t, baseConfig(t, validCert(t)), http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-hold }))
+	t.Cleanup(func() { close(hold) })
+	e := New(Config{OnlyLoopback: true})
+	e.port = port
+	dial := e.dial
+	e.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return hastyConn{conn}, nil
+	}
+	res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: []finding.Kind{finding.KindWeb}})
+	if err != nil || res.Counts[engine.CountNotSeen] != 1 {
+		t.Errorf("counts = %v, %v; want not_seen 1", res.Counts, err)
+	}
+}

@@ -37,6 +37,8 @@ import (
 	"strings"
 
 	"github.com/goccy/go-yaml"
+
+	"github.com/sgnd/cops/internal/finding"
 )
 
 // The safety errors the parse returns. They are fixed text and name no
@@ -109,6 +111,23 @@ func (t *Template) Protocols() []string {
 		ps = append(ps, "ssl")
 	}
 	return ps
+}
+
+// Kinds are the kinds the template's requests check, in a fixed order. A
+// scripted template has every kind: it is refused as a whole, and that is
+// counted whatever kind was asked for.
+func (t *Template) Kinds() []finding.Kind {
+	var ks []finding.Kind
+	if t.Scripted || len(t.HTTP) > 0 {
+		ks = append(ks, finding.KindWeb)
+	}
+	if t.Scripted || len(t.SSL) > 0 {
+		ks = append(ks, finding.KindTLS)
+	}
+	if t.Scripted || len(t.TCP) > 0 || len(t.DNS) > 0 {
+		ks = append(ks, finding.KindService)
+	}
+	return ks
 }
 
 // rawTemplate is the shape read from the YAML before the matchers and

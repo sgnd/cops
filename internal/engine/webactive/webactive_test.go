@@ -154,9 +154,34 @@ func TestBudgetStopsTheRun(t *testing.T) {
 	defer srv.Close()
 	b := newTestBudget(1) // one request, then the kill switch
 	e := newEngine(t, Config{OnlyLoopback: true, Active: true}, b, port)
-	_, _ = e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
+	res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
 	if n := accepted.Load(); n > 1 {
 		t.Errorf("the server was reached %d times on a budget of 1", n)
+	}
+	// What the one request showed is kept, the stop is named, and the request
+	// that was refused is not counted.
+	if !has(res, "web-xss-reflected") || res.Stopped != engine.StopBudget || res.Counts[engine.CountRequests] != 1 {
+		t.Errorf("findings %v, stopped %q, counts %v", rules(res), res.Stopped, res.Counts)
+	}
+	// Six probes and one OPTIONS request: a budget of exactly that is no stop.
+	e = newEngine(t, Config{OnlyLoopback: true, Active: true}, newTestBudget(len(probeParams)+1), port)
+	if res, err = e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind}); err != nil || res.Stopped != "" {
+		t.Errorf("a budget that is enough: stopped %q, %v", res.Stopped, err)
+	}
+}
+
+// An active run that is over keeps no clean face: it names the reason.
+func TestACanceledActiveRunSaysSo(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	b := newTestBudget(100)
+	e := newEngine(t, Config{OnlyLoopback: true, Active: true}, b, 1)
+	cancel()
+	res, err := e.Run(ctx, engine.Target{Root: "127.0.0.1", Kinds: webKind})
+	if err != nil || res.Stopped != engine.StopCanceled {
+		t.Errorf("stopped %q, %v; want %q", res.Stopped, err, engine.StopCanceled)
 	}
 }
 

@@ -55,7 +55,11 @@ func (c *checker) hello() (tls.ConnectionState, http.Header, error) {
 	hdr, err := fetchHeaders(ctx, conn, c.host)
 	if err != nil {
 		// TLS came up; the headers just could not be read. The TLS findings
-		// still stand, so this is not an error for the whole run.
+		// still stand, so this is not an error for the whole run. Headers
+		// that did not come in time were not checked, and that is counted.
+		if isTimeout(err) {
+			c.counts[engine.CountNotSeen]++
+		}
 		return state, nil, nil
 	}
 	return state, hdr, nil

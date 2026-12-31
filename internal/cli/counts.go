@@ -7,9 +7,12 @@ import (
 
 	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/engine/exposure"
+	"github.com/sgnd/cops/internal/engine/template"
 	"github.com/sgnd/cops/internal/engine/web"
+	"github.com/sgnd/cops/internal/engine/webactive"
 	"github.com/sgnd/cops/internal/finding"
 	"github.com/sgnd/cops/internal/out"
+	"github.com/sgnd/cops/internal/ratebudget"
 )
 
 // explained adds the notes on the counts to the answer of a check. It takes
@@ -27,7 +30,8 @@ func explained(r Result, err *out.Error) (Result, *out.Error) {
 // countNotes says what the counts mean that do not explain themselves:
 // allowed, not_found, and the requests of a red check with the ports asked.
 func countNotes(kinds []engine.KindReport) []string {
-	var notes, https []string
+	notes := stopNotes(kinds)
+	var https []string
 	conns, refused := 0, false
 	for _, k := range kinds {
 		if n := k.Counts[engine.CountAllowed]; k.Kind == finding.KindSecret && n > 0 {
@@ -60,6 +64,59 @@ func countNotes(kinds []engine.KindReport) []string {
 		notes = append(notes, s)
 	}
 	return notes
+}
+
+// stopNotes says which engines stopped at a limit before their checks were
+// done, under which kinds, and what the limit is.
+func stopNotes(kinds []engine.KindReport) []string {
+	var order []engine.EngineReport
+	under := map[string][]string{}
+	for _, k := range kinds {
+		for _, e := range k.Engines {
+			if e.Stopped == "" {
+				continue
+			}
+			if under[e.Name] == nil {
+				order = append(order, e)
+			}
+			under[e.Name] = append(under[e.Name], string(k.Kind))
+		}
+	}
+	var notes []string
+	for _, e := range order {
+		who, level := "the engine "+e.Name, ratebudget.Level("")
+		switch e.Name {
+		case template.Name:
+			who, level = "the templates", ratebudget.Template
+		case webactive.Name:
+			who, level = "the active checks", ratebudget.Active
+		}
+		notes = append(notes, fmt.Sprintf("%s: not complete: %s stopped before the end, at %s; what was found until then is listed, the rest was not checked",
+			strings.Join(under[e.Name], ", "), who, limitText(e.Stopped, level)))
+	}
+	return notes
+}
+
+// limitText names a limit, with its number where the budget of level sets it.
+func limitText(s engine.Stop, level ratebudget.Level) string {
+	if s == engine.StopTimeout {
+		return "the time --timeout gives each engine"
+	}
+	lim, ok := ratebudget.LimitsFor(level)
+	if !ok {
+		return string(s)
+	}
+	switch s {
+	case engine.StopTarget:
+		return fmt.Sprintf("the limit of %d requests to one host", lim.PerTarget)
+	case engine.StopRun:
+		return fmt.Sprintf("the limit of %d requests in one run", lim.RunTotal)
+	case engine.StopDeadline:
+		return fmt.Sprintf("the limit of %g minutes for one run", lim.RunWallClock.Minutes())
+	case engine.StopCanceled:
+		return "the moment the run was canceled"
+	}
+	return "a request its request budget refused"
 }
 
 // refusedNote follows a number of connections when some could not be judged:

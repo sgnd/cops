@@ -134,3 +134,29 @@ func TestDiscoveryFindsNamesFromTheCertificate(t *testing.T) {
 		t.Errorf("example.com rule = %q, want %q", f.Rule, ruleInScope)
 	}
 }
+
+// A certificate that could not be read is counted: the names it lists are
+// missing from the map.
+func TestACertificateThatIsNotReadIsCounted(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		want engine.Count
+	}{
+		{"silent", context.DeadlineExceeded, engine.CountNotSeen},
+		{"outside the scope", egress.ErrOutOfScope, engine.CountNotSeen},
+		{"no TLS", errors.New("refused"), engine.CountNoAnswer},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := New(Config{OnlyLoopback: true})
+			e.cname = func(context.Context, string) (string, error) { return "", nil }
+			e.sans = func(context.Context, egress.DialFunc, string, netip.Addr, int) ([]string, int, error) {
+				return nil, 0, tt.err
+			}
+			res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: []finding.Kind{finding.KindDomain}})
+			if err != nil || res.Counts[tt.want] != 1 {
+				t.Errorf("counts = %v, %v; want %s 1", res.Counts, err, tt.want)
+			}
+		})
+	}
+}

@@ -38,7 +38,9 @@ taken out of a file but are still in a commit) and `--advisories FOLDER`
 tls, dns and tcp — run beside the built engines, inside the same permission
 and egress scope; a code or browser template is refused). `--templates` and
 `--mode active` do not run together: run two checks. `--rate N` lowers the
-requests a second, only with one of those two. `scan` is a plain
+requests a second, only with one of those two. When a note says `not
+complete`, a limit stopped the check: tell the human what was not checked.
+`scan` is a plain
 synonym for `check`.
 
 The first blue check on a machine without advisory data fails the gate:

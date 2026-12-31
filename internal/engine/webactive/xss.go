@@ -41,10 +41,12 @@ func newMarker() marker {
 func (c *checker) xss() error {
 	m := newMarker()
 	reflected, dom := false, false
+	var stop error
 	for _, p := range probeParams {
 		resp, err := c.get("/", p+"="+url.QueryEscape(m.probe))
 		if err != nil {
-			return err // a stop (budget/deadline) ends the check; findings so far stand
+			stop = err // a stop (budget/deadline) ends the check; what was seen so far is still reported
+			break
 		}
 		if resp == nil {
 			continue
@@ -79,7 +81,7 @@ func (c *checker) xss() error {
 			return err
 		}
 	}
-	return nil
+	return stop
 }
 
 // where a reflection landed.

@@ -156,13 +156,15 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 	}
 	runErr := c.run()
 	c.counts[engine.CountRequests] = c.requests
-	// A spent budget or a cancelled context is not a clean result: the run
-	// stopped early, so the findings so far are kept and the error is
-	// returned, never reported as "nothing found".
 	if runErr != nil && !errors.Is(runErr, errStopHere) {
 		return engine.Result{}, runErr
 	}
-	return engine.Result{Findings: c.findings, Counts: c.counts}, ctx.Err()
+	// A spent budget or a run that is over is not a clean result: the findings
+	// so far are kept, and Stopped names the limit.
+	if c.stopped == "" {
+		c.stopped = engine.StopOf(ctx.Err())
+	}
+	return engine.Result{Findings: c.findings, Counts: c.counts, Stopped: c.stopped}, nil
 }
 
 // checker holds one active run against one host. It dials every request
@@ -177,7 +179,8 @@ type checker struct {
 	host     string
 	addr     netip.Addr
 	port     int
-	requests int // how many requests the run made, for the report
+	requests int         // how many requests the run made, for the report
+	stopped  engine.Stop // why the budget refused a request, if it did
 	findings []finding.Finding
 	counts   map[engine.Count]int
 }
@@ -192,10 +195,7 @@ func (c *checker) run() error {
 	if err := c.xss(); err != nil {
 		return err
 	}
-	if err := c.misconfig(); err != nil {
-		return err
-	}
-	return c.ctx.Err()
+	return c.misconfig()
 }
 
 // url is the request URL: the real host name and the path/query, so the Host
@@ -235,6 +235,7 @@ func (c *checker) send(method, path, query string) (*response, error) {
 	// run deadline, cancellation) stops the run; the findings so far stand.
 	reqCtx, release, err := c.budget.Acquire(c.ctx, c.host)
 	if err != nil {
+		c.stopped = engine.StopOf(err)
 		return nil, errStopHere
 	}
 	defer release()

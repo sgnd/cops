@@ -438,6 +438,33 @@ func TestRedCheckTemplatesFolderErrors(t *testing.T) {
 	}
 }
 
+// Refused template files are counted and named beside the ones that run.
+// When --only leaves out every kind the templates check, the answer says that
+// none ran, and the template engine stands under no kind.
+func TestRedCheckSaysWhichTemplatesDidNotRun(t *testing.T) {
+	dir := tree(t, map[string]string{
+		"http.yaml":     "id: header-probe\ninfo:\n  name: Header probe\n  severity: info\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/\"\n    matchers:\n      - type: word\n        words:\n          - \"cops\"\n",
+		"sub/code.yaml": "id: x\ninfo:\n  name: x\ncode: []\n",
+	})
+	const refused, none = "templates: 1 refused, so not run: sub/code.yaml;", "templates: no template ran, as --only or --skip leaves out every kind they check: web"
+	_, _, stdout := check(t, "red", "check", "127.0.0.1", "--only", "web", "--templates", dir)
+	if !strings.Contains(stdout, refused) || strings.Contains(stdout, none) || !strings.Contains(stdout, `"name":"template"`) {
+		t.Errorf("with the web kind: %s", stdout)
+	}
+	_, _, stdout = check(t, "red", "check", "127.0.0.1", "--only", "tls", "--templates", dir)
+	if !strings.Contains(stdout, none) || strings.Contains(stdout, `"name":"template"`) {
+		t.Errorf("without the web kind: %s", stdout)
+	}
+}
+
+// The names of refused files are cleaned, and only the first are given.
+func TestTemplateNotesCleanTheNames(t *testing.T) {
+	got := templateNotes(nil, template.Loaded{Files: 3, Refused: 3, RefusedFiles: []string{"a\x1b[2J.yaml", "b.yaml"}}, redKinds)
+	if len(got) != 1 || !strings.Contains(got[0], "templates: 3 refused, so not run: a?[2J.yaml, b.yaml and 1 more;") {
+		t.Errorf("notes = %q", got)
+	}
+}
+
 func TestParseHost(t *testing.T) {
 	// A name is at most 253 characters, without the dot at its end.
 	label := strings.Repeat("a", 63)

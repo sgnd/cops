@@ -70,10 +70,15 @@ type Target struct {
 // slash paths, relative to the root. They are text from the scanned folder.
 // A list that is longer, or holds any other path, fails the engine as a bad
 // count.
+//
+// Stopped is set by an engine that stopped at a limit before its checks were
+// done, with a nil error. Its findings are kept, also when the limit was its
+// timeout, and the runner counts it as capped, so its kinds are incomplete.
 type Result struct {
 	Findings  []finding.Finding
 	Counts    map[Count]int
 	Installed []string
+	Stopped   Stop
 }
 
 // MaxInstalled is how many folders passed over as installed an engine, and
@@ -90,7 +95,7 @@ const (
 	CountTooLarge     Count = "too_large"     // files over the size limit, not read
 	CountBinary       Count = "binary"        // binary files, not checked
 	CountNotRegular   Count = "not_regular"   // links, devices and the like, not read
-	CountCapped       Count = "capped"        // findings over a cap, not reported, and findings whose places past a cap are not listed
+	CountCapped       Count = "capped"        // findings over a cap, not reported, findings whose places past a cap are not listed, and 1 for an engine that stopped at a limit (Result.Stopped)
 	CountAllowed      Count = "allowed"       // matches an allowlist let through
 	CountAllowedFiles Count = "allowed_files" // whole files and links an allowlist let through by path
 	CountIgnored      Count = "ignored"       // findings an ignore file dropped

@@ -10,9 +10,14 @@ import (
 // Loaded reports how a folder of templates was read, so a caller can say what
 // it ran and what it left out.
 type Loaded struct {
-	Files   int // the template files seen (.yaml and .yml)
-	Refused int // the files the parser turned away or that could not be read
+	Files        int      // the template files seen (.yaml and .yml)
+	Refused      int      // the files the parser turned away or that could not be read
+	RefusedFiles []string // the first MaxRefused of them, as slash paths below the folder; text from the folder
 }
+
+// MaxRefused is how many refused files Loaded names at most. Refused says how
+// many there were.
+const MaxRefused = 5
 
 // LoadDir reads the template files under dir — its .yaml and .yml files, and
 // those of its subfolders — and returns the ones that parsed and are safe to
@@ -24,6 +29,12 @@ type Loaded struct {
 func LoadDir(dir string) ([]*Template, Loaded, error) {
 	var tmpls []*Template
 	var l Loaded
+	refuse := func(path string) {
+		l.Refused++
+		if rel, err := filepath.Rel(dir, path); err == nil && len(l.RefusedFiles) < MaxRefused {
+			l.RefusedFiles = append(l.RefusedFiles, filepath.ToSlash(rel))
+		}
+	}
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			// The top folder not being readable is the one error LoadDir returns;
@@ -31,7 +42,7 @@ func LoadDir(dir string) ([]*Template, Loaded, error) {
 			if path == dir {
 				return err
 			}
-			l.Refused++
+			refuse(path)
 			return nil
 		}
 		if d.IsDir() || d.Type()&fs.ModeSymlink != 0 {
@@ -44,12 +55,12 @@ func LoadDir(dir string) ([]*Template, Loaded, error) {
 		l.Files++
 		data, err := os.ReadFile(path)
 		if err != nil {
-			l.Refused++
+			refuse(path)
 			return nil
 		}
 		t, err := Parse(data)
 		if err != nil {
-			l.Refused++
+			refuse(path)
 			return nil
 		}
 		tmpls = append(tmpls, t)

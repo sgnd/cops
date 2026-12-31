@@ -107,10 +107,21 @@ func New(cfg Config) *Engine {
 	}
 }
 
-// Spec says the engine covers the web, tls and service kinds, over the
-// network.
+// Spec says the engine covers the kinds its templates check, over the
+// network, so it is not named under a kind it does nothing for. With no
+// template it names every kind it can check.
 func (e *Engine) Spec() engine.Spec {
-	return engine.Spec{Name: Name, Kinds: []finding.Kind{finding.KindWeb, finding.KindTLS, finding.KindService}, Network: true}
+	all := []finding.Kind{finding.KindWeb, finding.KindTLS, finding.KindService}
+	var ks []finding.Kind
+	for _, k := range all {
+		if slices.ContainsFunc(e.templates, func(t *Template) bool { return slices.Contains(t.Kinds(), k) }) {
+			ks = append(ks, k)
+		}
+	}
+	if len(ks) == 0 {
+		ks = all
+	}
+	return engine.Spec{Name: Name, Kinds: ks, Network: true}
 }
 
 func resolve(ctx context.Context, host string) ([]netip.Addr, error) {
@@ -121,7 +132,8 @@ func resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 }
 
 // Run runs the templates against the host named by t.Root, and of each only
-// the requests of a kind in t.Kinds.
+// the requests of a kind in t.Kinds. A run that stops at a limit keeps its
+// findings and names the limit in Result.Stopped.
 func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error) {
 	addrs, err := e.resolve(ctx, t.Root)
 	if err != nil || len(addrs) == 0 {
@@ -155,11 +167,14 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 		if err := r.runTemplate(tmpl); err != nil {
 			return engine.Result{}, err
 		}
-		if r.stopped || ctx.Err() != nil {
+		if r.stopped != "" || ctx.Err() != nil {
 			break
 		}
 	}
-	return engine.Result{Findings: r.findings(), Counts: r.counts}, ctx.Err()
+	if r.stopped == "" {
+		r.stopped = engine.StopOf(ctx.Err()) // the last request may have been cut short
+	}
+	return engine.Result{Findings: r.findings(), Counts: r.counts, Stopped: r.stopped}, nil
 }
 
 // run holds one Run against one host. The shared budget (internal/ratebudget)
@@ -175,7 +190,7 @@ type run struct {
 	scheme  string
 	eng     *Engine
 	budget  acquirer
-	stopped bool // the budget refused a request: no more requests this run
+	stopped engine.Stop // why the budget refused a request: no more requests this run
 	found   map[string]*finding.Finding
 	counts  map[engine.Count]int
 }
@@ -239,13 +254,13 @@ func (r *run) scriptedAllowed(t *Template) bool {
 }
 
 // acquire asks the shared budget for one request slot to the target. ok is
-// false when the budget refuses (a per-target or run-wide cap, or the run
-// deadline): the run then stops making requests. The caller must call release
+// false when the budget refuses (a per-target or run-wide cap, the run
+// deadline, or a run that is over): the run then stops making requests. The caller must call release
 // when the request finishes.
 func (r *run) acquire() (context.Context, func(), bool) {
 	reqCtx, release, err := r.budget.Acquire(r.ctx, r.host)
 	if err != nil {
-		r.stopped = true
+		r.stopped = engine.StopOf(err)
 		return nil, nil, false
 	}
 	return reqCtx, release, true
@@ -255,7 +270,7 @@ func (r *run) acquire() (context.Context, func(), bool) {
 // matchers hold.
 func (r *run) runHTTP(t *Template, req *HTTPRequest, v vars) error {
 	for _, raw := range req.Paths {
-		if r.stopped || r.ctx.Err() != nil {
+		if r.stopped != "" || r.ctx.Err() != nil {
 			return nil
 		}
 		urlStr, ok := interpolate(raw, v)
@@ -353,7 +368,7 @@ func bodyReader(body string, v vars) io.Reader {
 // runNet sends a tcp or dns request's inputs over one guarded connection and
 // matches the reply.
 func (r *run) runNet(t *Template, network string, kind finding.Kind, req *NetRequest, v vars) error {
-	if r.stopped || r.ctx.Err() != nil {
+	if r.stopped != "" || r.ctx.Err() != nil {
 		return nil
 	}
 	reqCtx, release, ok := r.acquire()
@@ -414,7 +429,7 @@ func (r *run) sendNet(ctx context.Context, network string, req *NetRequest, v va
 // runSSL does the TLS handshake through the guard and matches against the
 // certificate and the negotiated parameters, written as text.
 func (r *run) runSSL(t *Template, req *SSLRequest, v vars) error {
-	if r.stopped || r.ctx.Err() != nil {
+	if r.stopped != "" || r.ctx.Err() != nil {
 		return nil
 	}
 	reqCtx, release, ok := r.acquire()
