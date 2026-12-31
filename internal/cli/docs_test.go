@@ -86,7 +86,7 @@ func TestUnknownCommandsFindsWhatIsNotInTheTable(t *testing.T) {
 		t.Errorf("real commands flagged: %v", got)
 	}
 	bad := "`cops frobnicate`, `cops help frobnicate`, `cops blue project git delete api`, and `cops blue project`.\n```\ncops finding remove 7f3a\n```\n"
-	want := []string{"cops frobnicate", "cops help frobnicate","cops blue project git delete api", "cops blue project", "cops finding remove 7f3a"}
+	want := []string{"cops frobnicate", "cops help frobnicate", "cops blue project git delete api", "cops blue project", "cops finding remove 7f3a"}
 	if got := unknownCommands(bad); !slices.Equal(got, want) {
 		t.Errorf("flagged = %v, want %v", got, want)
 	}

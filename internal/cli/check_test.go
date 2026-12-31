@@ -146,10 +146,18 @@ func TestBlueCheckFailsWhenItLeftSomethingOut(t *testing.T) {
 }
 
 // A kind that is asked for and coming soon fails; it is not left out quietly.
+// The reason says that it is coming soon.
 func TestAskingForAComingSoonKindFails(t *testing.T) {
 	code, a, _ := check(t, "blue", "check", "--only=code", tree(t, nil))
 	if code != out.ExitGateFailed || !slices.Contains(a.Gate.FailedRules, "kind-failed") {
 		t.Errorf("exit %d, gate %+v", code, a.Gate)
+	}
+	const reason = "this kind is coming soon, so it was not checked"
+	if len(a.Kinds) != 1 || a.Kinds[0].Kind != "code" || a.Kinds[0].Status != "failed" || a.Kinds[0].Reason != reason {
+		t.Errorf("kinds = %+v, want code failed: %s", a.Kinds, reason)
+	}
+	if text := run(t, false, "blue", "check", "--only=code", tree(t, nil)).stdout; !strings.Contains(text, "code       failed: "+reason+"\n") {
+		t.Errorf("the text does not say that the kind is coming soon:\n%s", text)
 	}
 }
 

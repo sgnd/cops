@@ -178,6 +178,11 @@ const (
 	ReasonMerge      Reason = "a finding of the engine conflicts with another engine's"
 	ReasonOffline    Reason = "it needs data that is not on this machine, and this check makes no network call"
 	ReasonNotAsked   Reason = "not asked for in this run"
+
+	// ReasonComingSoon takes the place of ReasonNoEngine in the answer of a
+	// check whose team will cover the kind. The runner does not know the teams
+	// and never gives it.
+	ReasonComingSoon Reason = "this kind is coming soon, so it was not checked"
 )
 
 // The causes an engine may name in a Failure.

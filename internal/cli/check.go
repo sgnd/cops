@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -203,6 +204,9 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, co
 	history := f.set.Lookup("history") != nil && f.set.Lookup("history").Value.String() == "true"
 	d.Gate = gate.Default(rep)
 	for _, k := range rep.Kinds {
+		if k.Reason == engine.ReasonNoEngine && slices.Contains(comingSoon, k.Kind) {
+			k.Reason = engine.ReasonComingSoon
+		}
 		if k.Reason != engine.ReasonNotAsked {
 			d.Kinds = append(d.Kinds, k)
 		}
