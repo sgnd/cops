@@ -243,6 +243,9 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, co
 		if k.Kind == finding.KindDomain && k.Counts[engine.CountNotSeen] > 0 {
 			d.Notes = append(d.Notes, "domain: not complete: the certificate of the host could not be read, as the host is silent, cannot be reached, gives none or is outside the permission, so the names it lists are missing")
 		}
+		if k.Kind == finding.KindDomain && k.Counts[engine.CountNoAnswer] > 0 {
+			d.Notes = append(d.Notes, "domain: "+noHTTPSNote)
+		}
 	}
 	res := Result{Data: d, Text: d.text()}
 	if !d.Gate.Passed {

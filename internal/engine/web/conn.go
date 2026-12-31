@@ -30,7 +30,6 @@ func (c *checker) hello() (tls.ConnectionState, http.Header, error) {
 	if err != nil {
 		return tls.ConnectionState{}, nil, err
 	}
-	c.connected = true
 	defer raw.Close()
 	if dl, ok := ctx.Deadline(); ok {
 		_ = raw.SetDeadline(dl)

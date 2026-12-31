@@ -5,10 +5,23 @@ package reply
 
 import (
 	"bufio"
+	"crypto/tls"
+	"errors"
 	"io"
 	"net/http"
 	"slices"
+
+	"github.com/sgnd/cops/internal/egress"
 )
+
+// NoHTTPS reports whether err, of a connection or of its TLS handshake, shows
+// that the port has no HTTPS: the host refused the connection, or answered
+// with something that is not TLS. Any other error, such as a TLS alert, a
+// reset or a timeout, leaves that open.
+func NoHTTPS(err error) bool {
+	var notTLS tls.RecordHeaderError
+	return errors.Is(err, egress.ConnRefused) || errors.As(err, &notTLS)
+}
 
 // Cut says why a body is not whole.
 type Cut int

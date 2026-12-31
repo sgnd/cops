@@ -2,7 +2,9 @@ package surface
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -146,7 +148,9 @@ func TestACertificateThatIsNotReadIsCounted(t *testing.T) {
 		{"silent", context.DeadlineExceeded, engine.CountNotSeen},
 		{"outside the scope", egress.ErrOutOfScope, engine.CountNotSeen},
 		{"no route", errors.New("no route to host"), engine.CountNotSeen},
+		{"reset", io.ErrUnexpectedEOF, engine.CountNotSeen},
 		{"refused", egress.ConnRefused, engine.CountNoAnswer},
+		{"not TLS", tls.RecordHeaderError{Msg: "not TLS"}, engine.CountNoAnswer},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			e := New(Config{OnlyLoopback: true})

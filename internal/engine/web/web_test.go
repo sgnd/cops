@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -336,6 +337,44 @@ func TestAHostWithNoWayToItIsNotSeen(t *testing.T) {
 			e := New(Config{OnlyLoopback: true})
 			e.dial = func(context.Context, string, string) (net.Conn, error) { return nil, tt.err }
 			if res := run(t, e, "127.0.0.1", 443); res.Counts[tt.want] != 1 || res.Counts[engine.CountNotSeen]+res.Counts[engine.CountNoAnswer] != 1 {
+				t.Errorf("counts = %v, want %s 1", res.Counts, tt.want)
+			}
+		})
+	}
+}
+
+// A host that breaks off the TLS handshake has HTTPS, and nothing of it was
+// checked. Only an answer that is not TLS shows that there is none.
+func TestABrokenHandshakeIsNotSeen(t *testing.T) {
+	for _, tt := range []struct {
+		name, answer string
+		want         engine.Count
+	}{
+		{"a TLS alert", "\x15\x03\x03\x00\x02\x02\x70", engine.CountNotSeen}, // fatal, unrecognized name
+		{"closed without an answer", "", engine.CountNotSeen},
+		{"not TLS", "HTTP/1.0 400 Bad Request\r\n\r\n", engine.CountNoAnswer},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = l.Close() })
+			go func() {
+				for {
+					conn, err := l.Accept()
+					if err != nil {
+						return
+					}
+					_, _ = conn.Read(make([]byte, 4096))
+					_, _ = conn.Write([]byte(tt.answer))
+					_ = conn.(*net.TCPConn).CloseWrite()
+					_, _ = io.Copy(io.Discard, conn) // until the client closes, so no reset overtakes the answer
+					_ = conn.Close()
+				}
+			}()
+			res := run(t, New(Config{OnlyLoopback: true}), "127.0.0.1", l.Addr().(*net.TCPAddr).Port)
+			if res.Counts[tt.want] != 1 || res.Counts[engine.CountNotSeen]+res.Counts[engine.CountNoAnswer] != 1 {
 				t.Errorf("counts = %v, want %s 1", res.Counts, tt.want)
 			}
 		})

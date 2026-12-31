@@ -375,6 +375,10 @@ func TestRedCheckOfThisMachine(t *testing.T) {
 			t.Errorf("kind %d = %+v, want %s ok", i, a.Kinds[i], want)
 		}
 	}
+	// Port 443 refuses here, and both checks that ask it say so.
+	if _, _, stdout := check(t, "red", "domain", "discover", "127.0.0.1"); !strings.Contains(stdout, "domain: no HTTPS was found on port 443") {
+		t.Errorf("discovery does not say that there is no HTTPS: %s", stdout)
+	}
 	// The kinds of the blue team are not asked for here, so they do not fail it.
 	if slices.Contains(a.Gate.FailedRules, "kind-skipped") {
 		t.Errorf("gate = %+v", a.Gate)

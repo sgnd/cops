@@ -32,7 +32,7 @@ func explained(r Result, err *out.Error) (Result, *out.Error) {
 func countNotes(kinds []engine.KindReport) []string {
 	notes := probeNotes(kinds)
 	var https []string
-	conns, refused, noHeaders := 0, false, false
+	conns, refused, noHeaders, noHTTPS := 0, false, false, false
 	for _, k := range kinds {
 		if n := k.Counts[engine.CountAllowed]; k.Kind == finding.KindSecret && n > 0 {
 			notes = append(notes, fmt.Sprintf("secret: allowed %d counts what looked like a secret to a rule and was let through, because it reads as a placeholder, a name, a path or the hash of a file; that rule does not report it, but another rule still may", n))
@@ -50,7 +50,7 @@ func countNotes(kinds []engine.KindReport) []string {
 				notes = append(notes, portsNote(n, unseen))
 			case e.Name == web.Name:
 				https, conns, refused = append(https, string(k.Kind)), n, unseen
-				noHeaders = e.Counts[engine.CountUnreadable] > 0
+				noHeaders, noHTTPS = e.Counts[engine.CountUnreadable] > 0, e.Counts[engine.CountNoAnswer] > 0
 			}
 		}
 	}
@@ -64,11 +64,18 @@ func countNotes(kinds []engine.KindReport) []string {
 		}
 		notes = append(notes, s)
 	}
+	if noHTTPS {
+		notes = append(notes, strings.Join(https, ", ")+": "+noHTTPSNote)
+	}
 	if noHeaders {
 		notes = append(notes, "web: not complete: the host took the connection, but its response headers did not come or could not be read, so they were not checked")
 	}
 	return notes
 }
+
+// noHTTPSNote says what no_answer means for the passive web check and for
+// discovery.
+const noHTTPSNote = "no HTTPS was found on port 443: the host refused the connection, or what answers there is not TLS, so there was nothing to check"
 
 // probeNotes says what the templates and the active checks did not check, once
 // for each of them with its kinds: a limit they stopped at, requests with no

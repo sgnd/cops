@@ -137,6 +137,7 @@ func TestNotesOfWhatWasNotRead(t *testing.T) {
 		{"webactive", map[engine.Count]int{engine.CountRequests: 7, engine.CountNotSeen: 6}, "web: not complete: 6 of 7 requests of the active checks got no whole answer"},
 		{"webactive", map[engine.Count]int{engine.CountRequests: 7, engine.CountCut: 6}, "web: cut 6 counts answers to the active checks that are longer than the 256 KiB"},
 		{"template", map[engine.Count]int{engine.CountRequests: 7, engine.CountCut: 1}, "web: cut 1 counts answers to the templates that are longer than the 1024 KiB"},
+		{"web", map[engine.Count]int{engine.CountRequests: 1, engine.CountNoAnswer: 1}, "web: no HTTPS was found on port 443"},
 		{"web", map[engine.Count]int{engine.CountRequests: 1, engine.CountUnreadable: 1}, "web: not complete: the host took the connection, but its response headers did not come"},
 	} {
 		got := strings.Join(countNotes(kind(tt.name, tt.counts)), "\n")
