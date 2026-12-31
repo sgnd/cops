@@ -139,6 +139,8 @@ func TestNotesOfWhatWasNotRead(t *testing.T) {
 		{"template", map[engine.Count]int{engine.CountRequests: 7, engine.CountCut: 1}, "web: cut 1 counts answers to the templates that are longer than the 1024 KiB"},
 		{"web", map[engine.Count]int{engine.CountRequests: 1, engine.CountNoAnswer: 1}, "web: no HTTPS was found on port 443"},
 		{"web", map[engine.Count]int{engine.CountRequests: 1, engine.CountUnreadable: 1}, "web: not complete: the host took the connection, but its response headers did not come"},
+		{"web", map[engine.Count]int{engine.CountRequests: 3, engine.CountOldTLS: 1}, "tls: could not be judged: whether the host accepts an obsolete TLS version (1.1 or older), as that offer got no answer"},
+		{"web", map[engine.Count]int{engine.CountRequests: 3, engine.CountWeakCipher: 1}, "tls: could not be judged: whether the host accepts a weak TLS cipher, as that offer got no answer"},
 	} {
 		got := strings.Join(countNotes(kind(tt.name, tt.counts)), "\n")
 		if !strings.Contains(got, tt.want) || strings.Contains(got, "outside the permission") {

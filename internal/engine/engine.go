@@ -118,6 +118,9 @@ const (
 	CountOutOfRoot    Count = "out_of_root"   // links whose target is out of the scan root, not followed
 	CountVenvLinks    Count = "venv_links"    // links to the interpreter of a Python virtual environment, out of the scan root, not followed
 	CountInstalled    Count = "installed"     // folders a package manager installed packages into, not walked
+
+	CountOldTLS     Count = "old_tls_unjudged"     // 1 when the offer of an obsolete TLS version got no answer
+	CountWeakCipher Count = "weak_cipher_unjudged" // 1 when the offer of a weak cipher got no answer
 )
 
 var counts = []Count{
@@ -126,6 +129,7 @@ var counts = []Count{
 	CountPackages, CountNotRegistry, CountAdvisories, CountUnreadable, CountUnsupported, CountUnresolved,
 	CountRequests, CountNoAnswer, CountNotSeen, CountCommits, CountVersions, CountMissing, CountNotFound, CountOutOfRoot,
 	CountVenvLinks, CountInstalled, CountCut,
+	CountOldTLS, CountWeakCipher,
 }
 
 // Counts returns the closed list of counts, in their fixed order. The slice

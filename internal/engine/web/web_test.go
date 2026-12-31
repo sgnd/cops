@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -177,6 +178,81 @@ func TestWeakCipherProbe(t *testing.T) {
 	res := run(t, New(Config{OnlyLoopback: true}), "127.0.0.1", port)
 	if !has(res, "tls-weak-cipher") {
 		t.Errorf("a server that accepts a weak cipher was not flagged: %v", rules(res))
+	}
+}
+
+// An offer of an old version or of a weak cipher that gets no answer is
+// counted, and the check stays complete. A refusal, by an alert or by closing
+// the connection, is an answer and is not counted.
+func TestAnOfferWithoutAnAnswerIsCounted(t *testing.T) {
+	// The main offer goes up to TLS 1.3, that of the weak ciphers up to 1.2,
+	// that of the old versions up to 1.1.
+	old := func(h *tls.ClientHelloInfo) bool { return !slices.Contains(h.SupportedVersions, tls.VersionTLS12) }
+	weak := func(h *tls.ClientHelloInfo) bool {
+		return !old(h) && !slices.Contains(h.SupportedVersions, tls.VersionTLS13)
+	}
+	hold := make(chan struct{})
+	silent := func(*tls.ClientHelloInfo) { <-hold }
+	refuse := func(*tls.ClientHelloInfo) {}
+	hangUp := func(h *tls.ClientHelloInfo) { _ = h.Conn.Close() }
+	for _, tt := range []struct {
+		name            string
+		at              func(*tls.ClientHelloInfo) bool
+		do              func(*tls.ClientHelloInfo)
+		oldTLS, ciphers int
+	}{
+		{"silent to an old version", old, silent, 1, 0},
+		{"silent to a weak cipher", weak, silent, 0, 1},
+		{"refuses an old version", old, refuse, 0, 0},
+		{"refuses a weak cipher", weak, refuse, 0, 0},
+		{"hangs up on an old version", old, hangUp, 0, 0},
+		{"hangs up on a weak cipher", weak, hangUp, 0, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := baseConfig(t, validCert(t))
+			cfg.GetConfigForClient = func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+				if tt.at(h) {
+					tt.do(h)
+					return nil, errors.New("not this offer")
+				}
+				return nil, nil
+			}
+			port, _ := serve(t, cfg, ok200(nil))
+			e := New(Config{OnlyLoopback: true})
+			dial := e.dial
+			e.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+				conn, err := dial(ctx, network, address)
+				if err != nil {
+					return nil, err
+				}
+				return hastyConn{conn}, nil
+			}
+			res := run(t, e, "127.0.0.1", port)
+			if res.Counts[engine.CountOldTLS] != tt.oldTLS || res.Counts[engine.CountWeakCipher] != tt.ciphers || res.Counts[engine.CountNotSeen] != 0 {
+				t.Errorf("counts = %v, want old versions %d, weak ciphers %d", res.Counts, tt.oldTLS, tt.ciphers)
+			}
+			if has(res, "tls-weak-protocol") || has(res, "tls-weak-cipher") {
+				t.Errorf("an offer that was not accepted is a finding: %v", rules(res))
+			}
+		})
+	}
+	close(hold)
+}
+
+// An offer whose connection cannot be made was never put to the host.
+func TestAnOfferThatIsNotMadeIsCounted(t *testing.T) {
+	port, _ := serve(t, baseConfig(t, validCert(t)), ok200(nil))
+	e := New(Config{OnlyLoopback: true})
+	dial, n := e.dial, 0
+	e.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if n++; n > 1 { // the main connection is the first
+			return nil, errors.New("no route to host")
+		}
+		return dial(ctx, network, address)
+	}
+	res := run(t, e, "127.0.0.1", port)
+	if res.Counts[engine.CountOldTLS] != 1 || res.Counts[engine.CountWeakCipher] != 1 || res.Counts[engine.CountNotSeen] != 0 {
+		t.Errorf("counts = %v, want both offers counted", res.Counts)
 	}
 }
 
