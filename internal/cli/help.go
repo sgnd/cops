@@ -92,7 +92,8 @@ func (f helpFlag) name() string {
 }
 
 // help says what comes next at the level the words reach. It is the only
-// help there is: no help command, no help topics. A word that is not in the
+// help there is: run turns the word help in front into --help, and there are
+// no help topics. A word that is not in the
 // table is the same usage error it is without --help. command is the
 // table's words that were reached. Only what leads to a built command is
 // listed.

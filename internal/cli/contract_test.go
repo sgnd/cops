@@ -366,7 +366,7 @@ func TestWordsAScriptFiltersOnAreTheContract(t *testing.T) {
 // of the bare name, and every synonym of a word of a built command. A flag
 // may be named in the span of its command, as in `cops update --data`.
 func TestReadmeNamesHowTheBuiltCommandsAreCalled(t *testing.T) {
-	names := []string{"--help", "-h", "--version"}
+	names := []string{"--help", "-h", "--version", "cops help"}
 	row := stableRow(t, "Commands")
 	for _, l := range Leaves() {
 		if handlers[l.Key] == nil {

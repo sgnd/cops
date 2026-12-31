@@ -53,7 +53,11 @@ func unknownCommands(doc string) []string {
 				continue
 			}
 		}
-		if strings.Contains(c, " --help") || strings.Contains(c, " -h") {
+		helpWord := len(words) > 0 && words[0] == "help"
+		if helpWord {
+			words = words[1:]
+		}
+		if helpWord || strings.Contains(c, " --help") || strings.Contains(c, " -h") {
 			// Help may stop at any level, but every word must be in the table.
 			if _, used, _ := root.descend(words); used == len(words) {
 				continue
@@ -76,12 +80,13 @@ func TestUnknownCommandsFlagsABareName(t *testing.T) {
 
 func TestUnknownCommandsFindsWhatIsNotInTheTable(t *testing.T) {
 	doc := "Run `cops blue check` or `cops blue scan --changed`, then `cops blue project git check api`.\n" +
+		"`cops help` and `cops help blue check` are help.\n" +
 		"```\n$ cops --version\ncops waiver finding create 7f3a --reason x\n```\n"
 	if got := unknownCommands(doc); len(got) != 0 {
 		t.Errorf("real commands flagged: %v", got)
 	}
-	bad := "`cops frobnicate`, `cops blue project git delete api`, and `cops blue project`.\n```\ncops finding remove 7f3a\n```\n"
-	want := []string{"cops frobnicate", "cops blue project git delete api", "cops blue project", "cops finding remove 7f3a"}
+	bad := "`cops frobnicate`, `cops help frobnicate`, `cops blue project git delete api`, and `cops blue project`.\n```\ncops finding remove 7f3a\n```\n"
+	want := []string{"cops frobnicate", "cops help frobnicate","cops blue project git delete api", "cops blue project", "cops finding remove 7f3a"}
 	if got := unknownCommands(bad); !slices.Equal(got, want) {
 		t.Errorf("flagged = %v, want %v", got, want)
 	}

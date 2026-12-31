@@ -39,6 +39,10 @@ func Run(args []string, env Env) int { return tableRouter.run(args, env) }
 
 func (r router) run(args []string, env Env) int {
 	start := time.Now()
+	// "cops help WORDS" is a plain synonym of "cops --help WORDS".
+	if len(args) > 0 && args[0] == "help" {
+		args = append([]string{"--help"}, args[1:]...)
+	}
 	if len(args) == 1 && args[0] == "--version" {
 		res, verr := runVersion(call{version: env.Version, commit: env.Commit})
 		return emit(env, "version", res, verr, start)

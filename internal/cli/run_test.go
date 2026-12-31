@@ -61,6 +61,31 @@ func TestRunVersionFlag(t *testing.T) {
 	}
 }
 
+// The word help in front gives the same answer as --help, for a person and
+// for an agent, also for a command that is coming soon and for a word that is
+// not in the table, which is not repeated.
+func TestHelpWordIsTheHelpFlag(t *testing.T) {
+	const typed = "hunter2hunter2"
+	for _, words := range [][]string{nil, {"blue"}, {"blue", "check"}, {"blue", "scan"}, {"version"}, {"credential", "token", "add"}, {typed}, {"blue", typed}} {
+		withWord := append([]string{"help"}, words...)
+		withFlag := append(slices.Clone(words), "--help")
+		if got, want := run(t, false, withWord...), run(t, false, withFlag...); got != want {
+			t.Errorf("%v: got %+v, want %+v as for %v", withWord, got, want, withFlag)
+		}
+		r, want := run(t, true, withWord...), run(t, true, withFlag...)
+		got, flagged := decode(t, r.stdout), decode(t, want.stdout)
+		if r.code != want.code || got.OK != flagged.OK || got.Command != flagged.Command || !bytes.Equal(got.Data, flagged.Data) {
+			t.Errorf("agent %v: got %+v, want %+v", withWord, r, want)
+		}
+		if strings.Contains(r.stdout+r.stderr, typed) {
+			t.Errorf("%v: the typed word is echoed", withWord)
+		}
+	}
+	if r := run(t, false, "help"); r.code != 0 || !strings.HasPrefix(r.stdout, "usage: cops <command>\n") {
+		t.Errorf("cops help: %+v", r)
+	}
+}
+
 // -h after "--", or as the value of a flag, is a word for the command, not
 // a request for help: the command runs.
 func TestHelpFlagAsAValueIsNotHelp(t *testing.T) {
