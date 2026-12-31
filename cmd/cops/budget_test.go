@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -15,45 +16,79 @@ import (
 // module) is a decision made in the open: the bound moves in the same pull
 // request, with the new measurement and the reason in its text.
 const (
-	// startBudget bounds the median time of cops version, from start to
-	// exit. 20 runs of a release build on an Apple silicon Mac took 12 to
-	// 19 ms, median 15 ms; the rest is room for slower CI machines, Windows
-	// above all, that run the other tests at the same time.
-	startBudget = 300 * time.Millisecond
+	// startBudget bounds what cops version takes from start to exit beyond a
+	// Go program that does nothing, both timed in turns on the same machine:
+	// the median of the differences. So it holds cops, and not how busy the
+	// machine is: a bound of 300 ms on the time itself failed once on a busy
+	// Windows runner, at 225 to 446 ms. 20 runs of a release build on an Apple
+	// silicon Mac took 12 to 19 ms in all, median 15 ms.
+	startBudget = 150 * time.Millisecond
 	// archiveBudget bounds the bytes of each release archive: 6 MiB. The
 	// five archives of make dist were 3.5 to 4.0 MB when it was set.
 	archiveBudget = 6 << 20
 )
 
-// startRuns is how many times cops version runs after one run to warm up
-// (a first run of a new binary also waits for the disk and, on Windows,
-// for the virus scanner). The median of these is held to startBudget, so
-// one slow run on a busy CI machine does not fail the test.
-const startRuns = 9
+// startRuns is how many times each program runs after one run to warm up (a
+// first run of a new binary also waits for the disk and, on Windows, for the
+// virus scanner). The median is held to startBudget, so one slow run on a busy
+// CI machine does not fail the test.
+const startRuns = 15
 
 // A heavy start costs every command, also each call an agent makes. This
-// builds cops as the release does and holds the median of its runs of
-// cops version to startBudget.
+// builds cops as the release does, and holds what its start costs beyond an
+// empty program to startBudget.
 func TestVersionStartsWithinBudget(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds cops")
 	}
-	bin := buildCops(t, "-s -w -buildid= -X main.version=v0.0.0")
-	if err := exec.Command(bin, "version").Run(); err != nil {
-		t.Fatalf("cops version: %v", err)
-	}
-	took := make([]time.Duration, startRuns)
-	for i := range took {
+	const ldflags = "-s -w -buildid="
+	bin := buildCops(t, ldflags+" -X main.version=v0.0.0")
+	empty := buildEmpty(t, ldflags)
+	run := func(name string, args ...string) time.Duration {
 		start := time.Now()
-		if err := exec.Command(bin, "version").Run(); err != nil {
-			t.Fatalf("cops version: %v", err)
+		if err := exec.Command(name, args...).Run(); err != nil {
+			t.Fatalf("%s %v: %v", filepath.Base(name), args, err)
 		}
-		took[i] = time.Since(start)
+		return time.Since(start)
 	}
-	slices.Sort(took)
-	if median := took[len(took)/2]; median > startBudget {
-		t.Fatalf("cops version took %v (median of %v), want at most %v", median, took, startBudget)
+	run(bin, "version")
+	run(empty)
+	beyond := make([]time.Duration, startRuns)
+	for i := range beyond {
+		// the order changes each time, so a machine that slows down or
+		// speeds up in between favours neither
+		if i%2 == 0 {
+			e := run(empty)
+			beyond[i] = run(bin, "version") - e
+		} else {
+			c := run(bin, "version")
+			beyond[i] = c - run(empty)
+		}
 	}
+	slices.Sort(beyond)
+	median := beyond[len(beyond)/2]
+	t.Logf("cops version takes %v longer than an empty program (median of %v)", median, beyond)
+	if median > startBudget {
+		t.Fatalf("cops version takes %v longer than an empty program (median of %v), want at most %v", median, beyond, startBudget)
+	}
+}
+
+// buildEmpty builds a Go program that does nothing.
+func buildEmpty(t *testing.T, ldflags string) string {
+	t.Helper()
+	dir := t.TempDir()
+	src := filepath.Join(dir, "main.go")
+	if err := os.WriteFile(src, []byte("package main\n\nfunc main() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "empty")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	if b, err := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", bin, src).CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, b)
+	}
+	return bin
 }
 
 // Every release archive stays under archiveBudget. COPS_DIST names the
