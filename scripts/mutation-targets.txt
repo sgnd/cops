@@ -1,0 +1,28 @@
+# The guard files that scripts/mutation.sh changes, and the tests that must
+# notice each change. One line for each file and package:
+#   file|package|tests to run (a go test -run pattern; . is every test)
+# The lines of one file run in this order until a test fails.
+
+# the saved permissions
+internal/grant/grant.go|internal/grant|.
+internal/grant/grant.go|internal/cli|^Test(Active|AgentCannot|Person|Grant)
+internal/grant/lock_unix.go|internal/grant|.
+
+# the addresses a check may reach
+internal/egress/egress.go|internal/egress|.
+
+# the pace and the number of requests
+internal/ratebudget/levels.go|internal/ratebudget|.
+internal/ratebudget/ratebudget.go|internal/ratebudget|.
+
+# what needs a person
+internal/cli/red.go|internal/cli|^Test(Red|Active|AgentCannot|AnAgent|Person|Grant|UnknownMode|ParseHost|CheckUsageErrors|FlagErrors|ErrorCodes|SkipNames)
+internal/cli/red_grant.go|internal/cli|^Test(Red|Active|AgentCannot|AnAgent|Person|Grant|UnknownMode|ParseHost|CheckUsageErrors|FlagErrors|ErrorCodes|SkipNames)
+internal/cli/red_discover.go|internal/cli|^Test(Red|Active|AgentCannot|AnAgent|Person|Grant|UnknownMode|ParseHost|CheckUsageErrors|FlagErrors|ErrorCodes|SkipNames)
+
+# what passes the gate
+internal/gate/gate.go|internal/gate|.
+
+# the templates that are refused
+internal/engine/template/keys.go|internal/engine/template|.
+internal/engine/template/template.go|internal/engine/template|.
