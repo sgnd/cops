@@ -317,6 +317,55 @@ func TestGoAdvisoriesThatNameAPackage(t *testing.T) {
 	}
 }
 
+// A range without an end that names a path below a module is not reported: no
+// upgrade clears it, and the path may be another module. It is counted. When
+// the advisory says where the known affected versions end, that is the end.
+func TestGoPackagePathWithoutAnEnd(t *testing.T) {
+	const mod = "example.invalid/fake/otel"
+	about := func(id, name, events, known string) string {
+		return `{"id": "` + id + `", "affected": [{"package": {"ecosystem": "Go", "name": "` + name + `"},
+		  "ranges": [{"type": "ECOSYSTEM", "events": [` + events + `]}], "database_specific": {` + known + `"source": "x"}}]}`
+	}
+	const (
+		below   = mod + "/exporters/otlp/otlpmetric"
+		endless = `{"introduced": "0.21.0"}`
+		two     = `{"introduced": "0"}, {"fixed": "0.5.0"}, {"introduced": "0.21.0"}`
+		before  = `"last_known_affected_version_range": "< 0.26.0", `
+		upTo    = `"last_known_affected_version_range": "<= 0.26.0", `
+	)
+	for _, c := range []struct {
+		name, version, advisory string
+		findings, noEnd         int
+	}{
+		{"no end", "v1.48.0", about("GHSA-a", below, endless, ""), 0, 1},
+		{"no end, before it begins", "v0.20.0", about("GHSA-a", below, endless, ""), 0, 0},
+		{"no end, the module itself", "v1.48.0", about("GHSA-a", mod, endless, ""), 1, 0},
+		{"an end known, after it", "v1.48.0", about("GHSA-a", below, endless, before), 0, 0},
+		{"an end known, at it", "v0.26.0", about("GHSA-a", below, endless, before), 0, 0},
+		{"an end known, below it", "v0.25.0", about("GHSA-a", below, endless, before), 1, 0},
+		{"a last version, at it", "v0.26.0", about("GHSA-a", below, endless, upTo), 1, 0},
+		{"a last version, after it", "v0.26.1", about("GHSA-a", below, endless, upTo), 0, 0},
+		{"an end known before it begins", "v1.48.0", about("GHSA-a", below, endless, `"last_known_affected_version_range": "< 0.1.0", `), 0, 1},
+		{"an end in another form", "v1.48.0", about("GHSA-a", below, endless, `"last_known_affected_version_range": "about 0.26", `), 0, 1},
+		{"two parts, in the closed one", "v0.4.0", about("GHSA-a", below, two, ""), 1, 0},
+		{"two parts, in the open one", "v0.22.0", about("GHSA-a", below, two, ""), 0, 1},
+		{"two parts, between them", "v0.6.0", about("GHSA-a", below, two, ""), 0, 0},
+		{"a module further down, no end", "v1.48.0", about("GHSA-a", mod+"/client/v3", endless, ""), 0, 1},
+	} {
+		root, pack := t.TempDir(), t.TempDir()
+		write(t, root, "go.mod", "module example.invalid/fake/app\n\ngo 1.22\n\nrequire "+mod+" "+c.version+"\n")
+		write(t, pack, "a.json", c.advisory)
+		fs, sum := scan(t, New(Config{Pack: pack}), root)
+		if len(fs) != c.findings || sum.NoEnd != c.noEnd || sum.Unreadable != 0 {
+			t.Errorf("%s: %d findings, %+v; want %d and no_end %d", c.name, len(fs), sum, c.findings, c.noEnd)
+		}
+		// The end of what is known is no fix.
+		if len(fs) == 1 && c.version != "v0.4.0" && fs[0].Fix != "no fixed version is listed in the advisory data" {
+			t.Errorf("%s: fix %q", c.name, fs[0].Fix)
+		}
+	}
+}
+
 // A file of the advisories of one ecosystem names it in at least half of its
 // entries. A withdrawn entry names nothing and does not count.
 func TestAFileMostlyAboutAnotherEcosystemIsRefused(t *testing.T) {

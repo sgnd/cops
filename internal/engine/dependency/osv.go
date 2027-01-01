@@ -49,9 +49,10 @@ type osvAffected struct {
 		Ecosystem string `json:"ecosystem"`
 		Name      string `json:"name"`
 	} `json:"package"`
-	Ranges   []osvRange    `json:"ranges"`
-	Versions []string      `json:"versions"`
-	Severity []osvSeverity `json:"severity"`
+	Ranges   []osvRange      `json:"ranges"`
+	Versions []string        `json:"versions"`
+	Severity []osvSeverity   `json:"severity"`
+	Specific json.RawMessage `json:"database_specific"`
 }
 
 type osvRange struct {
@@ -77,9 +78,11 @@ type affected struct {
 	ecosystem, name string
 	ranges          [][]event
 	versions        []version
-	broken          bool // a range or a version of it does not parse, and is not in the two above
-	below           bool // made by loader.place: the data names a package of this module
-	unclear         bool // the same, and the path may as well be a module of its own
+	broken          bool   // a range or a version of it does not parse, and is not in the two above
+	below           bool   // made by loader.place: the data names a package of this module
+	unclear         bool   // the same, and the path may as well be a module of its own
+	endless         bool   // the same, of ranges that have no end (split)
+	last            *event // where GitHub says the known affected versions end, when it says so
 }
 
 type eventKind int
@@ -88,6 +91,7 @@ type eventKind int
 const (
 	introduced eventKind = iota
 	fixed
+	notKnown // the first version not known to be affected; it is no fix
 	lastAffected
 )
 
@@ -143,6 +147,9 @@ func parseAdvisory(src []byte) (*advisory, error) {
 			return nil, errAdvisory
 		}
 		af := affected{ecosystem: eco, name: normalizeName(eco, fa.Package.Name)}
+		if eco == ecosystemGo {
+			af.last = lastKnown(eco, fa.Specific)
+		}
 		for _, r := range fa.Ranges {
 			if r.Type == "GIT" {
 				continue // the same in commits
@@ -226,10 +233,63 @@ func parseEvents(eco string, in []map[string]string) ([]event, error) {
 			evs = append(evs, event{kind, v, text})
 		}
 	}
+	sortEvents(evs)
+	return evs, nil
+}
+
+func sortEvents(evs []event) {
 	slices.SortStableFunc(evs, func(a, b event) int {
 		return cmp.Or(compareVersion(a.v, b.v), cmp.Compare(a.kind, b.kind))
 	})
-	return evs, nil
+}
+
+// lastKnown reads where GitHub says the known affected versions of an entry
+// end, "< 1.2.3" or "<= 1.2.3", which it gives beside a range without an end. It
+// is nil when there is none, or in another form.
+func lastKnown(eco string, specific json.RawMessage) *event {
+	var db struct {
+		Range string `json:"last_known_affected_version_range"`
+	}
+	if json.Unmarshal(specific, &db) != nil {
+		return nil
+	}
+	kind := lastAffected
+	text, ok := strings.CutPrefix(db.Range, "<=")
+	if !ok {
+		kind = notKnown
+		if text, ok = strings.CutPrefix(db.Range, "<"); !ok {
+			return nil
+		}
+	}
+	v, text, err := parseLooseIn(eco, strings.TrimSpace(text), kind == lastAffected)
+	if err != nil || v.zero {
+		return nil
+	}
+	return &event{kind, v, text}
+}
+
+// split gives the ranges of an entry without the part that has no end, and
+// that part by itself. A range without an end ends where GitHub says the
+// known affected versions do, when it says so.
+func (af affected) split() (closed, open [][]event) {
+	for _, evs := range af.ranges {
+		evs = slices.Clone(evs)
+		if af.last != nil && evs[len(evs)-1].kind == introduced { // a range has an event
+			evs = append(evs, *af.last)
+			sortEvents(evs)
+		}
+		n := len(evs)
+		for n > 0 && evs[n-1].kind == introduced {
+			n--
+		}
+		if n > 0 {
+			closed = append(closed, evs[:n])
+		}
+		if n < len(evs) {
+			open = append(open, evs[n:])
+		}
+	}
+	return closed, open
 }
 
 // severityOf is the highest base score of the CVSS 3 vectors of the
@@ -286,7 +346,7 @@ func (af affected) affects(v version) (bool, string) {
 				if c >= 0 {
 					in = true
 				}
-			case fixed:
+			case fixed, notKnown:
 				if c >= 0 {
 					in = false
 				}

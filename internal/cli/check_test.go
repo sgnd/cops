@@ -949,3 +949,17 @@ func TestGoThatIsNotCheckedIsSaid(t *testing.T) {
 		t.Errorf("note = %q", got)
 	}
 }
+
+// An advisory that was left out because it has no end is told in a note, and
+// does not fail the gate.
+func TestAnAdvisoryWithoutAnEndIsSaid(t *testing.T) {
+	root := tree(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.22\n\nrequire example.com/x v0.9.0\n"})
+	data := tree(t, map[string]string{"a.json": `{"id":"GHSA-1","affected":[{"package":{"ecosystem":"Go","name":"example.com/x/pkg"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"}]}]}]}`})
+	code, a, stdout := check(t, "blue", "check", root, "--only", "dependency", "--advisories", data)
+	if code != out.ExitOK || !a.Gate.Passed || len(a.Findings) != 0 || !strings.Contains(stdout, `"no_end":1`) || !strings.Contains(stdout, "dependency: 1 advisory names a path below a Go module used here") {
+		t.Errorf("exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+	if got := noEndNote(2); !strings.Contains(got, "2 advisories name a path") {
+		t.Errorf("note = %q", got)
+	}
+}

@@ -178,16 +178,21 @@ var goReleaseRe = regexp.MustCompile(`^([1-9][0-9]*\.(?:0|[1-9][0-9]*))(\.(?:0|[
 
 // goRelease is a Go version as a semantic version, which is how the Go
 // database writes it: 1.22rc1 is 1.22.0-rc.1. named says whether it names a
-// release. "1.22" does not, it is the language: in Go's own order it comes
-// before every release of 1.22, and is 1.22.0-0 here. ver is "" for what is no
+// release. From Go 1.21 on "1.22" does not, it is the language: in Go's own
+// order it comes before every release of 1.22, and is 1.22.0-0 here. Before,
+// "1.20" is the first release of 1.20. ver is "" for what is no
 // version of Go's, such as one with the suffix of a changed toolchain.
 func goRelease(s string) (ver string, named bool) {
 	m := goReleaseRe.FindStringSubmatch(s)
 	if m == nil {
 		return "", false
 	}
-	named = m[2] != "" || m[3] != ""
 	ver = m[1] + cmp.Or(m[2], ".0")
+	v, err := parseVersion(ver)
+	if err != nil {
+		return "", false // too long
+	}
+	named = m[2] != "" || m[3] != "" || compareVersion(v, mustParse("1.21.0")) < 0
 	switch {
 	case m[3] != "":
 		ver += "-" + m[3] + "." + m[4]
@@ -200,9 +205,11 @@ func goRelease(s string) (ver string, named bool) {
 	return ver, named
 }
 
-// goLowest is the lowest Go release a go.mod file lets the go command build
-// the module with: the later of its go line and its toolchain line. An older
-// go command fetches that release, and a newer one is used as it is. It is
+// goLowest is the lowest Go release the go command builds the module with by
+// what go.mod says: the later of its go line and its toolchain line. An older
+// go command fetches that release, and a newer one is used as it is. Only the
+// go line is enforced: with GOTOOLCHAIN=local, which is not in the file, the
+// toolchain line is ignored, and a build may use an older Go than this. It is
 // false when the file names no release.
 func goLowest(mf goModFile) (string, bool) {
 	ver, named := goRelease(mf.goLine)

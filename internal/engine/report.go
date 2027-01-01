@@ -109,7 +109,8 @@ var leftOut = []Count{CountTooLarge, CountCapped, CountUnreadable, CountUnsuppor
 // The interpreter links of a Python virtual environment (venv_links) do
 // not: they point to the Python of the machine. Nor does a go.mod file that
 // names no Go release (go_unknown): most name none, and a note says that Go
-// itself was not checked.
+// itself was not checked. Nor does an advisory that was left out because it
+// has no end and may be about another module (no_end): no upgrade clears it.
 func (r Report) Incomplete() []finding.Kind {
 	ks := []finding.Kind{}
 	for _, k := range r.Kinds {

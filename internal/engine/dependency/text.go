@@ -65,17 +65,6 @@ var (
 	cveRe        = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,19}$`)
 )
 
-// goFixText is the fix of a finding about Go itself. It says what is known:
-// go.mod names the lowest Go a build may use, not the one it does use.
-func goFixText(version, fixed string) string {
-	allows := "go.mod lets a build use Go " + version
-	if fixed == "" {
-		return allows + "; no fixed version is listed in the advisory data"
-	}
-	fixed, _, _ = strings.Cut(strings.TrimPrefix(fixed, "v"), "-") // 1.27.0-rc.3 is no version of a go line
-	return "raise the go line or the toolchain line of go.mod to " + fixed + " or later; " + allows + ", and a build with a newer Go may have the fix already"
-}
-
 // fixText is the fix of a finding: the lowest fixed version the data
 // gives, which has passed parseVersion, so it holds only ASCII letters,
 // digits, '.', '-' and '+'. A Go version is written with its "v".

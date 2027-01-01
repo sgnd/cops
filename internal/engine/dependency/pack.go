@@ -27,6 +27,7 @@ type pack struct {
 	epss   map[string]float64     // the score of each CVE of index that has one
 
 	unclear map[string]bool // advisories that may cover a package read, and the engine cannot tell (affected.unclear)
+	endless map[string]bool // the same, left out because their range has no end (affected.endless)
 }
 
 func key(ecosystem, name string) string { return ecosystem + "\x00" + name }
@@ -40,7 +41,7 @@ func (e *Engine) load(ctx context.Context, pkgs []Package, goMods map[string]boo
 		want[key(p.Ecosystem, p.Name)] = true
 	}
 	l := loader{ctx: ctx, max: e.maxAdv, want: want, goMods: goMods, ecos: e.ecos, sum: sum,
-		pack: &pack{index: map[string][]*advisory{}, perEco: map[string]int{}, unclear: map[string]bool{}}}
+		pack: &pack{index: map[string][]*advisory{}, perEco: map[string]int{}, unclear: map[string]bool{}, endless: map[string]bool{}}}
 	if err := l.folder(e.pack); err != nil {
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, cerr
@@ -293,6 +294,11 @@ func (l *loader) belowWanted(name string) bool {
 // versions of its own. So a finding by such an entry has a lower confidence,
 // and one is only counted where it is more likely so: a path with a major
 // version further down (client/v3), and malware, which is a whole module.
+//
+// A range without an end would blame every later version of the wanted module,
+// with no upgrade to clear it. Such a range is left out, unless the advisory
+// says where the known affected versions end; what is left out is counted
+// (Summary.NoEnd). Malware is not: all of its versions are meant.
 func (l *loader) place() {
 	for _, b := range l.below {
 		af := b.a.affected[b.at]
@@ -310,6 +316,13 @@ func (l *loader) place() {
 		}
 		af.name, af.below = m, true
 		af.unclear = b.a.malware || slices.ContainsFunc(rest, goMajorRe.MatchString)
+		if !b.a.malware {
+			closed, open := af.split()
+			if len(open) > 0 {
+				b.a.affected = append(b.a.affected, affected{ecosystem: af.ecosystem, name: m, ranges: open, below: true, endless: true})
+			}
+			af.ranges = closed
+		}
 		b.a.affected = append(b.a.affected, af)
 		if af.broken && !b.a.counted {
 			b.a.counted = true

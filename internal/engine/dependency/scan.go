@@ -192,11 +192,19 @@ func (e *Engine) scan(ctx context.Context, root string) (_ []finding.Finding, _ 
 		if err := ctx.Err(); err != nil {
 			return nil, Summary{}, "", err
 		}
-		if err := p.match(pkg, &set); err != nil {
+		match := p.match
+		switch {
+		case pkg.Ecosystem == ecosystemGo && pkg.Name == goStdlib:
+			match = p.matchGo // for both packages of Go itself
+		case pkg.Ecosystem == ecosystemGo && pkg.Name == goToolchain:
+			continue
+		}
+		if err := match(pkg, &set); err != nil {
 			return nil, Summary{}, "", err
 		}
 	}
 	sum.Unreadable += len(p.unclear)
+	sum.NoEnd = len(p.endless)
 	return set.List(), sum, "", nil
 }
 
@@ -209,20 +217,45 @@ type hit struct {
 
 // match adds a finding for each advisory that covers pkg.
 func (p *pack) match(pkg Package, set *finding.Set) error {
+	hits, err := p.hits(pkg)
+	if err != nil {
+		return err
+	}
+	for _, h := range hits {
+		f, err := p.newFinding(pkg, h.a, h.fix)
+		if err != nil {
+			return err
+		}
+		if h.below {
+			f.Confidence = finding.ConfidenceMedium
+		}
+		if err := set.Add(f); err != nil {
+			return errMerge
+		}
+	}
+	return nil
+}
+
+// hits are the advisories that cover pkg, without those another one tells.
+func (p *pack) hits(pkg Package) ([]hit, error) {
 	v, err := parseVersionIn(pkg.Ecosystem, pkg.Version)
 	if err != nil {
-		return errRead // the readers have checked it; this does not happen
+		return nil, errRead // the readers have checked it; this does not happen
 	}
-	var hits []hit
+	var all []hit
 	for _, a := range p.index[key(pkg.Ecosystem, pkg.Name)] {
 		h := hit{a: a, below: true}
-		covers, unclear := false, false
+		covers, unclear, endless := false, false, false
 		for _, af := range a.affected {
 			if af.ecosystem != pkg.Ecosystem || af.name != pkg.Name {
 				continue
 			}
 			in, f := af.affects(v)
-			if in && af.unclear {
+			switch {
+			case in && af.endless:
+				endless = true
+				continue
+			case in && af.unclear:
 				unclear = true
 				continue
 			}
@@ -232,34 +265,26 @@ func (p *pack) match(pkg Package, set *finding.Set) error {
 				h.fix = f
 			}
 		}
-		if covers {
-			hits = append(hits, h)
-		} else if unclear {
+		switch {
+		case covers:
+			all = append(all, h)
+		case unclear:
 			p.unclear[a.id] = true
+		case endless:
+			p.endless[a.id] = true
 		}
 	}
-	for _, h := range hits {
-		if slices.ContainsFunc(hits, func(o hit) bool { return told(h.a, o.a) }) {
+	var out []hit
+	for _, h := range all {
+		if slices.ContainsFunc(all, func(o hit) bool { return told(h.a, o.a) }) {
 			continue
-		}
-		f, err := p.newFinding(pkg, h.a, h.fix)
-		if err != nil {
-			return err
 		}
 		// Another entry that names the module itself, and is told by this one,
 		// makes it as sure.
-		if h.below && !slices.ContainsFunc(hits, func(o hit) bool { return !o.below && told(o.a, h.a) }) {
-			f.Confidence = finding.ConfidenceMedium
-		}
-		if pkg.Ecosystem == ecosystemGo && (pkg.Name == goStdlib || pkg.Name == goToolchain) {
-			f.Confidence = finding.ConfidenceLow // a build may use a newer Go
-			f.Fix = goFixText(pkg.Version, h.fix)
-		}
-		if err := set.Add(f); err != nil {
-			return errMerge
-		}
+		h.below = h.below && !slices.ContainsFunc(all, func(o hit) bool { return !o.below && told(o.a, h.a) })
+		out = append(out, h)
 	}
-	return nil
+	return out, nil
 }
 
 // told says whether GitHub's advisory o tells the same as a, so that a need

@@ -17,9 +17,11 @@
 //     build does not use can only add a finding, never hide one.
 //     Go itself counts as two packages, the standard library and the
 //     toolchain, at the later of the go line and the toolchain line. That is
-//     the lowest Go a build may use, and a machine may have a newer one, so a
-//     finding says no more than that and has confidence low. A go line
-//     without a third number (1.22) names no release: with no toolchain line
+//     the lowest Go a build uses by what the file says: a machine may have a
+//     newer one, and GOTOOLCHAIN=local ignores the toolchain line. Everything
+//     known of that release is one finding (gorelease.go), of confidence low.
+//     A go line without a third number (1.22), from Go 1.21 on, names no
+//     release: with no toolchain line
 //     Go itself is not checked, and the file is counted (go_unknown). An
 //     advisory that begins with a later Go than the file names is not
 //     reported.
@@ -154,7 +156,8 @@
 // path the package is below; the finding has confidence medium. A path the
 // lockfiles or the Go database know as a module, or that goes on with another
 // major version (/v2), is not taken for a package. Where the path may as well
-// be a module, the advisory counts as unreadable instead (loader.place). In a range, introduced "0" is the lowest
+// be a module, the advisory counts as unreadable instead (loader.place), and a
+// range without an end is left out and counted (no_end). In a range, introduced "0" is the lowest
 // version, fixed is exclusive and last_affected inclusive.
 //
 // A finding's severity is the highest CVSS 3 base score of the advisory,
@@ -316,6 +319,7 @@ type Summary struct {
 	Unreadable  int `json:"unreadable"`   // advisories that did not parse and are, or may be, about a package read
 	Unsupported int `json:"unsupported"`  // manifests and lockfiles not read yet
 	Unresolved  int `json:"unresolved"`   // dependencies named without a version cops can tell, so not matched
+	NoEnd       int `json:"no_end"`       // advisories that name a package below a module read, left out as their range has no end
 	GoUnknown   int `json:"go_unknown"`   // go.mod files that name no Go release, so Go itself was not checked for them
 }
 
@@ -326,7 +330,7 @@ func (s Summary) counts() map[engine.Count]int {
 		engine.CountNotRegular: s.NotRegular, engine.CountPackages: s.Packages,
 		engine.CountNotRegistry: s.NotRegistry, engine.CountAdvisories: s.Advisories,
 		engine.CountUnreadable: s.Unreadable, engine.CountUnsupported: s.Unsupported,
-		engine.CountUnresolved: s.Unresolved, engine.CountGoUnknown: s.GoUnknown,
+		engine.CountUnresolved: s.Unresolved, engine.CountGoUnknown: s.GoUnknown, engine.CountNoEnd: s.NoEnd,
 	}
 	out := map[engine.Count]int{}
 	for c, n := range all {
