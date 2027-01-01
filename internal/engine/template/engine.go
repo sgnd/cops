@@ -177,8 +177,9 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 	if r.stopped == "" {
 		r.stopped = engine.StopOf(ctx.Err()) // the last request may have been cut short
 	}
-	// Every page was a refusal: no http template saw the application.
-	if r.stopped == "" && r.pages > 0 && r.counts[engine.CountRefused] == r.pages {
+	// Every page was a refusal that answered no template: none saw the
+	// application.
+	if r.stopped == "" && r.pages > 0 && r.blocked == r.pages {
 		r.stopped = engine.StopRefused
 	}
 	return engine.Result{Findings: r.findings(), Counts: r.counts, Stopped: r.stopped}, nil
@@ -198,6 +199,7 @@ type run struct {
 	eng     *Engine
 	budget  acquirer
 	pages   int         // how many http requests got an answer
+	blocked int         // of those, how many got a refusal that is no answer to the template
 	stopped engine.Stop // why the budget refused a request: no more requests this run
 	found   map[string]*finding.Finding
 	counts  map[engine.Count]int
@@ -308,7 +310,11 @@ func (r *run) runHTTP(t *Template, req *HTTPRequest, v vars) error {
 		if reply.Refused(resp.Status) {
 			r.counts[engine.CountRefused]++
 		}
-		switch judge(req.MatchersCondition, req.Matchers, resp) {
+		v := judge(req.MatchersCondition, req.Matchers, resp)
+		if reply.Refused(resp.Status) && v != yes && !answersStatus(req.Matchers, resp.Status) {
+			r.blocked++
+		}
+		switch v {
 		case unsure:
 			// Nothing in the part that was read, and the rest was not, or
 			// the body is compressed.
@@ -325,6 +331,14 @@ func (r *run) runHTTP(t *Template, req *HTTPRequest, v vars) error {
 		}
 	}
 	return nil
+}
+
+// answersStatus reports whether a refusal with this status is an answer to a
+// request with these matchers. One that reads the status asks whether a door is
+// open, and 401 or 403 says that it is closed. A 429 or a 5xx says neither.
+func answersStatus(ms []Matcher, status int) bool {
+	return (status == http.StatusUnauthorized || status == http.StatusForbidden) &&
+		slices.ContainsFunc(ms, func(m Matcher) bool { return m.Type == "status" })
 }
 
 // sendHTTP opens one guarded TLS connection to the resolved address, sends

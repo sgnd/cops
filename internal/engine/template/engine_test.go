@@ -442,30 +442,41 @@ func TestACutBodyIsNoCleanAnswer(t *testing.T) {
 	}
 }
 
-// A run in which every page was a refusal tested nothing. What a template
-// found in such a page is kept. One page of the application is a test, and the
-// refusals beside it are counted.
+// A run in which every page was a refusal tested nothing, unless the refusal
+// answers the template: it matched, or it is a 401 or 403 and the template reads
+// the status. Every refusal is counted.
 func TestARunThatIsRefusedByEveryPage(t *testing.T) {
-	const tmpl = "id: two\ninfo:\n  name: two\n  severity: info\nhttp:\n  - path:\n      - \"{{BaseURL}}/a\"\n      - \"{{BaseURL}}/b\"\n    matchers:\n      - type: status\n        status:\n          - 401\n"
+	const (
+		open   = "      - type: status\n        status:\n          - 200\n"
+		closed = "      - type: status\n        status:\n          - 401\n"
+		absent = "      - type: word\n        words:\n          - \"admin panel\"\n"
+		there  = "      - type: word\n        words:\n          - \"page of\"\n"
+	)
 	for _, tt := range []struct {
-		name    string
-		a, b    int // the status of each page
-		refused int
-		found   bool
-		stopped engine.Stop
+		name, matcher string
+		a, b          int // the status of each page
+		refused       int
+		found         bool
+		stopped       engine.Stop
 	}{
-		{"none", 200, 404, 0, false, ""},
-		{"one", 200, 403, 1, false, ""},
-		{"all", 429, 503, 2, false, engine.StopRefused},
-		{"all, with a match", 401, 403, 2, true, engine.StopRefused},
+		{"none", absent, 200, 404, 0, false, ""},
+		{"one", absent, 200, 403, 1, false, ""},
+		{"all, by a sign-in and a filter", absent, 401, 403, 2, false, engine.StopRefused},
+		{"all, by a limit and an error", open, 429, 503, 2, false, engine.StopRefused},
+		{"a closed door, for a template that asks whether it is open", open, 401, 403, 2, false, ""},
+		{"one closed door beside a limit", open, 403, 429, 2, false, ""},
+		{"a match on a status", closed, 401, 503, 2, true, ""},
+		{"a match on a word", there, 503, 503, 2, true, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			tmpl := "id: two\ninfo:\n  name: two\n  severity: info\nhttp:\n  - path:\n      - \"{{BaseURL}}/a\"\n      - \"{{BaseURL}}/b\"\n    matchers:\n" + tt.matcher
 			port, _ := serveTLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				status := tt.b
 				if r.URL.Path == "/a" {
-					w.WriteHeader(tt.a)
-					return
+					status = tt.a
 				}
-				w.WriteHeader(tt.b)
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte("page of the host"))
 			}))
 			res := runOn(t, New(Config{OnlyLoopback: true, Templates: []*Template{mustParse(t, tmpl)}}), port, "127.0.0.1")
 			if res.Counts[engine.CountRefused] != tt.refused || res.Stopped != tt.stopped || (hasRule(res, "two") != nil) != tt.found {
