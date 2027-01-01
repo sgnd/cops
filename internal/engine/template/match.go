@@ -95,7 +95,7 @@ type response struct {
 	Status int
 	Header []byte
 	Body   []byte
-	Cut    reply.Cut // whether an http body is whole
+	Cut    reply.Cut // whether an http body is whole and can be read
 }
 
 // part returns the bytes of the named part of the response. A template with a
@@ -149,8 +149,8 @@ func judge(cond string, ms []Matcher, r response) verdict {
 }
 
 // match says whether one matcher holds for the response. A negative matcher
-// inverts the result. In a body that was cut, a hit is a hit, and no hit is
-// unsure; its size is not known at all.
+// inverts the result. In a body that was cut or is compressed, a hit is a hit,
+// and no hit is unsure; its size is not known at all.
 func (m Matcher) match(r response) verdict {
 	ok := m.hit(r)
 	if r.Cut != reply.Whole && m.Type != "status" && m.Part != "header" && (!ok || m.Type == "size") {

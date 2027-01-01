@@ -177,7 +177,15 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 	if r.stopped == "" {
 		r.stopped = engine.StopOf(ctx.Err()) // the last request may have been cut short
 	}
-	return engine.Result{Findings: r.findings(), Counts: r.counts, Stopped: r.stopped}, nil
+	// Every page was a refusal that answered no template: none saw the
+	// application. With 403 pages that may be answers, the report decides.
+	forbidden := false
+	if r.stopped == "" && r.pages > 0 && r.blocked+r.forbidden == r.pages {
+		if forbidden = r.forbidden > 0; !forbidden {
+			r.stopped = engine.StopRefused
+		}
+	}
+	return engine.Result{Findings: r.findings(), Counts: r.counts, Stopped: r.stopped, Forbidden: forbidden}, nil
 }
 
 // run holds one Run against one host. The shared budget (internal/ratebudget)
@@ -193,9 +201,14 @@ type run struct {
 	scheme  string
 	eng     *Engine
 	budget  acquirer
-	stopped engine.Stop // why the budget refused a request: no more requests this run
-	found   map[string]*finding.Finding
-	counts  map[engine.Count]int
+	pages   int // how many http requests got an answer
+	blocked int // of those, how many got a refusal that is no answer to the template
+	// forbidden is how many got a 403 that is an answer only when the
+	// application was seen elsewhere in the run.
+	forbidden int
+	stopped   engine.Stop // why the budget refused a request: no more requests this run
+	found     map[string]*finding.Finding
+	counts    map[engine.Count]int
 }
 
 func (r *run) findings() []finding.Finding {
@@ -299,12 +312,31 @@ func (r *run) runHTTP(t *Template, req *HTTPRequest, v vars) error {
 			r.counts[engine.CountNotSeen]++
 			continue
 		}
-		switch judge(req.MatchersCondition, req.Matchers, resp) {
+		r.pages++
+		if reply.Refused(resp.Status) {
+			r.counts[engine.CountRefused]++
+		}
+		said := judge(req.MatchersCondition, req.Matchers, resp)
+		if reply.Refused(resp.Status) {
+			answers := said == yes || answersStatus(req.Matchers, resp.Status)
+			switch {
+			case !answers:
+				r.blocked++
+			case resp.Status == http.StatusForbidden:
+				r.forbidden++ // a filter in front of the site answers so too
+			}
+		}
+		switch said {
 		case unsure:
-			// Nothing in the part that was read, and the rest was not.
-			if resp.Cut == reply.TooLong {
+			// Nothing in the part that was read, and the rest was not, or
+			// the body is compressed.
+			switch resp.Cut {
+			case reply.TooLong:
 				r.counts[engine.CountCut]++
-			} else {
+			case reply.Compressed:
+				r.counts[engine.CountCompressed]++
+				r.counts[engine.CountNotSeen]++
+			default:
 				r.counts[engine.CountNotSeen]++
 			}
 		case yes:
@@ -315,6 +347,14 @@ func (r *run) runHTTP(t *Template, req *HTTPRequest, v vars) error {
 		}
 	}
 	return nil
+}
+
+// answersStatus reports whether a refusal with this status is an answer to a
+// request with these matchers. One that reads the status asks whether a door is
+// open, and 401 or 403 says that it is closed. A 429 or a 5xx says neither.
+func answersStatus(ms []Matcher, status int) bool {
+	return (status == http.StatusUnauthorized || status == http.StatusForbidden) &&
+		slices.ContainsFunc(ms, func(m Matcher) bool { return m.Type == "status" })
 }
 
 // sendHTTP opens one guarded TLS connection to the resolved address, sends
@@ -345,6 +385,7 @@ func (r *run) sendHTTP(ctx context.Context, req *HTTPRequest, path, host string,
 		return response{}, false
 	}
 	httpReq.Header.Set("User-Agent", "cops")
+	httpReq.Header.Set("Accept-Encoding", "identity") // without it a server may compress
 	for k, val := range req.Headers {
 		if iv, ok := interpolate(val, v); ok {
 			httpReq.Header.Set(k, iv)

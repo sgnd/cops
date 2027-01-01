@@ -123,6 +123,32 @@ func TestStopNotesNameTheLimit(t *testing.T) {
 	}
 }
 
+// A run that every page refused is not complete for the web kind alone: the
+// note does not name the kinds beside it.
+func TestTheRefusalNoteNamesTheWebKindAlone(t *testing.T) {
+	kind := func(k finding.Kind, name string, s engine.Stop) engine.KindReport {
+		return engine.KindReport{Kind: k, Status: engine.StatusOK, Engines: []engine.EngineReport{
+			{Name: name, Status: engine.StatusOK, Stopped: s, Counts: map[engine.Count]int{engine.CountRequests: 3, engine.CountRefused: 2}}}}
+	}
+	for name, who := range map[string]string{"template": "the templates", "webactive": "the active checks"} {
+		got := countNotes([]engine.KindReport{kind(finding.KindWeb, name, engine.StopRefused), kind(finding.KindTLS, name, "")})
+		want := "web: not complete: every page that answered " + who + " was a refusal or an error (HTTP 401, 403, 429 or 5xx), so the application itself was not checked"
+		if !slices.Equal(got, []string{want}) {
+			t.Errorf("%s: %q, want only %q", name, got, want)
+		}
+	}
+}
+
+// Answers that were all compressed get the note that says so, and not the one
+// of answers that did not come.
+func TestCompressedAnswersHaveANoteOfTheirOwn(t *testing.T) {
+	got := countNotes([]engine.KindReport{{Kind: finding.KindWeb, Status: engine.StatusOK, Engines: []engine.EngineReport{
+		{Name: "template", Status: engine.StatusOK, Counts: map[engine.Count]int{engine.CountRequests: 2, engine.CountNotSeen: 2, engine.CountCompressed: 2}}}}})
+	if len(got) != 1 || !strings.HasPrefix(got[0], "web: not complete: 2 of 2 requests of the templates got a compressed answer") {
+		t.Errorf("notes = %q, want the one on compressed answers", got)
+	}
+}
+
 // Requests without a whole answer, answers too long to read and headers that
 // did not come each have a note of their own.
 func TestNotesOfWhatWasNotRead(t *testing.T) {
@@ -134,11 +160,16 @@ func TestNotesOfWhatWasNotRead(t *testing.T) {
 		counts map[engine.Count]int
 		want   string
 	}{
-		{"webactive", map[engine.Count]int{engine.CountRequests: 7, engine.CountNotSeen: 6}, "web: not complete: 6 of 7 requests of the active checks got no whole answer"},
+		{"webactive", map[engine.Count]int{engine.CountRequests: 7, engine.CountNotSeen: 6}, "web: not complete: 6 of 7 requests of the active checks got no whole answer, so what they ask was not checked"},
+		{"webactive", map[engine.Count]int{engine.CountRequests: 7, engine.CountNotSeen: 6, engine.CountCompressed: 4}, "web: not complete: 2 of 7 requests of the active checks got no whole answer, so what they ask was not checked\nweb: not complete: 4 of 7 requests of the active checks got a compressed answer, which Cops does not unpack, so what they ask was not checked; make the server honor the header Accept-Encoding: identity, which Cops sends, then run the check again"},
 		{"webactive", map[engine.Count]int{engine.CountRequests: 7, engine.CountCut: 6}, "web: cut 6 counts answers to the active checks that are longer than the 256 KiB"},
 		{"template", map[engine.Count]int{engine.CountRequests: 7, engine.CountCut: 1}, "web: cut 1 counts answers to the templates that are longer than the 1024 KiB"},
 		{"web", map[engine.Count]int{engine.CountRequests: 1, engine.CountNoAnswer: 1}, "web: no HTTPS was found on port 443"},
 		{"web", map[engine.Count]int{engine.CountRequests: 1, engine.CountUnreadable: 1}, "web: not complete: the host took the connection, but its response headers did not come"},
+		{"web", map[engine.Count]int{engine.CountRequests: 1, engine.CountRefused: 1}, "web: the page that answered is a refusal or an error (HTTP 401, 403, 429 or 5xx), so the result is about that page, not about the application"},
+		{"template", map[engine.Count]int{engine.CountRequests: 7, engine.CountRefused: 2}, "web: refused 2 counts pages that answered the templates with a refusal or an error (HTTP 401, 403, 429 or 5xx); the result there is about the page that refused, not about the application"},
+		{"web", map[engine.Count]int{engine.CountRequests: 3, engine.CountOldTLS: 1}, "tls: could not be judged: whether the host accepts an obsolete TLS version (1.1 or older), as that offer got no answer"},
+		{"web", map[engine.Count]int{engine.CountRequests: 3, engine.CountWeakCipher: 1}, "tls: could not be judged: whether the host accepts a weak TLS cipher, as that offer got no answer"},
 	} {
 		got := strings.Join(countNotes(kind(tt.name, tt.counts)), "\n")
 		if !strings.Contains(got, tt.want) || strings.Contains(got, "outside the permission") {

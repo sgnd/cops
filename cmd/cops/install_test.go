@@ -330,6 +330,7 @@ func TestInstallTakesNoCandidateAfterAnotherFailure(t *testing.T) {
 		{"no answer", "000 " + releases + "latest/download/" + name, "6", "failed (HTTP status 000;"},
 		{"a server error", "503 " + releases + "latest/download/" + name, "22", "failed (HTTP status 503;"},
 		{"a download that broke off", "200 https://files.example.invalid/x", "18", "failed (HTTP status 200;"},
+		{"a 404 of the host that serves the files", "404 https://files.example.invalid/x", "22", "failed (HTTP status 404;"},
 		{"a full release without the file", "404 " + releases + "download/v1.2.3/" + name, "22", "The newest release has no " + name},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -441,3 +441,101 @@ func TestACutBodyIsNoCleanAnswer(t *testing.T) {
 		})
 	}
 }
+
+// A run in which every page was a refusal tested nothing, unless the refusal
+// answers the template: it matched, or it is a 401 or 403 and the template reads
+// the status. When only a 403 answers, the engine hands that over, as it may be
+// a filter in front of the site. Every refusal is counted.
+func TestARunThatIsRefusedByEveryPage(t *testing.T) {
+	const (
+		open   = "      - type: status\n        status:\n          - 200\n"
+		closed = "      - type: status\n        status:\n          - 401\n"
+		absent = "      - type: word\n        words:\n          - \"admin panel\"\n"
+		there  = "      - type: word\n        words:\n          - \"page of\"\n"
+	)
+	for _, tt := range []struct {
+		name, matcher string
+		a, b          int // the status of each page
+		refused       int
+		found         bool
+		stopped       engine.Stop
+		forbidden     bool
+	}{
+		{"none", absent, 200, 404, 0, false, "", false},
+		{"one", absent, 200, 403, 1, false, "", false},
+		{"all, by a sign-in and a filter", absent, 401, 403, 2, false, engine.StopRefused, false},
+		{"all, by a limit and an error", open, 429, 503, 2, false, engine.StopRefused, false},
+		{"a sign-in everywhere, for a template that reads the status", open, 401, 401, 2, false, "", false},
+		{"a sign-in beside a 403", open, 401, 403, 2, false, "", false},
+		{"a 403 everywhere, for a template that reads the status", open, 403, 403, 2, false, "", true},
+		{"a 403 beside a page", open, 403, 404, 1, false, "", false},
+		{"a 403 beside a limit", open, 403, 429, 2, false, "", true},
+		{"a match on a 403", there, 403, 403, 2, true, "", true},
+		{"a match on a status", closed, 401, 503, 2, true, "", false},
+		{"a match on a word", there, 503, 503, 2, true, "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tmpl := "id: two\ninfo:\n  name: two\n  severity: info\nhttp:\n  - path:\n      - \"{{BaseURL}}/a\"\n      - \"{{BaseURL}}/b\"\n    matchers:\n" + tt.matcher
+			port, _ := serveTLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				status := tt.b
+				if r.URL.Path == "/a" {
+					status = tt.a
+				}
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte("page of the host"))
+			}))
+			res := runOn(t, New(Config{OnlyLoopback: true, Templates: []*Template{mustParse(t, tmpl)}}), port, "127.0.0.1")
+			if res.Counts[engine.CountRefused] != tt.refused || res.Stopped != tt.stopped || res.Forbidden != tt.forbidden || (hasRule(res, "two") != nil) != tt.found {
+				t.Errorf("counts %v, stopped %q, forbidden %v, findings %d; want refused %d, stopped %q and forbidden %v", res.Counts, res.Stopped, res.Forbidden, len(res.Findings), tt.refused, tt.stopped, tt.forbidden)
+			}
+		})
+	}
+}
+
+// A body compressed though a plain one was asked for is not read: no match in
+// it is not_seen, and counted as compressed. A matcher that needs only the status is sure of its answer.
+func TestACompressedBodyIsNotSeen(t *testing.T) {
+	status := "id: s\ninfo:\n  name: s\n  severity: info\nhttp:\n  - path:\n      - \"{{BaseURL}}/\"\n    matchers:\n      - type: status\n        status:\n          - 200\n"
+	for _, tt := range []struct {
+		name, tmpl, rule string
+		notSeen          int
+		found            bool
+	}{
+		{"a word", httpTmpl, "missing-admin-page", 1, false},
+		{"the status", status, "s", 0, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			port, _ := serveTLS(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Encoding", "gzip")
+				_, _ = w.Write([]byte("packed"))
+			}))
+			res := runOn(t, New(Config{OnlyLoopback: true, Templates: []*Template{mustParse(t, tt.tmpl)}}), port, "127.0.0.1")
+			if res.Counts[engine.CountNotSeen] != tt.notSeen || res.Counts[engine.CountCompressed] != tt.notSeen || res.Counts[engine.CountCut] != 0 || (hasRule(res, tt.rule) != nil) != tt.found {
+				t.Errorf("counts %v, findings %d; want not_seen %d and found %v", res.Counts, len(res.Findings), tt.notSeen, tt.found)
+			}
+		})
+	}
+}
+
+// A template asks for a plain page. A header it sets itself wins.
+func TestATemplateAsksForAPlainPage(t *testing.T) {
+	const head, match = "id: p\ninfo:\n  name: p\n  severity: info\nhttp:\n  - path:\n      - \"{{BaseURL}}/\"\n", "    matchers:\n      - type: status\n        status:\n          - 200\n"
+	for _, tt := range []struct{ name, headers, want string }{
+		{"no header of its own", "", "identity"},
+		{"its own header", "    headers:\n      accept-encoding: IDENTITY\n", "IDENTITY"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := make(chan []string, 1)
+			port, _ := serveTLS(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got <- r.Header.Values("Accept-Encoding") }))
+			runOn(t, New(Config{OnlyLoopback: true, Templates: []*Template{mustParse(t, head+tt.headers+match)}}), port, "127.0.0.1")
+			select {
+			case v := <-got:
+				if !slices.Equal(v, []string{tt.want}) {
+					t.Errorf("Accept-Encoding = %q, want %q alone", v, tt.want)
+				}
+			default:
+				t.Fatal("the host got no request")
+			}
+		})
+	}
+}

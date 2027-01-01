@@ -447,3 +447,75 @@ func TestACutBodyIsNoCleanAnswer(t *testing.T) {
 		})
 	}
 }
+
+// Script probes that only ever got a refusal tested nothing, whatever the
+// OPTIONS request got. One page of the application among them is a test, and
+// the refusals are counted.
+func TestProbesThatAreAllRefusedAreNoTest(t *testing.T) {
+	n := len(probeParams)
+	for _, tt := range []struct {
+		name           string
+		probe, options int  // the status for each
+		oneOpen        bool // the first parameter gets the page
+		refused        int
+		stopped        engine.Stop
+	}{
+		{"open", 200, 200, false, 0, ""},
+		{"not found", 404, 405, false, 0, ""},
+		{"sign-in", 401, 401, false, n + 1, engine.StopRefused},
+		{"a filter that lets OPTIONS through", 403, 204, false, n, engine.StopRefused},
+		{"a rate limit after the first page", 429, 429, true, n, ""},
+		{"a proxy with nothing behind it", 503, 503, false, n + 1, engine.StopRefused},
+		{"only OPTIONS refused", 200, 403, false, 1, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, port, _ := tlsServer(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodOptions:
+					w.WriteHeader(tt.options)
+				case tt.oneOpen && r.URL.Query().Has(probeParams[0]):
+					w.WriteHeader(http.StatusOK)
+				default:
+					w.WriteHeader(tt.probe)
+				}
+			})
+			e := newEngine(t, Config{OnlyLoopback: true, Active: true}, newTestBudget(100), port)
+			res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
+			if err != nil || res.Counts[engine.CountRefused] != tt.refused || res.Stopped != tt.stopped || res.Counts[engine.CountRequests] != n+1 {
+				t.Errorf("counts %v, stopped %q, %v; want refused %d and stopped %q", res.Counts, res.Stopped, err, tt.refused, tt.stopped)
+			}
+		})
+	}
+}
+
+// A run that stopped at a limit names the limit, also when it was refused
+// until then.
+func TestALimitIsNamedBeforeTheRefusals(t *testing.T) {
+	_, port, _ := tlsServer(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
+	e := newEngine(t, Config{OnlyLoopback: true, Active: true}, newTestBudget(2), port)
+	res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
+	if err != nil || res.Stopped != engine.StopBudget || res.Counts[engine.CountRefused] != 2 {
+		t.Errorf("counts %v, stopped %q, %v", res.Counts, res.Stopped, err)
+	}
+}
+
+// A page compressed though a plain one was asked for is not read, so its probes
+// are not_seen, and counted as compressed.
+func TestACompressedPageIsNotSeen(t *testing.T) {
+	var other atomic.Int64 // requests that do not ask for a plain page
+	_, port, _ := tlsServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Accept-Encoding") != "identity" {
+			other.Add(1)
+		}
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write([]byte("packed"))
+	})
+	e := newEngine(t, Config{OnlyLoopback: true, Active: true}, newTestBudget(100), port)
+	res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
+	if err != nil || res.Counts[engine.CountNotSeen] != len(probeParams) || res.Counts[engine.CountCompressed] != len(probeParams) || res.Counts[engine.CountCut] != 0 {
+		t.Errorf("counts = %v, %v; want %d not_seen and compressed", res.Counts, err, len(probeParams))
+	}
+	if n := other.Load(); n != 0 {
+		t.Errorf("%d requests do not ask for a plain page", n)
+	}
+}

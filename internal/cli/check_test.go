@@ -455,17 +455,6 @@ func holdRedEngines(t *testing.T) *redEngines {
 	return got
 }
 
-// storeGrants gives the test a cops folder of its own, with text as its file
-// of saved permissions.
-func storeGrants(t *testing.T, text string) {
-	t.Helper()
-	dir := t.TempDir()
-	t.Setenv("COPS_HOME", dir)
-	if err := os.WriteFile(filepath.Join(dir, "grants.json"), []byte(text), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // redAnswer is what a red check that ran says it checked, in one line, and
 // its notes.
 func redAnswer(t *testing.T, r Result, err *out.Error) (string, []string) {
@@ -494,7 +483,7 @@ func TestRedCheckUnderASavedPermission(t *testing.T) {
 			"red: ran under the saved permission for 203.0.113.7, authorised until 2999-01-01T00:00:00Z"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			storeGrants(t, tt.grant)
+			grantsFile(t, tt.grant)
 			got := holdRedEngines(t)
 			r, err := runRedCheck(call{rest: []string{"203.0.113.7", "--skip", "tls", "--timeout", "1m"}, agent: true})
 			answer, notes := redAnswer(t, r, err)
@@ -516,7 +505,7 @@ func TestRedCheckUnderASavedPermission(t *testing.T) {
 // With no saved permission, a yes at the terminal allows one run, held to the
 // addresses of the host. It saves nothing.
 func TestRedCheckOnceAPersonSaidYes(t *testing.T) {
-	storeGrants(t, "[]")
+	grantsFile(t, "[]")
 	got := holdRedEngines(t)
 	question := ""
 	confirm := func(_, q string) bool { question = q; return true }
@@ -565,7 +554,7 @@ func TestRedCheckRefusesAPermissionItCannotUse(t *testing.T) {
 		{"damaged, active", damaged, modeActive, "HOME: the grants file in the cops folder is not the JSON cops wrote"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			storeGrants(t, tt.grants)
+			grantsFile(t, tt.grants)
 			got := holdRedEngines(t)
 			withActiveBudget(t)
 			asked := false
@@ -590,7 +579,7 @@ func TestGrantForFindsNothingItCannotRead(t *testing.T) {
 		{"a damaged file", "", "HOME: the grants file in the cops folder is not the JSON cops wrote"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			storeGrants(t, "{not json")
+			grantsFile(t, "{not json")
 			if tt.home != "" {
 				t.Setenv("COPS_HOME", tt.home)
 			}

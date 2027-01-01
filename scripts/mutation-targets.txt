@@ -18,6 +18,7 @@ internal/egress/egress.go|internal/egress|.
 
 # the pace and the number of requests
 internal/ratebudget/levels.go|internal/ratebudget|.
+internal/ratebudget/ratebudget.go|internal/ratebudget|^TestAcquire
 internal/ratebudget/ratebudget.go|internal/ratebudget|.
 
 # what needs a person, and who is asked
@@ -39,6 +40,7 @@ internal/engine/webactive/webactive.go|internal/engine/webactive|.
 
 # the templates that are refused
 internal/engine/template/engine.go|internal/engine/template|.
+internal/engine/template/keys.go|internal/engine/template|^TestParse
 internal/engine/template/keys.go|internal/engine/template|.
 internal/engine/template/load.go|internal/engine/template|.
 internal/engine/template/template.go|internal/engine/template|.
