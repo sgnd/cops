@@ -25,11 +25,16 @@
 # sha256 of the changed file, file, line, kind of change, old text, new text,
 # reason; the texts are escaped as in the result file. A change that lived and
 # is in the list counts as accepted and is not in the result file; one that
-# timed out or was unclear is never accepted. One line accepts one change: two
-# that look the same on one line of the file need two. A line with another
-# sha256 than the file has now is void. The log says how many lines are void,
-# and how many matched no change that lived: both for the files of the run
-# only, the second for its kinds of change only.
+# timed out or was unclear is never accepted. One line of the list accepts one
+# change. Changes that look the same on one line of the file cannot be told
+# apart: they need one line each, with a reason that holds for all of them. A
+# line with another sha256 than the file has now is void. The sha256 covers the
+# changed file only: a reason that leans on another file must be read again when
+# that file changes. The log gives the sha256 of the list and its number of
+# lines, to tie a pass to the list that was read. It also says how many lines
+# are void, and how many matched no change that lived: both for the files of the
+# run only, the second for its kinds of change only and, when the time limit cut
+# the run, for the finished files only.
 # A line without a reason, or one that cannot be read, stops the run. Keep the
 # list private too, and let someone who did not write the reasons read them
 # before it is used. It is applied after the kept results, so a new list needs
@@ -229,6 +234,7 @@ if [ -n "${MUTATION_ACCEPTED:-}" ]; then
   bad=$(awk -F '\t' 'NF != 7 || length($1) != 64 || $1 ~ /[^0-9a-f]/ || $2 == "" || $3 !~ /^[1-9][0-9]*$/ ||
     $4 !~ /^[A-Z]+$/ || $5 == "" || $7 !~ /[^ \r]/ { print NR; exit }' "$accepted_list")
   [ -z "$bad" ] || die 2 "line $bad of the accepted list cannot be read or has no reason"
+  say "accepted list: $(awk 'END { print NR }' "$accepted_list") lines, sha256 $(sha256 <"$accepted_list")"
 fi
 SRC=$OUT/src
 git -C "$REPO" worktree add -q --detach "$SRC" HEAD || die 4 "git could not copy the commit"

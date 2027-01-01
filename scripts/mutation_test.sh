@@ -219,6 +219,7 @@ accept "$sum" LIVE "the same value"
 run 0 "$list" -- --files a/guard.go
 tried ""
 logs "2 of 2 changes: 1 killed, 0 lived, 1 accepted, 0 timed out"
+logs "accepted list: 1 lines, sha256 $(sum_of "$T/accepted.tsv")"
 logs "accepted list: 0 lines are void, as their sha256 is not that of the file; 0 lines matched no change that lived"
 [ ! -s "$T/out/survivors.tsv" ] || fail "the accepted change is in the result file"
 ! grep -q -e LIVE -e SAME -e 'same value' "$T/log" || fail "the log names a change"
@@ -275,6 +276,13 @@ changes KILL 'LIVE\tx'
 accept "$sum" 'LIVE\tx' "the same value"
 run 0 "$list" -- --files a/guard.go
 logs "1 killed, 0 lived, 1 accepted"
+
+fresh "a file whose changes are all accepted, with none killed"
+changes LIVE
+: >"$T/accepted.tsv"
+accept "$sum" LIVE "the same value"
+run 7 "$list" -- --files a/guard.go
+logs "0 killed, 0 lived, 1 accepted"
 
 fresh "only a change that lived is accepted"
 changes CRASH HANG KILL
