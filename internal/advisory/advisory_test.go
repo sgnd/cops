@@ -302,3 +302,20 @@ func TestAdvisoryFileLimits(t *testing.T) {
 		}
 	}
 }
+
+// A file that is mostly about another ecosystem is not put in place, and the
+// error says why.
+func TestAFileMostlyAboutAnotherEcosystemIsNotUsed(t *testing.T) {
+	s, c := server(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "12") })
+	mixed := func(context.Context, string) (dependency.Tally, error) {
+		return dependency.Tally{}, dependency.ErrPackMixed
+	}
+	dir := t.TempDir()
+	rs, err := update(context.Background(), c, []source{{"fake", s.URL, "f", 100, "npm", mixed}}, dir, quiet)
+	if err == nil || len(rs) != 1 || rs[0].Error != "the file that arrived is damaged: fewer than half of its entries name npm" {
+		t.Errorf("%+v, %v", rs, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "f")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the file was put in place: %v", err)
+	}
+}

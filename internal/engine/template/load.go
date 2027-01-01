@@ -2,10 +2,12 @@ package template
 
 import (
 	"errors"
+	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/sgnd/cops/internal/openfile"
 )
 
 // Loaded reports how a folder of templates was read, so a caller can say what
@@ -60,7 +62,7 @@ func LoadDir(dir string) ([]*Template, Loaded, error) {
 			return nil
 		}
 		l.Files++
-		data, err := os.ReadFile(path)
+		data, err := readFile(path)
 		if err != nil {
 			refuse(path, "it cannot be read")
 			return nil
@@ -77,6 +79,17 @@ func LoadDir(dir string) ([]*Template, Loaded, error) {
 		return nil, Loaded{}, err
 	}
 	return tmpls, l, nil
+}
+
+// readFile reads the regular file at path; a pipe, a socket or a device is an
+// error.
+func readFile(path string) ([]byte, error) {
+	f, _, err := openfile.Regular(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
 }
 
 // reason is the text of a Parse error for a person. What the parser of YAML

@@ -7,9 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
 	"strconv"
 	"strings"
+
+	"github.com/sgnd/cops/internal/openfile"
 )
 
 // Both files are small; these are far above their size. A test lowers the
@@ -40,7 +41,7 @@ func (d *pack) threat(a *advisory) (cve string, kev bool, epss float64) {
 // readKEV reads CISA's list of vulnerabilities known to be exploited, and
 // returns those in want and how many the list has.
 func readKEV(p string, want map[string]bool) (map[string]bool, int, error) {
-	f, err := os.Open(p)
+	f, _, err := openfile.Regular(p)
 	if err != nil {
 		return nil, 0, errKEV
 	}
@@ -71,7 +72,7 @@ func readKEV(p string, want map[string]bool) (map[string]bool, int, error) {
 // gzipped CSV file with the columns cve, epss and percentile after a line
 // of comment, and returns those in want and how many the file has.
 func readEPSS(ctx context.Context, p string, want map[string]bool) (map[string]float64, int, error) {
-	f, err := os.Open(p)
+	f, _, err := openfile.Regular(p)
 	if err != nil {
 		return nil, 0, errEPSS
 	}
