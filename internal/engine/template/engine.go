@@ -310,11 +310,11 @@ func (r *run) runHTTP(t *Template, req *HTTPRequest, v vars) error {
 		if reply.Refused(resp.Status) {
 			r.counts[engine.CountRefused]++
 		}
-		v := judge(req.MatchersCondition, req.Matchers, resp)
-		if reply.Refused(resp.Status) && v != yes && !answersStatus(req.Matchers, resp.Status) {
+		said := judge(req.MatchersCondition, req.Matchers, resp)
+		if reply.Refused(resp.Status) && said != yes && !answersStatus(req.Matchers, resp.Status) {
 			r.blocked++
 		}
-		switch v {
+		switch said {
 		case unsure:
 			// Nothing in the part that was read, and the rest was not, or
 			// the body is compressed.
