@@ -350,6 +350,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 	var composerManifests []string    // folders, relative to root, with a composer.json
 	cargoDirs := map[string]bool{}    // folders, relative to root, with a Cargo.lock
 	var cargoManifests []string       // folders, relative to root, with a Cargo.toml
+	var cargoConfigs []string         // folders, relative to root, with a .cargo folder, or a link of that name
 	// A pom is read after the walk: which .mvn folders count for it depends on
 	// every pom that may build it as a module (mavenUserOf).
 	var poms []walked
@@ -387,6 +388,9 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		}
 		if rerr != nil {
 			return errPath
+		}
+		if d.Name() == ".cargo" && (d.IsDir() || d.Type()&fs.ModeSymlink != 0) {
+			cargoConfigs = append(cargoConfigs, path.Dir(rel))
 		}
 		if d.IsDir() {
 			// node_modules and the root's .git are skipped. testdata
@@ -506,7 +510,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		if !seen {
 			var counted Summary // the manifest itself is counted as unsupported, not as skipped
 			if src, ok := sib.read(path.Join(dir, "Cargo.toml"), &counted); ok {
-				m.declared, m.exclude, m.known = cargoWorkspace(src)
+				m = cargoWorkspace(src)
 			}
 			workspaces[dir] = m
 		}
@@ -516,6 +520,11 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		if !cargoCovered(dir, cargoDirs, manifestDirs, workspaceOf) {
 			sum.Unsupported++
 			first(&m.unsupported, path.Join(dir, "Cargo.toml"))
+		}
+	}
+	for _, dir := range cargoConfigs {
+		if cargoConfigUnclear(dir, cargoDirs, sib) {
+			sum.Unresolved++
 		}
 	}
 	slices.SortFunc(pkgs, comparePackage)
@@ -568,29 +577,24 @@ func locked(dir string, lockDirs map[string]bool) bool {
 	}
 }
 
-// cargoManifest is the one fact read from a Cargo.toml (cargoWorkspace).
-type cargoManifest struct {
-	declared, exclude, known bool
-}
-
 // cargoCovered says whether the Cargo.toml in dir is covered by a Cargo.lock:
 // the one beside it, whatever the manifest says; or, when the manifest
 // declares no [workspace], the one beside the nearest manifest above it that
-// declares [workspace] and has no "exclude". A manifest on the way whose
-// workspace is not known covers nothing. dir is relative to the root, "." for
-// the root; locks and manifests are the folders with a Cargo.lock and with a
+// declares [workspace], unless its "exclude" leaves dir out. A manifest on the
+// way whose workspace is not known covers nothing. dir is relative to the
+// root, "." for the root; locks and manifests are the folders with a Cargo.lock and with a
 // Cargo.toml.
 func cargoCovered(dir string, locks, manifests map[string]bool, workspaceOf func(string) cargoManifest) bool {
 	if locks[dir] {
 		return true
 	}
-	for {
+	for from := dir; ; {
 		if manifests[dir] {
 			switch m := workspaceOf(dir); {
 			case !m.known:
 				return false
 			case m.declared:
-				return !m.exclude && locks[dir]
+				return locks[dir] && m.holds(strings.TrimPrefix(from, dir+"/"))
 			}
 		}
 		if dir == "." {
@@ -598,6 +602,32 @@ func cargoCovered(dir string, locks, manifests map[string]bool, workspaceOf func
 		}
 		dir = path.Dir(dir)
 	}
+}
+
+// cargoConfigUnclear says whether the settings files in the .cargo folder of
+// dir may make Cargo use other crates than a Cargo.lock gives. Cargo reads the
+// .cargo folder of the folder it is started in and of every folder above it,
+// so they count for a lock in dir, below it or above it; locks are the
+// folders with one. A settings file that cannot be read counts as well.
+func cargoConfigUnclear(dir string, locks map[string]bool, sib *siblings) bool {
+	near := false
+	for lock := range locks {
+		near = near || pathUnder(lock, dir) || pathUnder(dir, lock)
+	}
+	if !near {
+		return false
+	}
+	for _, name := range []string{"config.toml", "config"} { // the second is its name before Cargo 1.39
+		rel := path.Join(dir, ".cargo", name)
+		if sib.kindOf(rel) == kindNone {
+			continue
+		}
+		var counted Summary // it is counted as unresolved, not as skipped
+		if src, ok := sib.read(rel, &counted); !ok || !cargoConfigPlain(src) {
+			return true
+		}
+	}
+	return false
 }
 
 func comparePackage(a, b Package) int {

@@ -2,6 +2,7 @@ package dependency
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -752,7 +753,8 @@ func TestScanReadsCargoLock(t *testing.T) {
 
 // A Cargo.toml is covered by the Cargo.lock beside it, whatever it says; or,
 // when it declares no [workspace] itself, by the lock beside the nearest
-// manifest above it that declares [workspace] without "exclude". Every other
+// manifest above it that declares [workspace], unless its "exclude" leaves the
+// manifest out. Every other
 // manifest counts as unsupported.
 func TestCargoManifestIsCoveredByALock(t *testing.T) {
 	const (
@@ -773,7 +775,10 @@ func TestCargoManifestIsCoveredByALock(t *testing.T) {
 		"a root that is a package too":          {map[string]string{"Cargo.toml": crate + members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate}, 0},
 		"a member with its own workspace":       {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate + "[workspace]\n"}, 1},
 		"a member with its own workspace, lock": {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate + "[workspace]\n", "a/Cargo.lock": cratesLock}, 0},
-		"a workspace with exclude":              {map[string]string{"Cargo.toml": excludes, "Cargo.lock": cratesLock, "a/Cargo.toml": crate, "x/Cargo.toml": crate}, 2},
+		"a workspace with exclude":              {map[string]string{"Cargo.toml": excludes, "Cargo.lock": cratesLock, "a/Cargo.toml": crate, "x/Cargo.toml": crate}, 1},
+		"two levels below an exclude":           {map[string]string{"Cargo.toml": excludes, "Cargo.lock": cratesLock, "x/y/Cargo.toml": crate}, 1},
+		"a workspace further down with exclude": {map[string]string{"w/Cargo.toml": excludes, "w/Cargo.lock": cratesLock, "w/a/Cargo.toml": crate, "w/x/Cargo.toml": crate}, 1},
+		"a byte order mark in both":             {map[string]string{"Cargo.toml": "\ufeff" + members, "Cargo.lock": cratesLock, "a/Cargo.toml": "\ufeff" + crate}, 0},
 		"below a plain package":                 {map[string]string{"Cargo.toml": crate, "Cargo.lock": cratesLock, "a/Cargo.toml": crate}, 1},
 		"below a plain package, two down":       {map[string]string{"Cargo.toml": crate, "Cargo.lock": cratesLock, "a/b/Cargo.toml": crate}, 1},
 		"an inline workspace above":             {map[string]string{"Cargo.toml": inline, "Cargo.lock": cratesLock, "a/Cargo.toml": crate}, 1},
@@ -831,6 +836,52 @@ func TestCargoManifestIsCoveredByALock(t *testing.T) {
 	write(t, root, "Cargo.toml", "[package]\nname = \"fake-app\"\n")
 	if _, _, err := New(Config{Pack: cratesPack(t)}).Scan(context.Background(), root); err != errUnsupported {
 		t.Errorf("a manifest and no lock = %v, want %v", err, errUnsupported)
+	}
+}
+
+// A settings file of Cargo that may make it use other crates than the lock
+// gives is counted once, wherever Cargo may be started to read it. The lock
+// is read all the same.
+func TestCargoSettingsThatMoveCratesAreUnresolved(t *testing.T) {
+	const moves, plain = "paths = [\"../fake\"]\n", "[source.crates-io]\nreplace-with = \"vendored\"\n"
+	for name, c := range map[string]struct {
+		files map[string]string
+		want  int
+	}{
+		"none":                          {nil, 0},
+		"a replaced source":             {map[string]string{"app/.cargo/config.toml": plain}, 0},
+		"beside the lock":               {map[string]string{"app/.cargo/config.toml": moves}, 1},
+		"by its old name":               {map[string]string{"app/.cargo/config": moves}, 1},
+		"by both names":                 {map[string]string{"app/.cargo/config": moves, "app/.cargo/config.toml": moves}, 1},
+		"above the lock":                {map[string]string{".cargo/config.toml": moves}, 1},
+		"below the lock":                {map[string]string{"app/crates/a/.cargo/config.toml": moves}, 1},
+		"beside the folder of the lock": {map[string]string{"other/.cargo/config.toml": moves, "app2/.cargo/config.toml": moves}, 0},
+		"another file of the folder":    {map[string]string{"app/.cargo/audit.toml": moves}, 0},
+		"a file that does not parse":    {map[string]string{"app/.cargo/config.toml": "[build\n"}, 1},
+	} {
+		root := t.TempDir()
+		write(t, root, "app/Cargo.lock", cratesLock)
+		for rel, content := range c.files {
+			write(t, root, rel, content)
+		}
+		fs, sum := scan(t, New(Config{Pack: cratesPack(t)}), root)
+		if len(fs) != 1 || sum.Unresolved != c.want || sum.Unsupported != 0 {
+			t.Errorf("%s: %d findings, %+v; want 1 finding and %d unresolved", name, len(fs), sum, c.want)
+		}
+	}
+	// A link is not read, as a file or as the folder, so it is not known.
+	elsewhere := t.TempDir()
+	write(t, elsewhere, "config.toml", plain)
+	for at, target := range map[string]string{"app/.cargo": elsewhere, "app/.cargo/config.toml": filepath.Join(elsewhere, "config.toml")} {
+		root := t.TempDir()
+		write(t, root, "app/Cargo.lock", cratesLock)
+		p := filepath.Join(root, filepath.FromSlash(at))
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.Symlink(target, p)); err != nil {
+			t.Fatal(err)
+		}
+		if _, sum := scan(t, New(Config{Pack: cratesPack(t)}), root); sum.Unresolved != 1 || sum.NotRegular != 0 {
+			t.Errorf("a link at %s: %+v, want one unresolved", at, sum)
+		}
 	}
 }
 

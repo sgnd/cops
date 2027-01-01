@@ -417,7 +417,7 @@ func unresolvedNote(n int) string {
 		who, was = fmt.Sprintf("%d dependencies have", n), "they were"
 	}
 	return "dependency: " + who + " no version cops can tell, so " + was +
-		" not checked: a requirement that is not pinned with ==, a version range, a branch, a property that is not defined, or a file that a requirements file or a pom names and that is not in this folder; pin the version to check it"
+		" not checked: a requirement that is not pinned with ==, a version range, a branch, a property that is not defined, a file that a requirements file or a pom names and that is not in this folder, or a settings file that may make the package manager use other packages than its lockfile gives; pin the version to check it"
 }
 
 // goUnknownNote says that Go itself was not checked for n go.mod files.

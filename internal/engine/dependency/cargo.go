@@ -2,7 +2,9 @@ package dependency
 
 import (
 	"errors"
+	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -424,7 +426,8 @@ func (p *tomlReader) value() (tomlValue, bool) {
 		v, ok := p.str()
 		return tomlValue{'s', v}, ok
 	case p.at('['):
-		return tomlValue{kind: 'a'}, p.array()
+		_, ok := p.array()
+		return tomlValue{kind: 'a'}, ok
 	case p.at('t') && strings.HasPrefix(p.s[p.i:], "true"):
 		p.i += len("true")
 		return tomlValue{kind: 'b'}, true
@@ -445,39 +448,83 @@ func (p *tomlReader) value() (tomlValue, bool) {
 
 // array reads an array of strings over one or more lines, with comments and a
 // comma after the last.
-func (p *tomlReader) array() bool {
+func (p *tomlReader) array() ([]string, bool) {
+	var list []string
 	p.i++ // [
 	for {
 		p.skipSpace()
 		if p.at(']') {
 			p.i++
-			return true
+			return list, true
 		}
 		if !p.at('"') && !p.at('\'') {
-			return false
+			return nil, false
 		}
-		if _, ok := p.str(); !ok {
-			return false
+		s, ok := p.str()
+		if !ok {
+			return nil, false
 		}
+		list = append(list, s)
 		p.skipSpace()
 		switch {
 		case p.at(','):
 			p.i++
 		case p.at(']'):
 			p.i++
-			return true
+			return list, true
 		default:
-			return false
+			return nil, false
 		}
 	}
 }
 
-// cargoWorkspace reads one fact from a Cargo.toml: whether it declares a
-// [workspace] table, and whether that table has an "exclude" key. Nothing else
-// of the manifest is kept. A table [workspace.<key>] declares the workspace
-// too, and [workspace.exclude] counts as an "exclude".
+// cargoManifest is what is read from a Cargo.toml (cargoWorkspace).
+type cargoManifest struct {
+	known    bool     // the rest can be told for sure
+	declared bool     // it declares [workspace]
+	members  []string // the paths its "members" gives, without those that are patterns
+	exclude  []string // the paths its "exclude" gives
+	odd      bool     // it has an "exclude" that the reader cannot place
+}
+
+// holds says whether the workspace m declares holds the manifest in the folder
+// rel, a path below that of m. Cargo takes each "exclude" as the start of a
+// path, never as a pattern, and a folder that "members" lists is a member all
+// the same (WorkspaceRootConfig::is_excluded).
+func (m cargoManifest) holds(rel string) bool {
+	if slices.Contains(m.members, rel) {
+		return true
+	}
+	return !m.odd && !slices.ContainsFunc(m.exclude, func(ex string) bool { return pathUnder(rel, ex) })
+}
+
+// pathUnder says whether the clean path p is dir or below it.
+func pathUnder(p, dir string) bool {
+	return dir == "." || p == dir || strings.HasPrefix(p, dir+"/")
+}
+
+// cargoPath is a path of "members" or "exclude", clean. It is false for one
+// the reader does not place: an absolute path, one with "..", a backslash or a
+// colon, and a pattern.
+func cargoPath(s string) (string, bool) {
+	if path.IsAbs(s) || strings.ContainsAny(s, "\\:*?[]") || slices.Contains(strings.Split(s, "/"), "..") {
+		return "", false
+	}
+	return path.Clean(s), true
+}
+
+// cargoTOML is the reader of a manifest or a settings file of Cargo. One byte
+// order mark at the start is passed over, as Cargo does.
+func cargoTOML(src []byte) (*tomlReader, bool) {
+	text, ok := cargoText(src)
+	return &tomlReader{s: strings.TrimPrefix(text, "\ufeff")}, ok
+}
+
+// cargoWorkspace reads from a Cargo.toml whether it declares a [workspace]
+// table, and the "members" and "exclude" of that table. Nothing else of the
+// manifest is kept. A table [workspace.<key>] declares the workspace too.
 //
-// ok is false when the fact cannot be told for sure: a "workspace" at the top
+// known is false when this cannot be told for sure: a "workspace" at the top
 // given as an inline table or by dotted keys, [[workspace]], a second
 // [workspace], a "workspace" key of the package (it names a workspace root
 // elsewhere, which this reader does not follow), a "package" given at the top
@@ -485,63 +532,137 @@ func (p *tomlReader) array() bool {
 // reader reads it (bytes that are not UTF-8, control characters, a string or
 // an array that does not end, a header of more than maxManifestKeys keys,
 // values nested deeper than maxManifestDepth).
-func cargoWorkspace(src []byte) (declared, exclude, ok bool) {
-	text, ok := cargoText(src)
+func cargoWorkspace(src []byte) cargoManifest {
+	p, ok := cargoTOML(src)
 	if !ok {
-		return false, false, false
+		return cargoManifest{}
 	}
-	p := tomlReader{s: text}
-	var table []string // the header the keys are in; none at the top
-	header := false    // [workspace] was read
+	m := cargoManifest{known: true}
+	header := false // [workspace] was read
+	ok = p.tables(func(path []string, array bool) bool {
+		if path[0] == "package" && len(path) > 1 && path[1] == "workspace" {
+			return false
+		}
+		if path[0] != "workspace" {
+			return true
+		}
+		if len(path) == 1 && (array || header) {
+			return false
+		}
+		header = header || len(path) == 1
+		m.declared = true
+		m.odd = m.odd || len(path) > 1 && path[1] == "exclude"
+		return true
+	}, func(table, key []string) bool {
+		switch {
+		case len(table) == 0 && key[0] == "workspace":
+			return false
+		case len(table) == 0 && key[0] == "package" && (len(key) == 1 || key[1] == "workspace"):
+			return false
+		case len(table) == 1 && table[0] == "package" && key[0] == "workspace":
+			return false
+		case len(table) == 1 && table[0] == "workspace" && (key[0] == "exclude" || key[0] == "members"):
+			list, plain := p.peekStrings()
+			plain = plain && len(key) == 1
+			for _, s := range list {
+				at, ok := cargoPath(s)
+				switch {
+				case !ok:
+					plain = false
+				case key[0] == "exclude":
+					m.exclude = append(m.exclude, at)
+				default:
+					m.members = append(m.members, at)
+				}
+			}
+			m.odd = m.odd || key[0] == "exclude" && !plain
+		}
+		return true
+	})
+	if !ok {
+		return cargoManifest{}
+	}
+	return m
+}
+
+// cargoConfigPlain says whether the settings file of Cargo in src leaves the
+// crates of a Cargo.lock as the lock gives them. These settings do not:
+//
+//   - paths puts folders in the place of crates, and the lock does not say so;
+//   - include names more settings files, which are not read;
+//   - resolver.lockfile-path puts the lock elsewhere.
+//
+// A replaced source (source.<name>.replace-with, which cargo vendor writes)
+// does leave them: Cargo takes the same crates, by name, version and checksum,
+// from another place. What patch changes is in the lock. A file that is not
+// TOML as this reader reads it is not plain.
+func cargoConfigPlain(src []byte) bool {
+	p, ok := cargoTOML(src)
+	return ok && p.tables(func(path []string, array bool) bool {
+		if len(path) == 1 && path[0] == "resolver" {
+			return !array
+		}
+		return !cargoConfigMoves(path)
+	}, func(table, key []string) bool {
+		return !cargoConfigMoves(slices.Concat(table, key))
+	})
+}
+
+// cargoConfigMoves says whether the setting at key is one of those
+// cargoConfigPlain lists, or a table that may hold one.
+func cargoConfigMoves(key []string) bool {
+	switch key[0] {
+	case "paths", "include":
+		return true
+	case "resolver":
+		return len(key) == 1 || key[1] == "lockfile-path"
+	}
+	return false
+}
+
+// tables reads the whole text. It calls header with each table header, and key
+// with each key, the header it is under (none at the top) and the reader at
+// its value. It is false when one of them is, and when the text does not
+// parse.
+func (p *tomlReader) tables(header func(path []string, array bool) bool, key func(table, key []string) bool) bool {
+	var table []string
 	for {
 		p.skipBlank()
 		switch {
 		case p.done():
-			return declared, exclude, true
+			return true
 		case p.at('\n'):
 			p.i++
 		case p.at('#'):
 			p.skipLine()
 		case p.at('['):
 			path, array, ok := p.manifestHeader()
-			if !ok || !p.endLine() {
-				return false, false, false
+			if !ok || !p.endLine() || !header(path, array) {
+				return false
 			}
 			table = path
-			if path[0] == "package" && len(path) > 1 && path[1] == "workspace" {
-				return false, false, false
-			}
-			if path[0] != "workspace" {
-				continue
-			}
-			if len(path) == 1 && (array || header) {
-				return false, false, false
-			}
-			header = header || len(path) == 1
-			declared = true
-			exclude = exclude || len(path) > 1 && path[1] == "exclude"
 		default:
-			key, ok := p.dottedKey()
+			k, ok := p.dottedKey()
 			if !ok || !p.at('=') {
-				return false, false, false
+				return false
 			}
 			p.i++
 			p.skipBlank()
-			if !p.skipValue(0) || !p.endLine() {
-				return false, false, false
-			}
-			switch {
-			case len(table) == 0 && key[0] == "workspace":
-				return false, false, false
-			case len(table) == 0 && key[0] == "package" && (len(key) == 1 || key[1] == "workspace"):
-				return false, false, false
-			case len(table) == 1 && table[0] == "package" && key[0] == "workspace":
-				return false, false, false
-			case len(table) == 1 && table[0] == "workspace" && key[0] == "exclude":
-				exclude = true
+			if !key(table, k) || !p.skipValue(0) || !p.endLine() {
+				return false
 			}
 		}
 	}
+}
+
+// peekStrings is the array of strings at the reader, which stays where it is.
+// It is false for any other value, and for a string with an escape.
+func (p *tomlReader) peekStrings() ([]string, bool) {
+	if !p.at('[') {
+		return nil, false
+	}
+	q := *p
+	return q.array()
 }
 
 // dottedKey reads a key of one or more parts, bare or quoted, with blanks

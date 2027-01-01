@@ -378,8 +378,8 @@ func TestCargoVersion(t *testing.T) {
 	}
 }
 
-// From a Cargo.toml the reader takes one fact: whether it declares a
-// [workspace] table, and whether that table has an "exclude" key. A manifest
+// From a Cargo.toml the reader takes whether it declares a [workspace] table,
+// and the "members" and "exclude" of that table. A manifest
 // where that cannot be told for sure is not known.
 func TestCargoWorkspace(t *testing.T) {
 	const (
@@ -434,25 +434,93 @@ func TestCargoWorkspace(t *testing.T) {
 		"a key with no value":                {"a =\n[workspace]\n", unknown},
 		"a line that is no key":              {"workspace\n", unknown},
 		"not UTF-8":                          {"a = \"\xff\"\n", unknown},
-		"a byte order mark":                  {"\ufeff[workspace]\n", unknown},
+		"a byte order mark":                  {"\ufeff[workspace]\n", workspace},
+		"two byte order marks":               {"\ufeff\ufeff[workspace]\n", unknown},
 		"a control character":                {"a = \"\x01\"\n", unknown},
 		"a lone carriage return":             {"[workspace]\rmembers = []\n", unknown},
 		"a header of too many keys":          {"[" + strings.Repeat("a.", 100) + "a]\n", unknown},
 		"arrays nested too deep":             {"a = " + strings.Repeat("[", 100) + strings.Repeat("]", 100) + "\n", unknown},
 	} {
-		declared, exclude, ok := cargoWorkspace([]byte(c.src))
+		m := cargoWorkspace([]byte(c.src))
+		exclude := len(m.exclude) > 0 || m.odd
 		got := unknown
 		switch {
-		case !ok:
-		case exclude && declared:
+		case !m.known:
+		case exclude && m.declared:
 			got = excluded
-		case declared:
+		case m.declared:
 			got = workspace
 		case !exclude:
 			got = none
 		}
 		if got != c.want {
-			t.Errorf("%s: declared %v, exclude %v, ok %v; want %d", name, declared, exclude, ok, c.want)
+			t.Errorf("%s: %+v; want %d", name, m, c.want)
+		}
+	}
+}
+
+// A workspace holds every folder below it but those its "exclude" starts the
+// path of; one that "members" lists by its path is held all the same.
+func TestCargoWorkspaceHolds(t *testing.T) {
+	for _, c := range []struct {
+		keys, rel string
+		want      bool
+	}{
+		{`exclude = ["x"]`, "a", true},
+		{`exclude = ["x"]`, "x", false},
+		{`exclude = ["x"]`, "x/b", false},
+		{`exclude = ["x"]`, "xy", true},
+		{`exclude = ["x"]`, "a/x", true},
+		{`exclude = ["./x/"]`, "x/b", false},
+		{`exclude = []`, "x", true},
+		{`exclude = [""]`, "a", false},
+		{"exclude = [\n  'x', # one\n  'y',\n]", "y", false},
+		{"members = ['x/a']\nexclude = ['x']", "x/a", true},
+		{"members = ['x/a']\nexclude = ['x']", "x/b", false},
+		{"members = ['x/*']\nexclude = ['x/b']", "x/b", false},
+		{"members = ['a']\nexclude = ['a/b']", "a/b", false},
+		// What cannot be placed leaves only the listed members.
+		{`exclude = ["x/*"]`, "a", false},
+		{`exclude = ["../x"]`, "a", false},
+		{`exclude = ["/x"]`, "a", false},
+		{`exclude = ["\u0078"]`, "a", false},
+		{`exclude = "x"`, "a", false},
+		{`exclude.x = ["x"]`, "a", false},
+		{"members = ['a']\nexclude = ['x/*']", "a", true},
+	} {
+		m := cargoWorkspace([]byte("[workspace]\n" + c.keys + "\n"))
+		if !m.known || !m.declared || m.holds(c.rel) != c.want {
+			t.Errorf("%s: %+v holds %s: %v, want %v", c.keys, m, c.rel, m.holds(c.rel), c.want)
+		}
+	}
+}
+
+// Only settings that make Cargo use other crates than the lock gives, or that
+// may, make a settings file one that is not plain.
+func TestCargoConfigPlain(t *testing.T) {
+	for src, want := range map[string]bool{
+		"": true,
+		"[build]\njobs = 4\nrustflags = [\"-C\", \"link-arg=-s\"]\n":                                                     true,
+		"[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"vendor\"\n": true,
+		"[registries.crates-io]\nprotocol = \"sparse\"\n":                                                                true,
+		"[patch.crates-io]\nfake-crate = { path = \"../fake\" }\n":                                                       true,
+		"[resolver]\nincompatible-rust-versions = \"fallback\"\n":                                                        true,
+		"[alias]\npaths = \"run\"\n":                                                                                     true,
+		"\ufeff[build]\njobs = 4\n":                                                                                      true,
+		"paths = [\"../fake\"]\n":                                                                                        false,
+		"\ufeffpaths = [\"../fake\"]\n":                                                                                  false,
+		"\"paths\" = [\"../fake\"]\n":                                                                                    false,
+		"include = \"more.toml\"\n":                                                                                      false,
+		"[[include]]\npath = \"more.toml\"\n":                                                                            false,
+		"[resolver]\nlockfile-path = \"x/Cargo.lock\"\n":                                                                 false,
+		"resolver.lockfile-path = \"x/Cargo.lock\"\n":                                                                    false,
+		"resolver = { lockfile-path = \"x/Cargo.lock\" }\n":                                                              false,
+		"\"p\\u0061ths\" = [\"../fake\"]\n":                                                                              false,
+		"[build\n":                                                                                                       false,
+		"a = \"\xff\"\n":                                                                                                 false,
+	} {
+		if got := cargoConfigPlain([]byte(src)); got != want {
+			t.Errorf("%q: %v, want %v", src, got, want)
 		}
 	}
 }
@@ -464,9 +532,10 @@ func FuzzCargoWorkspace(f *testing.F) {
 	f.Add([]byte("a = { b = [1, { c = '''x'''}], d = \"\"\"e\\\n\"\"\" }\n"))
 	f.Add([]byte("workspace.members = []\n"))
 	f.Fuzz(func(t *testing.T, src []byte) {
-		declared, exclude, ok := cargoWorkspace(src)
-		if !ok && (declared || exclude) || exclude && !declared {
-			t.Fatalf("declared %v, exclude %v, ok %v", declared, exclude, ok)
+		m := cargoWorkspace(src)
+		exclude := len(m.exclude) > 0 || m.odd
+		if !m.known && (m.declared || exclude) || exclude && !m.declared {
+			t.Fatalf("%+v", m)
 		}
 	})
 }
