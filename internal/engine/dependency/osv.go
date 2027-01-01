@@ -280,9 +280,11 @@ func endOf(evs []event) int {
 
 // split gives the ranges of an entry without the part that has no end, and
 // that part by itself. Where GitHub says at which version the known affected
-// ones end, the range ends there. With "<" nothing is left of the part without
-// an end. With "<=" it stays: the last version known to be affected when the
-// advisory was written is not a fix, so a later one is not known to be clear.
+// ones end, the range ends there. "< X" says that X itself is not known to be
+// affected, so X and what follows may read as clear, and nothing is left of the
+// part without an end. With "<= X" it stays: the last version known to be
+// affected when the advisory was written is not a fix, so a later one is not
+// known to be clear.
 func (af affected) split() (closed, open [][]event) {
 	for _, evs := range af.ranges {
 		n := endOf(evs)
