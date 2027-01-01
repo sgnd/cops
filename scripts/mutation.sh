@@ -15,9 +15,25 @@
 # guard may let a test connect to an address it should refuse, so do not run
 # it where that matters.
 #
-# The log holds counts only. Each change that no test noticed goes to the
+# The log holds counts only, for each file and, at the end, for each kind of
+# change. Each change that no test noticed goes to the
 # result file, tab separated: file, line, kind of change, result (lived,
 # timed-out or unclear), old text, new text. Keep that file private.
+#
+# Some changes leave the behaviour as it was, so no test can notice them.
+# MUTATION_ACCEPTED names a file that lists them, one a line, tab separated:
+# sha256 of the changed file, file, line, kind of change, old text, new text,
+# reason; the texts are escaped as in the result file. A change that lived and
+# is in the list counts as accepted and is not in the result file; one that
+# timed out or was unclear is never accepted. One line accepts one change: two
+# that look the same on one line of the file need two. A line with another
+# sha256 than the file has now is void. The log says how many lines are void,
+# and how many matched no change that lived: both for the files of the run
+# only, the second for its kinds of change only.
+# A line without a reason, or one that cannot be read, stops the run. Keep the
+# list private too, and let someone who did not write the reasons read them
+# before it is used. It is applied after the kept results, so a new list needs
+# no new test run.
 #
 # It works on a copy of the checked-out commit; a change that is not committed
 # is not in it. The changes are made by mewt, a pinned release checked by its
@@ -45,14 +61,16 @@
 #   MUTATION_DIR      folder in which the run folder is made (default: TMPDIR)
 #   MUTATION_KEEP     folder of the kept results (default:
 #                     ${XDG_CACHE_HOME:-$HOME/.cache}/cops-mutation)
+#   MUTATION_ACCEPTED the list of accepted changes (default: none)
 #   MUTATION_MEWT     path of a mewt program that is already checked, to use
 #                     instead of the download (the tests)
 #
 # Needs: go, git, jq, curl, tar with xz, and timeout (gtimeout on macOS).
 # Exit codes; with every one but 0 and 8 the log also says NOT A PASS:
-#   0    every change is killed or not viable, and each file has a killed one
+#   0    every change is killed, accepted or not viable, and each file has a
+#        killed one
 #   1    a change lived, timed out or was unclear
-#   2    refused: a wrong argument or setting, or a CI as above
+#   2    refused: a wrong argument, setting or accepted list, or a CI as above
 #   3    the time limit ended the run
 #   4    a tool is missing or failed
 #   6    tests fail without a change, before or after the changes, or a
@@ -146,14 +164,30 @@ sha256() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 25
 
 # file_counts: the counts of the file in work, so far
 file_counts() {
-  tried=$((killed + lived + timed_out + unclear + not_viable))
-  say "$file: $tried of $total changes: $killed killed, $lived lived, $timed_out timed out, $unclear unclear, $not_viable not viable; $ran of them run now, in $(($(date +%s) - file_start)) s"
+  tried=$((killed + lived + accepted + timed_out + unclear + not_viable))
+  say "$file: $tried of $total changes: $killed killed, $lived lived, $accepted accepted, $timed_out timed out, $unclear unclear, $not_viable not viable; $ran of them run now, in $(($(date +%s) - file_start)) s"
+}
+# report: the counts of all files by kind of change, and those of the
+# accepted list
+report() {
+  if [ -s "$OUT/tool/by-kind" ]; then
+    say "$(printf '%-5s %7s %7s %9s %10s %8s %11s' kind killed lived accepted 'timed out' unclear 'not viable')"
+    awk '{ kinds[$1] = 1; n[$1, $2]++ }
+      END {
+        for (k in kinds)
+          printf "%-5s %7d %7d %9d %10d %8d %11d\n", k, n[k, "killed"], n[k, "lived"], n[k, "accepted"],
+            n[k, "timed-out"], n[k, "unclear"], n[k, "not-viable"]
+      }' "$OUT/tool/by-kind" | sort | while IFS= read -r line; do say "$line"; done
+  fi
+  [ -z "${MUTATION_ACCEPTED:-}" ] ||
+    say "accepted list: $void lines are void, as their sha256 is not that of the file; $unmatched lines matched no change that lived"
 }
 at_limit() {
   if [ -n "$file" ]; then
     file_counts
     say "$file: the last $unchecked of them are not kept, as the tests did not run again after them"
   fi
+  report
   die 3 "the limit of $LIMIT minutes ended the run after $files_done files; start it again to go on"
 }
 # limited SECONDS LOG COMMAND...: runs a command for at most SECONDS and never
@@ -185,6 +219,17 @@ KEEP=${MUTATION_KEEP:-${XDG_CACHE_HOME:-$HOME/.cache}/cops-mutation}
 SURVIVORS=${MUTATION_OUT:-$OUT/survivors.tsv}
 mkdir -p "$KEEP" "$(dirname "$SURVIVORS")" "$OUT/home" "$OUT/tool"
 : >"$SURVIVORS"
+: >"$OUT/tool/by-kind"
+void=0
+unmatched=0
+accepted_list=$OUT/tool/accepted
+: >"$accepted_list"
+if [ -n "${MUTATION_ACCEPTED:-}" ]; then
+  cat "$MUTATION_ACCEPTED" 2>/dev/null >"$accepted_list" || die 2 "the file of MUTATION_ACCEPTED cannot be read"
+  bad=$(awk -F '\t' 'NF != 7 || length($1) != 64 || $1 ~ /[^0-9a-f]/ || $2 == "" || $3 !~ /^[1-9][0-9]*$/ ||
+    $4 !~ /^[A-Z]+$/ || $5 == "" || $7 !~ /[^ \r]/ { print NR; exit }' "$accepted_list")
+  [ -z "$bad" ] || die 2 "line $bad of the accepted list cannot be read or has no reason"
+fi
 SRC=$OUT/src
 git -C "$REPO" worktree add -q --detach "$SRC" HEAD || die 4 "git could not copy the commit"
 commit=$(git -C "$SRC" rev-parse HEAD)
@@ -227,13 +272,26 @@ if [ -z "$mewt" ]; then
   mewt=$OUT/tool/mewt
 fi
 [ -f "$mewt" ] || die 4 "there is no mewt program"
+# mewt_json NAME ARGUMENT...: runs mewt with the configuration in the folder of
+# NAME; what it prints goes to NAME.json and its errors to NAME.err, so that
+# they do not end up in the JSON. mewt writes its log to the output too: the
+# configuration must set the level to error.
+mewt_json() {
+  name=$1
+  shift
+  # shellcheck disable=SC2016 # the inner shell expands them
+  limited 120 "$name.json" sh -c 'exec "$@" 2>"$0"' "$name.err" "$mewt" --config "$(dirname "$name")/mewt.toml" "$@"
+}
 if [ -n "$SLUGS" ]; then
   # mewt drops a kind it does not know without a word
-  echo "db = 'mewt.sqlite'" >"$OUT/tool/mewt.toml"
-  limited 120 "$OUT/tool/kinds.json" "$mewt" --config "$OUT/tool/mewt.toml" print mutations --language go --format json
-  [ "$rc" -eq 0 ] || die 4 "mewt failed with exit code $rc"
+  printf "db = 'mewt.sqlite'\n[log]\nlevel = 'error'\n" >"$OUT/tool/mewt.toml"
+  mewt_json "$OUT/tool/kinds" print mutations --language go --format json
+  # first_line FILE: its first line, as far as it prints
+  first_line() { head -n 1 "$1" | LC_ALL=C tr -cd ' -~' | cut -c 1-200; }
+  said="its output starts with '$(first_line "$OUT/tool/kinds.json")', its errors with '$(first_line "$OUT/tool/kinds.err")'"
+  [ "$rc" -eq 0 ] || die 4 "mewt failed with exit code $rc; $said"
   unknown=$(jq -r --arg kinds "$SLUGS" '($kinds | split(",")) - [.mutations[].slug] | map("\"" + . + "\"") | join(" ")' \
-    "$OUT/tool/kinds.json" 2>/dev/null) || die 4 "mewt gave no list of kinds that can be read"
+    "$OUT/tool/kinds.json" 2>/dev/null) || die 4 "mewt gave no list of kinds that can be read; $said"
   [ -z "$unknown" ] || die 2 "MUTATION_SLUGS has a kind that mewt does not know: $unknown"
 fi
 
@@ -290,11 +348,33 @@ make_changes() {
   } >"$gen/mewt.toml"
   limited 120 "$gen/mutate.log" "$mewt" --config "$gen/mewt.toml" mutate
   [ "$rc" -eq 0 ] || die 4 "$file: mewt failed with exit code $rc"
-  limited 120 "$gen/mewt.json" "$mewt" --config "$gen/mewt.toml" print mutants --format json
+  mewt_json "$gen/mewt" print mutants --format json
   [ "$rc" -eq 0 ] || die 4 "$file: mewt failed with exit code $rc"
   jq -c '[.mutants[].mutant | select(.old_text != .new_text)]
     | unique_by([.byte_offset, .old_text, .new_text])[]' "$gen/mewt.json" >"$gen/changes" 2>/dev/null ||
     die 4 "$file: mewt gave no list that can be read"
+  # the same changes as line, kind, old text and new text, as in the result file
+  jq -r '[.line_offset + 1, .mutation_slug, .old_text, .new_text] | @tsv' "$gen/changes" >"$gen/rows"
+}
+
+# find_accepted: writes the accepted changes of $file to gen/accepted, in the
+# form of gen/rows, and counts the void lines
+find_accepted() {
+  sum=$(sha256 <"$SRC/$file")
+  void=$((void + $(awk -F '\t' -v f="$file" -v sum="$sum" '$2 == f && $1 != sum { n++ } END { print n + 0 }' "$accepted_list")))
+  awk -F '\t' -v f="$file" -v sum="$sum" -v kinds="$SLUGS" \
+    '$2 == f && $1 == sum && (kinds == "" || index("," kinds ",", "," $4 ","))' "$accepted_list" |
+    cut -f 3-6 >"$gen/accepted"
+  : >"$gen/used"
+}
+
+# is_accepted: whether the change in gen/row is in the list, in more lines than
+# changes that look the same have used
+is_accepted() {
+  lines=$(LC_ALL=C grep -cxF -f "$gen/row" "$gen/accepted" || :)
+  used=$(LC_ALL=C grep -cxF -f "$gen/row" "$gen/used" || :)
+  [ "$used" -lt "$lines" ] || return 1
+  cat "$gen/row" >>"$gen/used"
 }
 
 # find_kept: sets $kept, the file of the kept results of $file, named by the
@@ -391,10 +471,11 @@ while read -r f; do
     untested=1
     continue
   fi
-  file=$f total=0 killed=0 lived=0 timed_out=0 unclear=0 not_viable=0 ran=0 unchecked=0
+  file=$f total=0 killed=0 lived=0 accepted=0 timed_out=0 unclear=0 not_viable=0 ran=0 unchecked=0
   file_start=$(date +%s)
   make_changes
   find_kept
+  find_accepted
   cp "$SRC/$file" "$gen/orig"
   tests_of "$file" >"$gen/tests"
   : >"$gen/unchecked"
@@ -404,6 +485,7 @@ while read -r f; do
   while [ "$i" -lt "$total" ]; do
     i=$((i + 1))
     sed -n "${i}p" "$gen/changes" >"$gen/one"
+    sed -n "${i}p" "$gen/rows" >"$gen/row"
     verdict=$(awk -v i="$i" 'NF == 2 && $1 == i { v = $2 } END { print v }' "$kept")
     rows=$SURVIVORS
     case $verdict in
@@ -416,15 +498,19 @@ while read -r f; do
         case $verdict in killed | lived | not-viable) echo "$i $verdict" >>"$gen/unchecked" ;; esac
         ;;
     esac
+    # after the result is noted to be kept, so the list changes no kept result
+    if [ "$verdict" = lived ] && is_accepted; then verdict=accepted; fi
+    echo "$(cut -f 2 "$gen/row") $verdict" >>"$OUT/tool/by-kind"
     case $verdict in
       killed) killed=$((killed + 1)) ;;
       lived) lived=$((lived + 1)) ;;
+      accepted) accepted=$((accepted + 1)) ;;
       not-viable) not_viable=$((not_viable + 1)) ;;
       timed-out) timed_out=$((timed_out + 1)) ;;
       *) unclear=$((unclear + 1)) ;;
     esac
     case $verdict in
-      killed | not-viable) ;;
+      killed | accepted | not-viable) ;;
       *)
         jq -r --arg file "$file" --arg verdict "$verdict" \
           '[$file, .line_offset + 1, .mutation_slug, $verdict, .old_text, .new_text] | @tsv' "$gen/one" >>"$rows"
@@ -434,6 +520,7 @@ while read -r f; do
   done
   [ "$unchecked" -eq 0 ] || check_and_keep
   file_counts
+  unmatched=$((unmatched + $(wc -l <"$gen/accepted") - accepted))
   [ "$((lived + timed_out + unclear))" -eq 0 ] || not_noticed=1
   if [ "$killed" -eq 0 ]; then
     say "$file: no change was killed, so nothing was tested"
@@ -443,6 +530,7 @@ while read -r f; do
   files_done=$((files_done + 1))
 done <"$OUT/files.txt"
 
+report
 [ "$not_noticed" -eq 0 ] || die 1 "not every change was noticed; the result file is $SURVIVORS"
 [ "$untested" -eq 0 ] || die 7 "not every file was tested"
 if [ -n "$SLUGS" ]; then
@@ -450,5 +538,5 @@ if [ -n "$SLUGS" ]; then
   some_kinds=1
   exit 8
 else
-  say "PASS: $files_done files, every change was noticed or does not build"
+  say "PASS: $files_done files, every change was noticed, is accepted or does not build"
 fi
