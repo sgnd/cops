@@ -411,7 +411,7 @@ const editedGrants = `[
 // A list names every entry that no check uses, and how to delete one whose
 // host is the trouble.
 func TestGrantListNamesEveryEntryNoCheckUses(t *testing.T) {
-	const noHost = "its host is blank or not a host name or address; cops red grant remove --unreadable deletes it"
+	const noHost = "its host is blank or not a host name or address; delete the entry from grants.json in ~/.cops (or the folder COPS_HOME names)"
 	grantsFile(t, editedGrants)
 	r, err := runRedGrantList(call{agent: true})
 	if err != nil {
@@ -434,16 +434,15 @@ func TestGrantListNamesEveryEntryNoCheckUses(t *testing.T) {
 	}
 }
 
-// Remove takes every entry of a host, in each form it is written in, and with
-// --unreadable every entry without a host. It keeps all others.
+// Remove takes every entry of a host, in each form it is written in, and keeps
+// all others. The question says how many go when there is more than one.
 func TestGrantRemoveOfEntriesEditedByHand(t *testing.T) {
 	for _, tt := range []struct {
-		name, arg, word, text string
-		left                  []string
+		name, host, question string
+		left                 []string
 	}{
-		{"another form", "example.com", "example.com", "removed the saved permission for example.com\n", []string{"192.0.2.1", "192.0.2.3", "192.0.2.4", "192.0.2.6"}},
-		{"two entries", "b.example", "b.example", "removed the saved permission for b.example\n", []string{"192.0.2.1", "192.0.2.2", "192.0.2.5", "192.0.2.6"}},
-		{"no host", "--unreadable", "unreadable", "removed every saved permission without a host cops can read\n", []string{"192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5"}},
+		{"another form", "example.com", "cops will delete 2 saved permissions for example.com: later red checks of this host will ask again.", []string{"192.0.2.1", "192.0.2.3", "192.0.2.4", "192.0.2.6"}},
+		{"two entries", "b.example", "cops will delete 2 saved permissions for b.example: later red checks of this host will ask again.", []string{"192.0.2.1", "192.0.2.2", "192.0.2.5", "192.0.2.6"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			grantsFile(t, editedGrants)
@@ -458,32 +457,28 @@ func TestGrantRemoveOfEntriesEditedByHand(t *testing.T) {
 				}
 				return ss
 			}
-			if _, err := runRedGrantRemove(call{rest: []string{tt.arg}, agent: true, confirm: yes}); err == nil || err.Code != "NEEDS_PERSON" {
+			if _, err := runRedGrantRemove(call{rest: []string{tt.host}, agent: true, confirm: yes}); err == nil || err.Code != "NEEDS_PERSON" {
 				t.Errorf("an agent: err = %v, want NEEDS_PERSON", err)
 			}
-			word, question := "", ""
-			no := func(w, q string) bool { word, question = w, q; return false }
-			if _, err := runRedGrantRemove(call{rest: []string{tt.arg}, confirm: no}); errText(err) != "NEEDS_PERSON: not confirmed, so nothing was removed" {
+			host, question := "", ""
+			no := func(h, q string) bool { host, question = h, q; return false }
+			if _, err := runRedGrantRemove(call{rest: []string{tt.host}, confirm: no}); errText(err) != "NEEDS_PERSON: not confirmed, so nothing was removed" {
 				t.Errorf("a person says no: err = %q", errText(err))
 			}
-			if word != tt.word || !strings.Contains(question, tt.word) {
-				t.Errorf("asked for the word %q with %q, want %q in both", word, question, tt.word)
+			if host != tt.host || question != tt.question {
+				t.Errorf("asked about %q: %q, want %q", host, question, tt.question)
 			}
 			if got := left(); len(got) != 6 {
 				t.Fatalf("without a yes %q are left, want all six", got)
 			}
-			r, err := runRedGrantRemove(call{rest: []string{tt.arg}, confirm: yes})
-			if err != nil || r.Text != tt.text {
-				t.Errorf("text = %q, err = %q; want %q", r.Text, errText(err), tt.text)
+			r, err := runRedGrantRemove(call{rest: []string{tt.host}, confirm: yes})
+			if want := "removed the saved permission for " + tt.host + "\n"; err != nil || r.Text != want {
+				t.Errorf("text = %q, err = %q; want %q", r.Text, errText(err), want)
 			}
 			if got := left(); !slices.Equal(got, tt.left) {
 				t.Errorf("left = %q, want %q", got, tt.left)
 			}
 		})
-	}
-	grantsFile(t, "")
-	if _, err := runRedGrantRemove(call{rest: []string{"--unreadable"}, confirm: yes}); errText(err) != "NOT_FOUND: every saved permission has a host cops can read" {
-		t.Errorf("nothing to remove: err = %q", errText(err))
 	}
 }
 

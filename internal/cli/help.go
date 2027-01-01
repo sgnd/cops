@@ -255,9 +255,8 @@ var usages = map[Key]usage{
 
 	{Scope: "grant", Verb: "add"}: {about: "save a permission to test a host",
 		arg: "HOST", flags: func() *flag.FlagSet { return newGrantAddFlags().set }},
-	{Scope: "grant", Verb: "list"}: {about: "list the saved permissions"},
-	{Scope: "grant", Verb: "remove"}: {about: "delete the saved permission for a host",
-		arg: "HOST", flags: func() *flag.FlagSet { return newGrantRemoveFlags().set }},
+	{Scope: "grant", Verb: "list"}:   {about: "list the saved permissions"},
+	{Scope: "grant", Verb: "remove"}: {about: "delete the saved permission for a host", arg: "HOST"},
 
 	{Scope: "domain", Verb: "discover"}: {about: "map the hosts a domain exposes",
 		arg: "HOST", kinds: discoverKinds, flags: func() *flag.FlagSet { return newCheckFlags(discoverKinds).set }},
