@@ -33,6 +33,10 @@ var (
 	errUnsupported   = errors.New("dependency engine: no lockfile was read, and the scan root has manifests or lockfiles the engine does not read")
 	errSkipped       = errors.New("dependency engine: no lockfile was read, and lockfiles were skipped for their size or as links")
 	errPackEcosystem = errors.New("dependency engine: the advisory data pack has no advisory for the ecosystem of a lockfile that was read")
+
+	// ErrPackMixed is for a file of the advisories of one ecosystem of which
+	// fewer than half of the entries name it.
+	ErrPackMixed = errors.New("dependency engine: fewer than half of the entries of an advisory file name its ecosystem")
 )
 
 // lockfileNames are the files the walk reads by their name, and the ecosystem

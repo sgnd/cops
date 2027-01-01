@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/finding"
 )
 
@@ -313,5 +314,57 @@ func TestGoAdvisoriesThatNameAPackage(t *testing.T) {
 		if len(fs) > 1 || got != c.want || confidence != c.confidence || sum.Unreadable != c.unreadable {
 			t.Errorf("%s: %d findings, %q with confidence %d, %d unreadable; want %q, %d and %d", c.name, len(fs), got, confidence, sum.Unreadable, c.want, c.confidence, c.unreadable)
 		}
+	}
+}
+
+// A file of the advisories of one ecosystem names it in at least half of its
+// entries. A withdrawn entry names nothing and does not count.
+func TestAFileMostlyAboutAnotherEcosystemIsRefused(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "package-lock.json", lockWeb)
+	files := func(npm, other, withdrawn int) string {
+		m := map[string]string{}
+		for i := range npm {
+			m[fmt.Sprintf("n%d.json", i)] = adv(fmt.Sprintf("GHSA-n-%d", i), `"versions": ["1.0.0"]`)
+		}
+		for i := range other {
+			m[fmt.Sprintf("o%d.json", i)] = strings.Replace(adv(fmt.Sprintf("GHSA-o-%d", i), `"versions": ["1.0.0"]`), `"npm"`, `"Go"`, 1)
+		}
+		for i := range withdrawn {
+			m[fmt.Sprintf("w%d.json", i)] = fmt.Sprintf(`{"id": "GHSA-w-%d", "withdrawn": "2099-01-01T00:00:00Z"}`, i)
+		}
+		return zipOf(t, m)
+	}
+	for _, c := range []struct {
+		name                  string
+		npm, other, withdrawn int
+		want                  error
+	}{
+		{"all", 3, 0, 0, nil},
+		{"half", 2, 2, 0, nil},
+		{"fewer than half", 2, 3, 0, ErrPackMixed},
+		{"many withdrawn", 1, 1, 5, nil},
+	} {
+		pack := t.TempDir()
+		write(t, pack, "npm.zip", files(c.npm, c.other, c.withdrawn))
+		if _, err := CheckPack(context.Background(), filepath.Join(pack, "npm.zip"), "npm"); err != c.want {
+			t.Errorf("%s: CheckPack = %v, want %v", c.name, err, c.want)
+		}
+		if _, _, err := New(Config{Pack: pack, Ecosystems: []string{"npm"}}).Scan(context.Background(), root); err != c.want {
+			t.Errorf("%s: Scan = %v, want %v", c.name, err, c.want)
+		}
+		// In a folder of a person's own, the name of a file says nothing.
+		if _, _, err := New(Config{Pack: pack}).Scan(context.Background(), root); err != nil {
+			t.Errorf("%s: Scan of a folder of one's own = %v", c.name, err)
+		}
+	}
+	// The reason is told, and each file is counted by itself.
+	pack := t.TempDir()
+	write(t, pack, "Go.zip", zipOf(t, map[string]string{"a.json": advGo}))
+	write(t, pack, "npm.zip", files(1, 2, 0))
+	_, err := New(Config{Pack: pack, Ecosystems: []string{"Go", "npm"}}).Run(context.Background(), engine.Target{Root: root})
+	var f *engine.Failure
+	if !errors.As(err, &f) || f.Reason != engine.ReasonDataMixed {
+		t.Errorf("Run = %v, want the reason %q", err, engine.ReasonDataMixed)
 	}
 }

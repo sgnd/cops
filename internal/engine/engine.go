@@ -195,11 +195,12 @@ const (
 	ReasonDataFolder  Reason = "the advisory folder is missing, or is not a folder"
 	ReasonDataLink    Reason = "the advisory folder is a link, and cops does not follow it"
 	ReasonDataDamaged Reason = "a file of the advisory data is missing or damaged"
+	ReasonDataMixed   Reason = "fewer than half of the entries of a file of the advisory data name the package manager it is for"
 	ReasonDataEmpty   Reason = "the advisory data holds no advisory cops can use"
 	ReasonDataOther   Reason = "the advisory data has nothing for a package manager used here"
 )
 
 var causes = []Reason{
 	ReasonFolder, ReasonLockfile, ReasonNoLockfile, ReasonLeftOut,
-	ReasonDataFolder, ReasonDataLink, ReasonDataDamaged, ReasonDataEmpty, ReasonDataOther,
+	ReasonDataFolder, ReasonDataLink, ReasonDataDamaged, ReasonDataMixed, ReasonDataEmpty, ReasonDataOther,
 }

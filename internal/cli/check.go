@@ -383,6 +383,8 @@ func failedDependencyNote(k engine.KindReport, given bool) string {
 		}
 	case engine.ReasonDataDamaged:
 		why = "a file of " + data + " is missing or damaged; " + fix
+	case engine.ReasonDataMixed:
+		why = "a file of " + data + " is damaged: fewer than half of its entries name the package manager it is for; " + fix
 	case engine.ReasonDataEmpty:
 		why = data + " holds no advisory cops can use; " + fix
 	case engine.ReasonDataOther:

@@ -128,7 +128,9 @@
 // it is the last affected one. A link, to a file or a folder, is counted as
 // not regular and not followed. A pack folder that is missing, cannot be
 // read, or holds no advisory that parses fails the engine, and so does a
-// pack with no advisory for the ecosystem of a lockfile that was read. Without a pack the engine would need the network to fetch the
+// pack with no advisory for the ecosystem of a lockfile that was read. In the
+// data cops fetched, a file where fewer than half of the entries name its
+// ecosystem fails the engine as well. Without a pack the engine would need the network to fetch the
 // data, so its Spec says so: an offline run skips the kind, and any
 // other run fails it.
 //
@@ -197,8 +199,9 @@ type Config struct {
 	Pack string
 	// Ecosystems are those Pack is known to be whole for; a lockfile of
 	// another one fails the engine. Entries alone do not tell: an advisory
-	// about several ecosystems is in the file of each. Nil means it is not
-	// known, and one entry for the ecosystem is enough.
+	// about several ecosystems is in the file of each. A zip file with the
+	// name of one (npm.zip) must be about it by half of its entries. Nil means
+	// it is not known, and one entry for the ecosystem is enough.
 	Ecosystems []string
 	// KEV is the file of CISA's known exploited vulnerabilities, and EPSS
 	// the file of FIRST's exploit scores. Empty means not used. One that is
@@ -275,6 +278,8 @@ func reasonOf(err error, file string) engine.Reason {
 		return engine.ReasonDataLink
 	case errPackRead, errKEV, errEPSS:
 		return engine.ReasonDataDamaged
+	case ErrPackMixed:
+		return engine.ReasonDataMixed
 	case errPackNone:
 		return engine.ReasonDataEmpty
 	case errPackEcosystem:

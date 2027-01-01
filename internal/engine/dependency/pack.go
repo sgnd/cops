@@ -39,7 +39,7 @@ func (e *Engine) load(ctx context.Context, pkgs []Package, goMods map[string]boo
 	for _, p := range pkgs {
 		want[key(p.Ecosystem, p.Name)] = true
 	}
-	l := loader{ctx: ctx, max: e.maxAdv, want: want, goMods: goMods, sum: sum,
+	l := loader{ctx: ctx, max: e.maxAdv, want: want, goMods: goMods, ecos: e.ecos, sum: sum,
 		pack: &pack{index: map[string][]*advisory{}, perEco: map[string]int{}, unclear: map[string]bool{}}}
 	if err := l.folder(e.pack); err != nil {
 		if cerr := ctx.Err(); cerr != nil {
@@ -81,6 +81,10 @@ type loader struct {
 	pack *pack
 	each func(*advisory) // called with every usable advisory, if set
 
+	ecos       []string // those whose advisories are in a zip file of that name
+	eco        string   // the ecosystem of the zip file being read (zipOf)
+	all, named int      // the advisories of that file that are in force, and those of them that name eco
+
 	goMods map[string]bool // the paths known to be Go modules
 	below  []goEntry       // entries that name a path below a wanted Go module
 }
@@ -116,6 +120,9 @@ func (l *loader) folder(dir string) error {
 			l.sum.NotRegular++
 			return nil
 		case strings.HasSuffix(d.Name(), ".zip"):
+			if eco := strings.TrimSuffix(d.Name(), ".zip"); slices.Contains(l.ecos, eco) {
+				return l.zipOf(p, eco)
+			}
 			return l.zip(p)
 		case !strings.HasSuffix(d.Name(), ".json"):
 			return nil
@@ -127,6 +134,20 @@ func (l *loader) folder(dir string) error {
 		l.add(a) // nil when it is not usable
 		return nil
 	})
+}
+
+// zipOf is zip for the file of the advisories of eco. Every advisory there
+// names eco, unless it is withdrawn and names nothing. A file where fewer than
+// half do is not what it should be, and is refused with ErrPackMixed.
+func (l *loader) zipOf(p, eco string) error {
+	l.eco, l.all, l.named = eco, 0, 0
+	if err := l.zip(p); err != nil {
+		return err
+	}
+	if 2*l.named < l.all {
+		return ErrPackMixed
+	}
+	return nil
 }
 
 // zip reads the .json files of the zip file at p, several at once: a file
@@ -213,6 +234,12 @@ func (l *loader) add(a *advisory) {
 		return
 	}
 	l.sum.Advisories++
+	if !a.withdrawn {
+		l.all++
+		if slices.ContainsFunc(a.affected, func(af affected) bool { return af.ecosystem == l.eco }) {
+			l.named++
+		}
+	}
 	if l.each != nil {
 		l.each(a)
 	}
@@ -339,7 +366,8 @@ func (t Tally) Total() int {
 
 // CheckPack reads all of the advisory data in the zip file at p, as a scan
 // does, and counts the advisories it has for ecosystem, by the first part of
-// their IDs (GHSA, GO, MAL).
+// their IDs (GHSA, GO, MAL). A file where fewer than half of the advisories
+// name ecosystem is ErrPackMixed.
 func CheckPack(ctx context.Context, p, ecosystem string) (Tally, error) {
 	t := Tally{Kinds: map[string]int{}}
 	l := loader{ctx: ctx, max: DefaultMaxAdvisorySize, sum: &Summary{}, pack: &pack{perEco: map[string]int{}}}
@@ -352,11 +380,15 @@ func CheckPack(ctx context.Context, p, ecosystem string) (Tally, error) {
 			t.Kinds[kind]++
 		}
 	}
-	if err := l.zip(p); err != nil {
+	err := l.zipOf(p, ecosystem)
+	if err != nil && err != ErrPackMixed {
 		return Tally{}, err
 	}
 	if len(t.Kinds) == 0 {
 		return Tally{}, errPackEcosystem
+	}
+	if err != nil {
+		return Tally{}, err
 	}
 	t.Unreadable = l.sum.Unreadable
 	return t, nil

@@ -62,14 +62,15 @@ type osvRange struct {
 // advisory is an OSV advisory as the matcher uses it: every text in it
 // has been checked or cleaned.
 type advisory struct {
-	id       string   // the shape of advisoryIDRe
-	cves     []string // the shape of cveRe, sorted
-	aliases  []string // as the data gives them; only compared
-	title    string   // cleaned by cleanTitle
-	severity finding.Severity
-	malware  bool       // the package is malware itself, or was for a time
-	affected []affected // entries of the ecosystems the engine reads only
-	counted  bool       // it is in Summary.Unreadable
+	id        string   // the shape of advisoryIDRe
+	cves      []string // the shape of cveRe, sorted
+	aliases   []string // as the data gives them; only compared
+	title     string   // cleaned by cleanTitle
+	severity  finding.Severity
+	malware   bool       // the package is malware itself, or was for a time
+	affected  []affected // entries of the ecosystems the engine reads only
+	counted   bool       // it is in Summary.Unreadable
+	withdrawn bool       // it has no entries for that reason
 }
 
 type affected struct {
@@ -130,6 +131,7 @@ func parseAdvisory(src []byte) (*advisory, error) {
 	}
 	slices.Sort(a.cves)
 	if f.Withdrawn != "" {
+		a.withdrawn = true
 		return a, nil
 	}
 	for _, fa := range f.Affected {

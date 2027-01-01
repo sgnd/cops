@@ -159,7 +159,7 @@ Maven, where `mvn` may start, and what each start reads:
 | Vulnerabilities known to be exploited | [CISA](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | CC0 |
 | Exploit scores | [EPSS, FIRST](https://www.first.org/epss/) | free to use, with attribution |
 
-A new file is used only when it arrived whole, can be read, and of every kind at least half the entries of the one before. Otherwise the old one stays, and the command says so. On a machine without network, copy the `data` folder from another one, or give a folder of OSV files with `--advisories`; that folder then takes the place of all eight. Cops cannot know whether such a folder is complete.
+A new file is used only when it arrived whole, can be read, has advisories of which at least half name the package manager the file is for, and has of every kind at least half the entries of the one before. Otherwise the old one stays, and the command says so. A check refuses a fetched file where fewer than half name it, too, and says that it is damaged. On a machine without network, copy the `data` folder from another one, or give a folder of OSV files with `--advisories`; that folder then takes the place of all eight. Cops cannot know whether such a folder is complete.
 
 ## Commands
 
