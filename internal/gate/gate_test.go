@@ -49,6 +49,8 @@ func TestDefault(t *testing.T) {
 		{"a picture in the tree", count(finding.KindSecret, engine.CountBinary), nil},
 		{"an interpreter link of a virtual environment", count(finding.KindSecret, engine.CountVenvLinks), nil},
 		{"a folder of installed packages", count(finding.KindSecret, engine.CountInstalled), nil},
+		{"a go.mod file that names no Go release", count(finding.KindDependency, engine.CountGoUnknown), nil},
+		{"an advisory without an end that may be about another module", count(finding.KindDependency, engine.CountNoEnd), nil},
 		{"an old TLS version that could not be judged", count(finding.KindTLS, engine.CountOldTLS), nil},
 		{"a weak cipher that could not be judged", count(finding.KindTLS, engine.CountWeakCipher), nil},
 		{"a page that refused", count(finding.KindWeb, engine.CountRefused), nil},

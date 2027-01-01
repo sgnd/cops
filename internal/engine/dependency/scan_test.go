@@ -122,7 +122,7 @@ func TestScanFindsCoveredPackages(t *testing.T) {
 		!slices.Equal(g.Locations, []finding.Location{{File: "go.mod", Package: "example.invalid/fake/mod", Version: "v1.4.0"}}) {
 		t.Errorf("go finding = %v", g)
 	}
-	want := Summary{Files: 2, Packages: 3, Advisories: 3}
+	want := Summary{Files: 2, Packages: 3, Advisories: 3, GoUnknown: 1}
 	if sum != want {
 		t.Errorf("summary = %+v, want %+v", sum, want)
 	}
@@ -292,7 +292,7 @@ func TestThroughTheRunner(t *testing.T) {
 		return engine.KindReport{}
 	}
 	kr := runOnce(New(Config{Pack: pack}), true)
-	want := map[engine.Count]int{engine.CountFiles: 2, engine.CountPackages: 3, engine.CountAdvisories: 3}
+	want := map[engine.Count]int{engine.CountFiles: 2, engine.CountPackages: 3, engine.CountAdvisories: 3, engine.CountGoUnknown: 1}
 	if kr.Status != engine.StatusOK || !maps.Equal(kr.Counts, want) {
 		t.Errorf("with a pack = %s %q %v", kr.Status, kr.Reason, kr.Counts)
 	}
@@ -519,6 +519,107 @@ func TestUnsupportedFileNames(t *testing.T) {
 	for _, n := range []string{"go.mod", "package-lock.json", "package.json", "Cargo.lock", "notes.txt", "requirements.md", "docs/readme.txt", "my-requirements.txt.bak"} {
 		if unsupportedFile(filepath.FromSlash(n)) {
 			t.Errorf("%s is counted as unsupported", n)
+		}
+	}
+}
+
+// Go itself is checked at the release go.mod names. All that covers it is one
+// finding, which names the lowest release that is clear of everything.
+func TestGoItselfIsOneFinding(t *testing.T) {
+	entry := func(name string, pairs ...string) string {
+		var evs []string
+		for i := 0; i < len(pairs); i += 2 {
+			evs = append(evs, `{"introduced": "`+pairs[i]+`"}, {"fixed": "`+pairs[i+1]+`"}`)
+		}
+		return `"affected": [{"package": {"ecosystem": "Go", "name": "` + name + `"}, "ranges": [{"type": "SEMVER", "events": [` + strings.Join(evs, ", ") + `]}]}]}`
+	}
+	pack := t.TempDir()
+	write(t, pack, "a.json", `{"id": "GO-1", "aliases": ["CVE-2099-0001"], `+entry("stdlib", "0", "1.25.4", "1.26.0-0", "1.26.2"))
+	write(t, pack, "b.json", `{"id": "GO-2", "aliases": ["CVE-2000-1111"], `+entry("toolchain", "0", "1.25.5", "1.26.0-0", "1.26.1"))
+	write(t, pack, "c.json", `{"id": "GO-3", `+entry("stdlib", "1.25.0", "1.26.3"))
+	write(t, pack, "d.json", `{"id": "GO-4", "aliases": ["CVE-2099-0004"], `+entry("stdlib", "1.27.0-0", "1.27.4"))
+	write(t, pack, "e.json", `{"id": "GO-5", `+entry("stdlib", "1.28.0-0", "1.28.0-rc.2"))
+	write(t, pack, "f.json", `{"id": "GO-6", "affected": [{"package": {"ecosystem": "Go", "name": "toolchain"}, "ranges": [{"type": "SEMVER", "events": [{"introduced": "1.29.0-0"}]}]}]}`)
+	d := t.TempDir()
+	write(t, d, "kev", kevList)
+	write(t, d, "epss", gz(t, epssList))
+	cfg := Config{Pack: pack, KEV: filepath.Join(d, "kev"), EPSS: filepath.Join(d, "epss")}
+	ids := map[string]bool{}
+	for _, c := range []struct {
+		lines, version, known, clears, cve string
+		kev                                bool
+		epss                               float64
+	}{
+		// 1.25.4 and 1.25.5 fix two of the three, and 1.26.1 and 1.26.2 leave one.
+		// 1.27.4 fixes one that 1.26.3 does not have.
+		{"go 1.25.3\n", "1.25.3", "3 known vulnerabilities", "1.26.3", "CVE-2000-1111", true, 0.9},
+		{"go 1.20\n", "1.20.0", "2 known vulnerabilities", "1.26.3", "CVE-2000-1111", true, 0.9},
+		{"go 1.25\ntoolchain go1.26.2\n", "1.26.2", "1 known vulnerability", "1.26.3", "", false, 0},
+		{"go 1.27.0\n", "1.27.0", "1 known vulnerability", "1.27.4", "CVE-2099-0004", false, 0},
+		{"go 1.28rc1\n", "1.28.0-rc.1", "1 known vulnerability", "1.28.0", "", false, 0},
+		{"go 1.29.1\n", "1.29.1", "1 known vulnerability", "", "", false, 0},
+		{"go 1.26.3\n", "", "", "", "", false, 0},
+		{"go 1.25\n", "", "", "", "", false, 0},
+	} {
+		root := t.TempDir()
+		write(t, root, "go.mod", "module example.invalid/fake/app\n\n"+c.lines)
+		fs, _ := scan(t, New(cfg), root)
+		if c.version == "" {
+			if len(fs) != 0 {
+				t.Errorf("%q: %v, want no finding", c.lines, fs)
+			}
+			continue
+		}
+		if len(fs) != 1 {
+			t.Errorf("%q: %d findings, want 1: %v", c.lines, len(fs), fs)
+			continue
+		}
+		f := fs[0]
+		if err := f.Validate(); err != nil || ids[f.ID] {
+			t.Errorf("%q: not valid, or an ID of another: %v, %v", c.lines, f, err)
+		}
+		ids[f.ID] = true
+		if f.Rule != RuleGoRelease || f.Confidence != finding.ConfidenceLow || f.Severity != finding.SeverityUnrated ||
+			!slices.Equal(f.Locations, []finding.Location{{File: "go.mod", Package: "go", Version: c.version}}) ||
+			!strings.HasSuffix(f.Title, " have "+c.known) ||
+			f.Fix != goFixText(c.version, c.clears) || f.CVE != c.cve || f.KEV != c.kev || f.EPSS != c.epss {
+			t.Errorf("%q: %v; want %s, clear at %q, CVE %q, exploited %v, score %v", c.lines, f, c.known, c.clears, c.cve, c.kev, c.epss)
+		}
+	}
+	// A newer release that is needed makes it another finding.
+	root := t.TempDir()
+	write(t, root, "go.mod", "module example.invalid/fake/app\n\ngo 1.25.3\n")
+	write(t, pack, "c.json", `{"id": "GO-3", `+entry("stdlib", "1.25.0", "1.26.4"))
+	if fs, _ := scan(t, New(cfg), root); len(fs) != 1 || ids[fs[0].ID] || !strings.Contains(fs[0].Fix, "go1.26.4") {
+		t.Errorf("with a newer fix: %v, want another ID and the release 1.26.4", fs)
+	}
+}
+
+// The fix names the toolchain line first, and says what each line does.
+func TestGoFixText(t *testing.T) {
+	got := goFixText("1.25.3", "1.26.3")
+	tool, line := strings.Index(got, "toolchain line of go.mod to go1.26.3"), strings.Index(got, "its go line to 1.26.3")
+	if tool < 0 || line < tool || !strings.Contains(got, "every project that uses it") || !strings.Contains(got, "GOTOOLCHAIN=local") {
+		t.Errorf("fix = %q", got)
+	}
+}
+
+// One finding for many advisories fails the gate when one of them would.
+func TestGoSeverity(t *testing.T) {
+	const unrated, medium, high = finding.SeverityUnrated, finding.SeverityMedium, finding.SeverityHigh
+	for _, c := range []struct {
+		of   []finding.Severity
+		want finding.Severity
+	}{
+		{[]finding.Severity{medium}, medium}, {[]finding.Severity{medium, unrated}, unrated},
+		{[]finding.Severity{unrated, high}, high}, {[]finding.Severity{medium, high}, high},
+	} {
+		var hits []hit
+		for _, s := range c.of {
+			hits = append(hits, hit{a: &advisory{severity: s}})
+		}
+		if got := goSeverity(hits); got != c.want {
+			t.Errorf("%v = %v, want %v", c.of, got, c.want)
 		}
 	}
 }

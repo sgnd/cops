@@ -4,7 +4,8 @@
 // the only place of cops that fetches data, and runs only for cops update.
 //
 // A fetched file takes the place of the one before only when it arrived
-// whole, can be read as a scan reads it, has no more unreadable entries, and
+// whole, can be read as a scan reads it, names its own ecosystem in at least
+// half of its entries, has no more unreadable entries, and
 // of no kind less than half of what was there: a data set that shrinks so is
 // more likely broken than right, and would make packages look clean.
 package advisory
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/sgnd/cops/internal/engine/dependency"
+	"github.com/sgnd/cops/internal/openfile"
 )
 
 // Files are the places of the data on this machine.
@@ -112,7 +114,12 @@ func Find(dir string) (Files, error) {
 const timeSuffix = ".fetched"
 
 func fetchedAt(p string) (time.Time, bool) {
-	b, err := os.ReadFile(p + timeSuffix)
+	f, _, err := openfile.Regular(p + timeSuffix)
+	if err != nil {
+		return time.Time{}, false
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 100)) // a time is far shorter
 	if err != nil {
 		return time.Time{}, false
 	}
@@ -229,7 +236,10 @@ func (s source) fetch(ctx context.Context, c *http.Client, dir string, say func(
 		return 0, errors.New("the file is larger than cops accepts")
 	}
 	entries, err := s.count(ctx, f.Name())
-	if err != nil {
+	switch {
+	case errors.Is(err, dependency.ErrPackMixed):
+		return 0, fail(ctx, "the file that arrived is damaged: fewer than half of its entries name "+s.eco)
+	case err != nil:
 		return 0, fail(ctx, "the file that arrived cannot be read")
 	}
 	to := filepath.Join(dir, filepath.FromSlash(s.file))

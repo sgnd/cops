@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/finding"
 )
 
@@ -254,5 +255,165 @@ func TestAStoppedRunReadsNoFurther(t *testing.T) {
 	}
 	if _, _, err := readEPSS(ctx, writeTo(t, gz(t, epssList)), nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("readEPSS = %v", err)
+	}
+}
+
+// A Go advisory that names a package is about the module that holds it: the
+// one with the longest path, and never a neighbour whose path starts alike.
+func TestGoAdvisoriesThatNameAPackage(t *testing.T) {
+	const (
+		mod    = "example.invalid/fake/mod"
+		header = "module example.invalid/fake/app\n\ngo 1.22\n\n"
+		one    = header + "require " + mod + " v1.4.0\n"
+	)
+	about := func(id, name, more string) string {
+		return `{"id": "` + id + `", ` + more + `"affected": [{"package": {"ecosystem": "Go", "name": "` + name + `"},
+		  "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "1.5.0"}]}]}]}`
+	}
+	medium, high := finding.ConfidenceMedium, finding.ConfidenceHigh
+	for _, c := range []struct {
+		name       string
+		gomod      string
+		advisories []string
+		want       string // the module of the one finding, or ""
+		confidence finding.Confidence
+		unreadable int
+	}{
+		{"the module", one, []string{about("GHSA-a", mod, "")}, mod, high, 0},
+		{"a package", one, []string{about("GHSA-a", mod+"/pkg", "")}, mod, medium, 0},
+		{"a package further down", one, []string{about("GHSA-a", mod+"/pkg/a/b", "")}, mod, medium, 0},
+		{"an API version that is no major version", one, []string{about("GHSA-a", mod+"/apis/v1", "")}, mod, medium, 0},
+		{"a neighbour", one, []string{about("GHSA-a", mod+"ule/pkg", "")}, "", 0, 0},
+		{"a folder above", one, []string{about("GHSA-a", "example.invalid/fake", "")}, "", 0, 0},
+		{"another major version", one, []string{about("GHSA-a", mod+"/v2", "")}, "", 0, 0},
+		{"a package of another major version", one, []string{about("GHSA-a", mod+"/v2/pkg", "")}, "", 0, 0},
+		{"a package of this major version", header + "require " + mod + "/v2 v2.0.0\n", []string{strings.Replace(about("GHSA-a", mod+"/v2/pkg", ""), "1.5.0", "2.0.1", 1)}, mod + "/v2", medium, 0},
+		{"a fixed version", strings.Replace(one, "v1.4.0", "v1.5.0", 1), []string{about("GHSA-a", mod+"/pkg", "")}, "", 0, 0},
+		{"the longest path", one + "require " + mod + "/sub v1.3.0\n", []string{about("GHSA-a", mod+"/sub/pkg", "")}, mod + "/sub", medium, 0},
+		{"a module replaced by a folder", one + "require " + mod + "/sub v1.3.0\nreplace " + mod + "/sub => ../sub\n", []string{about("GHSA-a", mod+"/sub/pkg", "")}, "", 0, 0},
+		{"the project itself", "module " + mod + "/sub\n\ngo 1.22\n\nrequire " + mod + " v1.4.0\n", []string{about("GHSA-a", mod+"/sub/pkg", "")}, "", 0, 0},
+		{"a module the Go database names", one, []string{about("GHSA-a", mod+"/sub/pkg", ""), about("GO-1", mod+"/sub", "")}, "", 0, 0},
+		{"the Go database names a module below", one, []string{about("GO-1", mod+"/sub", "")}, "", 0, 0},
+		{"the Go database names the module too", one, []string{about("GHSA-a", mod+"/pkg", `"aliases": ["GO-1"], `), about("GO-1", mod, "")}, mod, high, 0},
+		{"a major version further down", one, []string{about("GHSA-a", mod+"/client/v3", "")}, "", 0, 1},
+		{"a major version further down, fixed", strings.Replace(one, "v1.4.0", "v1.5.0", 1), []string{about("GHSA-a", mod+"/client/v3", "")}, "", 0, 0},
+		{"malware", one, []string{about("MAL-1", mod+"/pkg", "")}, "", 0, 1},
+		{"an entry that does not parse", one, []string{strings.Replace(about("GHSA-a", mod+"/pkg", ""), "1.5.0", "x", 1)}, "", 0, 1},
+		{"a neighbour's entry that does not parse", one, []string{strings.Replace(about("GHSA-a", mod+"ule/pkg", ""), "1.5.0", "x", 1)}, "", 0, 0},
+	} {
+		root, pack := t.TempDir(), t.TempDir()
+		write(t, root, "go.mod", c.gomod)
+		for i, a := range c.advisories {
+			write(t, pack, fmt.Sprintf("%d.json", i), a)
+		}
+		fs, sum := scan(t, New(Config{Pack: pack}), root)
+		got, confidence := "", finding.Confidence(0)
+		if len(fs) > 0 {
+			got, confidence = fs[0].Locations[0].Package, fs[0].Confidence
+		}
+		if len(fs) > 1 || got != c.want || confidence != c.confidence || sum.Unreadable != c.unreadable {
+			t.Errorf("%s: %d findings, %q with confidence %d, %d unreadable; want %q, %d and %d", c.name, len(fs), got, confidence, sum.Unreadable, c.want, c.confidence, c.unreadable)
+		}
+	}
+}
+
+// A range without an end that names a path below a module is not reported: no
+// upgrade clears it, and the path may be another module. It is counted. When
+// the advisory says where the known affected versions end, that is the end.
+func TestGoPackagePathWithoutAnEnd(t *testing.T) {
+	const mod = "example.invalid/fake/otel"
+	about := func(id, name, events, known string) string {
+		return `{"id": "` + id + `", "affected": [{"package": {"ecosystem": "Go", "name": "` + name + `"},
+		  "ranges": [{"type": "ECOSYSTEM", "events": [` + events + `]}], "database_specific": {` + known + `"source": "x"}}]}`
+	}
+	const (
+		below   = mod + "/exporters/otlp/otlpmetric"
+		endless = `{"introduced": "0.21.0"}`
+		two     = `{"introduced": "0"}, {"fixed": "0.5.0"}, {"introduced": "0.21.0"}`
+		before  = `"last_known_affected_version_range": "< 0.26.0", `
+		upTo    = `"last_known_affected_version_range": "<= 0.26.0", `
+	)
+	for _, c := range []struct {
+		name, version, advisory string
+		findings, noEnd         int
+	}{
+		{"no end", "v1.48.0", about("GHSA-a", below, endless, ""), 0, 1},
+		{"no end, before it begins", "v0.20.0", about("GHSA-a", below, endless, ""), 0, 0},
+		{"no end, the module itself", "v1.48.0", about("GHSA-a", mod, endless, ""), 1, 0},
+		{"an end known, after it", "v1.48.0", about("GHSA-a", below, endless, before), 0, 0},
+		{"an end known, at it", "v0.26.0", about("GHSA-a", below, endless, before), 0, 0},
+		{"an end known, below it", "v0.25.0", about("GHSA-a", below, endless, before), 1, 0},
+		{"a last version, at it", "v0.26.0", about("GHSA-a", below, endless, upTo), 1, 0},
+		{"a last version, after it", "v0.26.1", about("GHSA-a", below, endless, upTo), 0, 0},
+		{"an end known before it begins", "v1.48.0", about("GHSA-a", below, endless, `"last_known_affected_version_range": "< 0.1.0", `), 0, 1},
+		{"an end in another form", "v1.48.0", about("GHSA-a", below, endless, `"last_known_affected_version_range": "about 0.26", `), 0, 1},
+		{"two parts, in the closed one", "v0.4.0", about("GHSA-a", below, two, ""), 1, 0},
+		{"two parts, in the open one", "v0.22.0", about("GHSA-a", below, two, ""), 0, 1},
+		{"two parts, between them", "v0.6.0", about("GHSA-a", below, two, ""), 0, 0},
+		{"a module further down, no end", "v1.48.0", about("GHSA-a", mod+"/client/v3", endless, ""), 0, 1},
+	} {
+		root, pack := t.TempDir(), t.TempDir()
+		write(t, root, "go.mod", "module example.invalid/fake/app\n\ngo 1.22\n\nrequire "+mod+" "+c.version+"\n")
+		write(t, pack, "a.json", c.advisory)
+		fs, sum := scan(t, New(Config{Pack: pack}), root)
+		if len(fs) != c.findings || sum.NoEnd != c.noEnd || sum.Unreadable != 0 {
+			t.Errorf("%s: %d findings, %+v; want %d and no_end %d", c.name, len(fs), sum, c.findings, c.noEnd)
+		}
+		// The end of what is known is no fix.
+		if len(fs) == 1 && c.version != "v0.4.0" && fs[0].Fix != "no fixed version is listed in the advisory data" {
+			t.Errorf("%s: fix %q", c.name, fs[0].Fix)
+		}
+	}
+}
+
+// A file of the advisories of one ecosystem names it in at least half of its
+// entries. A withdrawn entry names nothing and does not count.
+func TestAFileMostlyAboutAnotherEcosystemIsRefused(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "package-lock.json", lockWeb)
+	files := func(npm, other, withdrawn int) string {
+		m := map[string]string{}
+		for i := range npm {
+			m[fmt.Sprintf("n%d.json", i)] = adv(fmt.Sprintf("GHSA-n-%d", i), `"versions": ["1.0.0"]`)
+		}
+		for i := range other {
+			m[fmt.Sprintf("o%d.json", i)] = strings.Replace(adv(fmt.Sprintf("GHSA-o-%d", i), `"versions": ["1.0.0"]`), `"npm"`, `"Go"`, 1)
+		}
+		for i := range withdrawn {
+			m[fmt.Sprintf("w%d.json", i)] = fmt.Sprintf(`{"id": "GHSA-w-%d", "withdrawn": "2099-01-01T00:00:00Z"}`, i)
+		}
+		return zipOf(t, m)
+	}
+	for _, c := range []struct {
+		name                  string
+		npm, other, withdrawn int
+		want                  error
+	}{
+		{"all", 3, 0, 0, nil},
+		{"half", 2, 2, 0, nil},
+		{"fewer than half", 2, 3, 0, ErrPackMixed},
+		{"many withdrawn", 1, 1, 5, nil},
+	} {
+		pack := t.TempDir()
+		write(t, pack, "npm.zip", files(c.npm, c.other, c.withdrawn))
+		if _, err := CheckPack(context.Background(), filepath.Join(pack, "npm.zip"), "npm"); err != c.want {
+			t.Errorf("%s: CheckPack = %v, want %v", c.name, err, c.want)
+		}
+		if _, _, err := New(Config{Pack: pack, Ecosystems: []string{"npm"}}).Scan(context.Background(), root); err != c.want {
+			t.Errorf("%s: Scan = %v, want %v", c.name, err, c.want)
+		}
+		// In a folder of a person's own, the name of a file says nothing.
+		if _, _, err := New(Config{Pack: pack}).Scan(context.Background(), root); err != nil {
+			t.Errorf("%s: Scan of a folder of one's own = %v", c.name, err)
+		}
+	}
+	// The reason is told, and each file is counted by itself.
+	pack := t.TempDir()
+	write(t, pack, "Go.zip", zipOf(t, map[string]string{"a.json": advGo}))
+	write(t, pack, "npm.zip", files(1, 2, 0))
+	_, err := New(Config{Pack: pack, Ecosystems: []string{"Go", "npm"}}).Run(context.Background(), engine.Target{Root: root})
+	var f *engine.Failure
+	if !errors.As(err, &f) || f.Reason != engine.ReasonDataMixed {
+		t.Errorf("Run = %v, want the reason %q", err, engine.ReasonDataMixed)
 	}
 }
