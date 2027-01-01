@@ -554,10 +554,10 @@ func TestGoItselfIsOneFinding(t *testing.T) {
 		// 1.27.4 fixes one that 1.26.3 does not have.
 		{"go 1.25.3\n", "1.25.3", "3 known vulnerabilities", "1.26.3", "CVE-2000-1111", true, 0.9},
 		{"go 1.20\n", "1.20.0", "2 known vulnerabilities", "1.26.3", "CVE-2000-1111", true, 0.9},
-		{"go 1.25\ntoolchain go1.26.2\n", "1.26.2", "1 known vulnerability", "1.26.3", "", false, 0},
-		{"go 1.27.0\n", "1.27.0", "1 known vulnerability", "1.27.4", "CVE-2099-0004", false, 0},
-		{"go 1.28rc1\n", "1.28.0-rc.1", "1 known vulnerability", "1.28.0", "", false, 0},
-		{"go 1.29.1\n", "1.29.1", "1 known vulnerability", "", "", false, 0},
+		{"go 1.25\ntoolchain go1.26.2\n", "1.26.2", "1 known vulnerability, GO-3", "1.26.3", "", false, 0},
+		{"go 1.27.0\n", "1.27.0", "1 known vulnerability, GO-4", "1.27.4", "CVE-2099-0004", false, 0},
+		{"go 1.28rc1\n", "1.28.0-rc.1", "1 known vulnerability, GO-5", "1.28.0", "", false, 0},
+		{"go 1.29.1\n", "1.29.1", "1 known vulnerability, GO-6", "", "", false, 0},
 		{"go 1.26.3\n", "", "", "", "", false, 0},
 		{"go 1.25\n", "", "", "", "", false, 0},
 	} {
@@ -582,7 +582,7 @@ func TestGoItselfIsOneFinding(t *testing.T) {
 		if f.Rule != RuleGoRelease || f.Confidence != finding.ConfidenceLow || f.Severity != finding.SeverityUnrated ||
 			!slices.Equal(f.Locations, []finding.Location{{File: "go.mod", Package: "go", Version: c.version}}) ||
 			!strings.HasSuffix(f.Title, " have "+c.known) ||
-			f.Fix != goFixText(c.version, c.clears) || f.CVE != c.cve || f.KEV != c.kev || f.EPSS != c.epss {
+			f.Fix != goFixText(c.version, c.clears, 0) || f.CVE != c.cve || f.KEV != c.kev || f.EPSS != c.epss {
 			t.Errorf("%q: %v; want %s, clear at %q, CVE %q, exploited %v, score %v", c.lines, f, c.known, c.clears, c.cve, c.kev, c.epss)
 		}
 	}
@@ -597,11 +597,70 @@ func TestGoItselfIsOneFinding(t *testing.T) {
 
 // The fix names the toolchain line first, and says what each line does.
 func TestGoFixText(t *testing.T) {
-	got := goFixText("1.25.3", "1.26.3")
+	got := goFixText("1.25.3", "1.26.3", 0)
 	tool, line := strings.Index(got, "toolchain line of go.mod to go1.26.3"), strings.Index(got, "its go line to 1.26.3")
 	if tool < 0 || line < tool || !strings.Contains(got, "every project that uses it") || !strings.Contains(got, "GOTOOLCHAIN=local") {
 		t.Errorf("fix = %q", got)
 	}
+	if strings.Contains(got, "no fix yet") {
+		t.Errorf("fix with nothing that stays = %q", got)
+	}
+	// Each says where the advisories can be read.
+	for _, c := range []struct {
+		clears string
+		stay   int
+		want   string
+	}{
+		{"", 0, "names no later Go release"}, {"1.26.3", 0, "go1.26.3"},
+		{"1.26.3", 1, "1 advisory has no fix yet and covers"}, {"1.26.3", 2, "2 advisories have no fix yet and cover "},
+	} {
+		if got := goFixText("1.25.3", c.clears, c.stay); !strings.Contains(got, c.want) || !strings.Contains(got, "https://pkg.go.dev/vuln/") || !strings.Contains(got, "govulncheck") {
+			t.Errorf("clear at %q, %d stay: %q, want %q and where to read", c.clears, c.stay, got, c.want)
+		}
+	}
+}
+
+// An advisory that no release fixes does not hide the release that clears the
+// others. The finding says how many stay, and is another one when they change.
+func TestGoReleaseBesideAnAdvisoryWithoutAFix(t *testing.T) {
+	about := func(id, name, events string) string {
+		return `{"id": "` + id + `", "affected": [{"package": {"ecosystem": "Go", "name": "` + name + `"}, "ranges": [{"type": "SEMVER", "events": [` + events + `]}]}]}`
+	}
+	const endless = `{"introduced": "0"}`
+	root, pack := t.TempDir(), t.TempDir()
+	write(t, root, "go.mod", "module example.invalid/fake/app\n\ngo 1.25.3\n")
+	write(t, pack, "a.json", about("GO-1", "stdlib", `{"introduced": "0"}, {"fixed": "1.25.4"}`))
+	write(t, pack, "b.json", about("GO-2", "toolchain", `{"introduced": "0"}, {"fixed": "1.25.5"}`))
+	ids := map[string]string{}
+	step := func(name, known, fix string) {
+		t.Helper()
+		fs, _ := scan(t, New(Config{Pack: pack}), root)
+		if len(fs) != 1 || !strings.HasSuffix(fs[0].Title, known) || fs[0].Fix != fix {
+			t.Fatalf("%s: %v; want %s and the fix %q", name, fs, known, fix)
+		}
+		if other, seen := ids[fs[0].ID]; seen {
+			t.Errorf("%s: the same ID as %s", name, other)
+		}
+		ids[fs[0].ID] = name
+	}
+	step("all fixed", "2 known vulnerabilities", goFixText("1.25.3", "1.25.5", 0))
+	write(t, pack, "c.json", about("GO-3", "stdlib", endless))
+	step("one without a fix", "3 known vulnerabilities", goFixText("1.25.3", "1.25.5", 1))
+	write(t, pack, "d.json", about("GO-4", "toolchain", endless))
+	step("two without a fix", "4 known vulnerabilities", goFixText("1.25.3", "1.25.5", 2))
+	// One that begins with a later Go does not cover this one, and stays.
+	write(t, pack, "d.json", about("GO-4", "toolchain", `{"introduced": "1.25.5"}`))
+	write(t, pack, "c.json", about("GO-3", "stdlib", `{"introduced": "0"}, {"fixed": "1.25.2"}`))
+	step("one that begins later", "2 known vulnerabilities", goFixText("1.25.3", "1.25.5", 1))
+	// With no release that fixes anything, each advisory is in the ID.
+	for _, f := range []string{"a.json", "b.json"} {
+		write(t, pack, f, about("GO-9", "stdlib", `{"introduced": "0"}, {"fixed": "1.20.0"}`))
+	}
+	write(t, pack, "c.json", about("GO-3", "stdlib", endless))
+	write(t, pack, "d.json", about("GO-5", "stdlib", `{"introduced": "1.99.0"}`))
+	step("no fix at all", "1 known vulnerability, GO-3", goFixText("1.25.3", "", 0))
+	write(t, pack, "d.json", about("GO-4", "stdlib", endless))
+	step("no fix at all, one more", "2 known vulnerabilities", goFixText("1.25.3", "", 0))
 }
 
 // One finding for many advisories fails the gate when one of them would.

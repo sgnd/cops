@@ -71,6 +71,10 @@ type Target struct {
 // A list that is longer, or holds any other path, fails the engine as a bad
 // count.
 //
+// NoEnd are the IDs of the advisories the engine left out (CountNoEnd), at most
+// MaxNoEnd of them, each once. They are text from the advisory data. A longer
+// list, or an ID of another shape, fails the engine as a bad count.
+//
 // Stopped is set by an engine that stopped at a limit before its checks were
 // done, with a nil error. Its findings are kept, also when the limit was its
 // timeout, and the runner counts it as capped, so its kinds are incomplete. So
@@ -84,6 +88,7 @@ type Result struct {
 	Findings  []finding.Finding
 	Counts    map[Count]int
 	Installed []string
+	NoEnd     []string
 	Stopped   Stop
 	Forbidden bool
 }
@@ -91,6 +96,10 @@ type Result struct {
 // MaxInstalled is how many folders passed over as installed an engine, and
 // a kind, name at most. The count says how many there were.
 const MaxInstalled = 10
+
+// MaxNoEnd is how many advisories left out an engine, and a kind, name at most.
+// The count says how many there were.
+const MaxNoEnd = 10
 
 // Count names a number an engine reports about its scan. The list is
 // closed, so a count name never carries text from a scan.

@@ -296,9 +296,9 @@ func (l *loader) belowWanted(name string) bool {
 // version further down (client/v3), and malware, which is a whole module.
 //
 // A range without an end would blame every later version of the wanted module,
-// with no upgrade to clear it. Such a range is left out, unless the advisory
-// says where the known affected versions end; what is left out is counted
-// (Summary.NoEnd). Malware is not: all of its versions are meant.
+// with no upgrade to clear it. Such a range is left out after the version where
+// the advisory says the known affected ones end, if it does (split); what is
+// left out is counted (Summary.NoEnd) and named (engine.Result). Malware is not: all of its versions are meant.
 func (l *loader) place() {
 	for _, b := range l.below {
 		af := b.a.affected[b.at]

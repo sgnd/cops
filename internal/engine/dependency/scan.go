@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/finding"
 	"github.com/sgnd/cops/internal/openfile"
 )
@@ -150,13 +151,14 @@ var npmLockNames = map[string]bool{
 // findings, merged by ID and sorted, and the summary. An error means the
 // scan did not finish: it returns no findings.
 func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summary, error) {
-	fs, sum, _, err := e.scan(ctx, root)
+	fs, sum, _, err := e.scan(ctx, root, new([]string))
 	return fs, sum, err
 }
 
 // scan is Scan, and names the file or folder an error is about, relative to
-// root, or "" when it is about none.
-func (e *Engine) scan(ctx context.Context, root string) (_ []finding.Finding, _ Summary, file string, _ error) {
+// root, or "" when it is about none. It puts the first engine.MaxNoEnd IDs of
+// the advisories Summary.NoEnd counts in noEnd.
+func (e *Engine) scan(ctx context.Context, root string, noEnd *[]string) (_ []finding.Finding, _ Summary, file string, _ error) {
 	if e.err != nil {
 		return nil, Summary{}, "", e.err
 	}
@@ -205,6 +207,7 @@ func (e *Engine) scan(ctx context.Context, root string) (_ []finding.Finding, _ 
 	}
 	sum.Unreadable += len(p.unclear)
 	sum.NoEnd = len(p.endless)
+	*noEnd = sortedKeys(p.endless)[:min(len(p.endless), engine.MaxNoEnd)]
 	return set.List(), sum, "", nil
 }
 
@@ -542,7 +545,14 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		return m
 	}
 	locals := map[string]map[string]bool{} // by the folder of a Cargo.lock
-	local := func(lock, name string) bool {
+	named := map[string][]string{}         // the folders of the manifests, by the name of their package
+	for _, dir := range cargoManifests {
+		if name := workspaceOf(dir).name; name != "" {
+			named[name] = append(named[name], dir)
+		}
+	}
+	local := func(lock, from string) bool {
+		name := workspaceOf(from).name
 		names, seen := locals[lock]
 		if !seen {
 			var counted Summary // the walk has counted the lock
@@ -550,7 +560,13 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 			names = cargoLocal(src)
 			locals[lock] = names
 		}
-		return names[name]
+		// The name says nothing when another manifest there has it too: one of
+		// the two is a copy. One with its own lock, or one that is excluded, is
+		// not there.
+		return names[name] && !slices.ContainsFunc(named[name], func(dir string) bool {
+			return dir != from && pathUnder(dir, lock) &&
+				(dir == lock || !cargoDirs[dir] && !workspaceOf(lock).excludes(cargoBelow(dir, lock)))
+		})
 	}
 	for _, dir := range cargoManifests {
 		if !cargoCovered(dir, cargoDirs, manifestDirs, workspaceOf, local) {
@@ -618,11 +634,11 @@ func locked(dir string, lockDirs map[string]bool) bool {
 // declares no [workspace], the one beside the nearest manifest above it that
 // declares [workspace], when dir is a member there: its "exclude" does not leave
 // it out, and its "members" lists it or that lock names its package as one
-// without a source (local). Cargo does not build another crate there, so the
+// without a source and no other manifest there has that name (local). Cargo does not build another crate there, so the
 // lock says nothing of it. A manifest on the way whose workspace is not known
 // covers nothing. dir is relative to the root, "." for the root; locks and
 // manifests are the folders with a Cargo.lock and with a Cargo.toml.
-func cargoCovered(dir string, locks, manifests map[string]bool, workspaceOf func(string) cargoManifest, local func(lock, name string) bool) bool {
+func cargoCovered(dir string, locks, manifests map[string]bool, workspaceOf func(string) cargoManifest, local func(lock, from string) bool) bool {
 	if locks[dir] {
 		return true
 	}
@@ -632,8 +648,8 @@ func cargoCovered(dir string, locks, manifests map[string]bool, workspaceOf func
 			case !m.known:
 				return false
 			case m.declared:
-				rel := strings.TrimPrefix(from, dir+"/")
-				return locks[dir] && !m.excludes(rel) && (m.lists(rel) || local(dir, workspaceOf(from).name))
+				rel := cargoBelow(from, dir)
+				return locks[dir] && !m.excludes(rel) && (m.lists(rel) || local(dir, from))
 			}
 		}
 		if dir == "." {
@@ -642,6 +658,9 @@ func cargoCovered(dir string, locks, manifests map[string]bool, workspaceOf func
 		dir = path.Dir(dir)
 	}
 }
+
+// cargoBelow is the path of the folder dir below the folder of a workspace.
+func cargoBelow(dir, workspace string) string { return strings.TrimPrefix(dir, workspace+"/") }
 
 // cargoConfigUnclear says whether the settings files in the .cargo folder of
 // dir may make Cargo use other crates than a Cargo.lock gives. Cargo reads the

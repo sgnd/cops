@@ -956,10 +956,10 @@ func TestAnAdvisoryWithoutAnEndIsSaid(t *testing.T) {
 	root := tree(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.22\n\nrequire example.com/x v0.9.0\n"})
 	data := tree(t, map[string]string{"a.json": `{"id":"GHSA-1","affected":[{"package":{"ecosystem":"Go","name":"example.com/x/pkg"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"}]}]}]}`})
 	code, a, stdout := check(t, "blue", "check", root, "--only", "dependency", "--advisories", data)
-	if code != out.ExitOK || !a.Gate.Passed || len(a.Findings) != 0 || !strings.Contains(stdout, `"no_end":1`) || !strings.Contains(stdout, "dependency: 1 advisory names a path below a Go module used here") {
+	if code != out.ExitOK || !a.Gate.Passed || len(a.Findings) != 0 || !strings.Contains(stdout, `"no_end":1`) || !strings.Contains(stdout, "dependency: 1 advisory names a path below a Go module used here, and no version that fixes the flaw: GHSA-1;") {
 		t.Errorf("exit %d, gate %+v: %s", code, a.Gate, stdout)
 	}
-	if got := noEndNote(2); !strings.Contains(got, "2 advisories name a path") {
+	if got := noEndNote(12, []string{"GHSA-1", "GHSA-2"}); !strings.Contains(got, "12 advisories name a path") || !strings.Contains(got, ": GHSA-1, GHSA-2 and 10 more;") {
 		t.Errorf("note = %q", got)
 	}
 }

@@ -135,6 +135,7 @@ type job struct {
 	findings  []finding.Finding
 	counts    map[Count]int // set for an engine that returned valid counts
 	installed []string      // the folders passed over as installed, sorted
+	noEnd     []string      // the advisories left out, sorted
 	stopped   Stop          // the limit the engine stopped at, if it did
 	forbidden bool          // only 403 pages answered its checks (Result.Forbidden)
 }
@@ -294,6 +295,11 @@ func (ru *job) runEngine(parent context.Context) {
 			ru.status, ru.reason = StatusFailed, ReasonBadCount
 			return
 		}
+		noEnd, ok := ownNoEnd(o.res.NoEnd)
+		if !ok {
+			ru.status, ru.reason = StatusFailed, ReasonBadCount
+			return
+		}
 		if saidStopped {
 			if !slices.Contains(stops, o.res.Stopped) {
 				ru.status, ru.reason = StatusFailed, ReasonBadCount
@@ -301,7 +307,7 @@ func (ru *job) runEngine(parent context.Context) {
 			}
 		}
 		ru.status, ru.findings, ru.counts, ru.installed, ru.stopped = StatusOK, fs, cs, in, o.res.Stopped
-		ru.forbidden = o.res.Forbidden
+		ru.forbidden, ru.noEnd = o.res.Forbidden, noEnd
 	}
 }
 
@@ -349,6 +355,26 @@ func ownInstalled(in []string) ([]string, bool) {
 	slices.Sort(out)
 	for i, p := range out {
 		if !InstalledFolder(p) || i > 0 && out[i-1] == p {
+			return nil, false
+		}
+	}
+	return out, true
+}
+
+// advisoryIDRe is the shape of the ID of an advisory.
+var advisoryIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$`)
+
+// ownNoEnd copies the IDs of the advisories an engine left out, sorted, and
+// says whether there are at most MaxNoEnd, each given once and in the shape of
+// one.
+func ownNoEnd(in []string) ([]string, bool) {
+	if len(in) > MaxNoEnd {
+		return nil, false
+	}
+	out := slices.Clone(in)
+	slices.Sort(out)
+	for i, id := range out {
+		if !advisoryIDRe.MatchString(id) || i > 0 && out[i-1] == id {
 			return nil, false
 		}
 	}
@@ -458,12 +484,16 @@ func report(want map[finding.Kind]bool, runs []*job, set *finding.Set) Report {
 					kr.Counts[CountCapped]++
 				}
 				kr.Installed = append(kr.Installed, ru.installed...)
+				kr.NoEnd = append(kr.NoEnd, ru.noEnd...)
 				kr.Engines = append(kr.Engines, er)
 			}
 		}
 		slices.Sort(kr.Installed)
 		kr.Installed = slices.Compact(kr.Installed)
 		kr.Installed = kr.Installed[:min(len(kr.Installed), MaxInstalled):min(len(kr.Installed), MaxInstalled)]
+		slices.Sort(kr.NoEnd)
+		kr.NoEnd = slices.Compact(kr.NoEnd)
+		kr.NoEnd = kr.NoEnd[:min(len(kr.NoEnd), MaxNoEnd):min(len(kr.NoEnd), MaxNoEnd)]
 		kr.Status, kr.Reason = worst(kr.Engines)
 		// worst takes the reason of the first engine with that status.
 		if i := slices.IndexFunc(kr.Engines, func(e EngineReport) bool { return e.Status == kr.Status }); i >= 0 {

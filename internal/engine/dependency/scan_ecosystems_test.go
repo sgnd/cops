@@ -763,6 +763,7 @@ func TestCargoManifestIsCoveredByALock(t *testing.T) {
 		excludes = "[workspace]\nmembers = [\"a\"]\nexclude = [\"x\"]\n"
 		inline   = "workspace = { members = [\"a\"] }\n"
 		dotted   = "workspace.members = [\"a\"]\n"
+		fakeApp  = "[package]\nname = \"fake-app\"\n" // the lock names it without a source
 	)
 	for name, c := range map[string]struct {
 		files map[string]string
@@ -782,6 +783,11 @@ func TestCargoManifestIsCoveredByALock(t *testing.T) {
 		"not listed, no exclude":                {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "z/Cargo.toml": crate}, 1},
 		"not listed, a path crate of the lock":  {map[string]string{"Cargo.toml": excludes, "Cargo.lock": cratesLock, "z/Cargo.toml": "[package]\nname = \"fake-app\"\n"}, 0},
 		"excluded, with a name of the lock":     {map[string]string{"Cargo.toml": excludes, "Cargo.lock": cratesLock, "x/Cargo.toml": "[package]\nname = \"fake-app\"\n"}, 1},
+		"a copy with the name of a member":      {map[string]string{"Cargo.toml": excludes, "Cargo.lock": cratesLock, "a/Cargo.toml": fakeApp, "z/Cargo.toml": fakeApp}, 1},
+		"a copy with the name of the root":      {map[string]string{"Cargo.toml": fakeApp + excludes, "Cargo.lock": cratesLock, "z/Cargo.toml": fakeApp}, 1},
+		"two with a name of the lock":           {map[string]string{"Cargo.toml": excludes, "Cargo.lock": cratesLock, "y/Cargo.toml": fakeApp, "z/Cargo.toml": fakeApp}, 2},
+		"a path crate and an excluded copy":     {map[string]string{"Cargo.toml": excludes, "Cargo.lock": cratesLock, "x/Cargo.toml": fakeApp, "z/Cargo.toml": fakeApp}, 1},
+		"a path crate and a copy with a lock":   {map[string]string{"Cargo.toml": excludes, "Cargo.lock": cratesLock, "y/Cargo.toml": fakeApp, "y/Cargo.lock": cratesLock, "z/Cargo.toml": fakeApp}, 0},
 		"a byte order mark in both":             {map[string]string{"Cargo.toml": "\ufeff" + members, "Cargo.lock": cratesLock, "a/Cargo.toml": "\ufeff" + crate}, 0},
 		"below a plain package":                 {map[string]string{"Cargo.toml": crate, "Cargo.lock": cratesLock, "a/Cargo.toml": crate}, 1},
 		"below a plain package, two down":       {map[string]string{"Cargo.toml": crate, "Cargo.lock": cratesLock, "a/b/Cargo.toml": crate}, 1},

@@ -65,6 +65,7 @@ type KindReport struct {
 	Reason    Reason         `json:"reason"`
 	Counts    map[Count]int  `json:"counts"`
 	Installed []string       `json:"installed_folders,omitempty"`
+	NoEnd     []string       `json:"-"` // the first of the advisories its engines left out (CountNoEnd), sorted; a note names them
 	File      string         `json:"-"` // what the engine that gave Reason stopped at, if it said (Failure)
 	Engines   []EngineReport `json:"engines"`
 }

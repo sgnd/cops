@@ -224,7 +224,7 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, co
 			d.Notes = append(d.Notes, goUnknownNote(n))
 		}
 		if n := k.Counts[engine.CountNoEnd]; k.Kind == finding.KindDependency && n > 0 {
-			d.Notes = append(d.Notes, noEndNote(n))
+			d.Notes = append(d.Notes, noEndNote(n, k.NoEnd))
 		}
 		if k.Kind == finding.KindSecret && k.Counts[engine.CountUnreadable] > 0 {
 			d.Notes = append(d.Notes, "secret: some text files have a NUL byte, so they were not checked")
@@ -423,13 +423,22 @@ func unresolvedNote(n int) string {
 		" not checked: a requirement that is not pinned with ==, a version range, a branch, a property that is not defined, a file that a requirements file or a pom names and that is not in this folder, or a settings file that may make the package manager use other packages than its lockfile gives; pin the version to check it"
 }
 
-// noEndNote says that n advisories were left out, and why.
-func noEndNote(n int) string {
+// noEndNote says that n advisories were left out, names the first of them, and
+// says why. The IDs are text from the advisory data, in the shape of an ID.
+func noEndNote(n int, ids []string) string {
 	what := "1 advisory names"
 	if n != 1 {
 		what = fmt.Sprintf("%d advisories name", n)
 	}
-	return "dependency: " + what + " a path below a Go module used here, and no version where the flaw ends; cops cannot tell whether that is a package of the module or another module, so this is not reported as a finding"
+	named := ""
+	if len(ids) > 0 {
+		named = ": " + strings.Join(ids, ", ")
+		if more := n - len(ids); more > 0 {
+			named += fmt.Sprintf(" and %d more", more)
+		}
+	}
+	return "dependency: " + what + " a path below a Go module used here, and no version that fixes the flaw" + named +
+		"; cops cannot tell whether that is a package of the module or another module, so this is not reported as a finding"
 }
 
 // goUnknownNote says that Go itself was not checked for n go.mod files.
