@@ -525,6 +525,7 @@ func TestHelpOfABuiltCommandNamesItsArgumentAndFlags(t *testing.T) {
 		{"update", "cops update [flags]", []string{"--data", "--timeout"}},
 		{"schema", "cops schema [flags]", []string{"--coming-soon"}},
 		{"version", "cops version", nil},
+		{"red grant remove", "cops red grant remove HOST [flags]", []string{"--unreadable"}},
 	} {
 		h := help(t, append(strings.Fields(tt.command), "--help")...)
 		var names []string

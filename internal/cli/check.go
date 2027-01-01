@@ -100,11 +100,7 @@ func flagError(set *flag.FlagSet, typed int, err error) *out.Error {
 	}
 	var names []string
 	set.VisitAll(func(fl *flag.Flag) { names = append(names, "--"+fl.Name) })
-	known := "it takes no flag"
-	if len(names) > 0 {
-		known = "the flags are " + strings.Join(names, ", ")
-	}
-	return out.Usage("unknown flag: word %d after the command, not repeated here as it may be a secret; %s", at, known)
+	return out.Usage("unknown flag: word %d after the command, not repeated here as it may be a secret; the flags are %s", at, strings.Join(names, ", "))
 }
 
 // kinds are the kinds to check out of those the team has, after --only and

@@ -147,7 +147,8 @@ over by Cops itself, counted as `installed` and named in
    the person does not own or may not test in writing. Where there is no
    permission, ask the human to save one or to run it themselves. Where the
    answer says that a saved permission cannot be used, or `cops red grant list`
-   shows a `problem` for it, tell the human what is wrong; do not edit the file.
+   shows a `problem` for it, tell the human what is wrong and the
+   command it names; do not edit the file.
 5. **Do not fetch on your own.** `cops update --data` is allowed when the
    gate fails for lack of data or the human asks. A check never fetches by
    itself.

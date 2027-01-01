@@ -110,10 +110,7 @@ func runRedGrantList(c call) (Result, *out.Error) {
 	}
 	ls := make([]listedGrant, len(gs))
 	for i, g := range gs {
-		ls[i].Grant = g
-		if err := grant.Validate(g); err != nil {
-			ls[i].Problem = err.Error()
-		}
+		ls[i] = listedGrant{Grant: g, Problem: problem(g, i > 0 && gs[i-1].Target == g.Target)}
 	}
 	return Result{Data: map[string]any{"grants": ls}, Text: listText(ls)}, nil
 }
@@ -126,35 +123,102 @@ type listedGrant struct {
 	Problem string `json:"problem,omitempty"`
 }
 
+// problem says why no check can use g, or "". again is true for an entry after
+// the first one of its host: a check reads the first only.
+func problem(g grant.Grant, again bool) string {
+	host, _, ok := parseHost(g.Target)
+	switch {
+	case !ok:
+		return "its host is blank or not a host name or address; cops red grant remove --unreadable deletes it"
+	case host != g.Target:
+		return fmt.Sprintf("its host is not written as %s; cops red grant remove %s deletes every entry of that host", host, host)
+	case again:
+		return fmt.Sprintf("it is not the first entry of its host; cops red grant remove %s deletes them all", host)
+	}
+	if err := grant.Validate(g); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// unreadable is the flag of remove for entries that no host names, and the
+// word a person types to confirm it.
+const unreadable = "unreadable"
+
+// grantRemoveFlags are the flags of taking a saved permission away.
+type grantRemoveFlags struct {
+	set        *flag.FlagSet
+	unreadable bool
+}
+
+func newGrantRemoveFlags() *grantRemoveFlags {
+	f := &grantRemoveFlags{set: flag.NewFlagSet("remove", flag.ContinueOnError)}
+	f.set.SetOutput(io.Discard) // its messages repeat what was typed
+	f.set.BoolVar(&f.unreadable, unreadable, false, "in place of HOST: delete every entry whose host is blank or not a host name or address")
+	return f
+}
+
+// parse returns the target, or "" with --unreadable, which stands alone.
+func (f *grantRemoveFlags) parse(rest []string) (string, *out.Error) {
+	target := ""
+	if len(rest) > 0 && rest[0] != "--" && strings.HasPrefix(rest[0], "-") {
+		if err := f.set.Parse(rest); err != nil {
+			return "", flagError(f.set, len(rest), err)
+		}
+		target = f.set.Arg(0)
+	} else {
+		var uerr *out.Error
+		if target, uerr = targetThenFlags(f.set, rest, "remove"); uerr != nil {
+			return "", uerr
+		}
+	}
+	if f.unreadable == (target != "" || f.set.NArg() > 0) {
+		return "", out.Usage("give the target first: cops red grant remove HOST; or --unreadable alone")
+	}
+	return target, nil
+}
+
 // runRedGrantRemove deletes the saved permission for a target. Removing it
-// takes the permission away, so it is person-only too.
+// takes the permission away, so it is person-only too. It takes every entry of
+// the host, in whatever form a file edited by hand has it.
 func runRedGrantRemove(c call) (Result, *out.Error) {
-	target, uerr := targetThenFlags(flag.NewFlagSet("remove", flag.ContinueOnError), c.rest, "remove")
+	f := newGrantRemoveFlags()
+	target, uerr := f.parse(c.rest)
 	if uerr != nil {
 		return Result{}, uerr
 	}
 	if perr := refuseAgent(c, Key{Scope: "grant", Verb: "remove"}); perr != nil {
 		return Result{}, perr
 	}
-	host, _, ok := parseHost(target)
-	if !ok {
-		return Result{}, out.Usage("the target is not one host name or address; give it without a scheme, a port, a path or a range")
+	word, question := unreadable, grantRemoveUnreadableQuestion
+	match := func(t string) bool { _, _, ok := parseHost(t); return !ok }
+	if !f.unreadable {
+		host, _, ok := parseHost(target)
+		if !ok {
+			return Result{}, out.Usage("the target is not one host name or address; give it without a scheme, a port, a path or a range")
+		}
+		word, question = host, grantRemoveQuestion(host)
+		match = func(t string) bool { h, _, ok := parseHost(t); return ok && h == host }
 	}
-	if !c.confirm(host, grantRemoveQuestion(host)) {
+	if !c.confirm(word, question) {
 		return Result{}, out.NeedsPerson("not confirmed, so nothing was removed")
 	}
 	dir, herr := homeDir()
 	if herr != nil {
 		return Result{}, herr
 	}
-	removed, err := grant.Open(dir).Remove(host)
+	removed, err := grant.Open(dir).RemoveFunc(match)
 	if err != nil {
 		return Result{}, homeErr(err)
 	}
-	if !removed {
-		return Result{}, out.Errf(out.ExitNotFound, "NOT_FOUND", "run cops red grant list to see the saved permissions", "there is no saved permission for %s", host)
+	none, done := "there is no saved permission for "+word, "removed the saved permission for "+word+"\n"
+	if f.unreadable {
+		none, done = "every saved permission has a host cops can read", "removed every saved permission without a host cops can read\n"
 	}
-	return Result{Data: map[string]any{"removed": host}, Text: "removed the saved permission for " + host + "\n"}, nil
+	if !removed {
+		return Result{}, out.Errf(out.ExitNotFound, "NOT_FOUND", "run cops red grant list to see the saved permissions", "%s", none)
+	}
+	return Result{Data: map[string]any{"removed": word}, Text: done}, nil
 }
 
 // homeDir is cops's folder, or the HOME error.
@@ -259,6 +323,10 @@ func grantAddQuestion(host string) string {
 func grantRemoveQuestion(host string) string {
 	return fmt.Sprintf("cops will delete the saved permission for %s: later red checks of this host will ask again.", host)
 }
+
+// grantRemoveUnreadableQuestion is the same question for --unreadable. There is
+// no host name to type, so it names the word that is taken in its place.
+const grantRemoveUnreadableQuestion = "cops will delete every saved permission whose host is blank or not a host name or address. No check uses them.\nThere is no host name to type: type the word " + unreadable + " in its place."
 
 func addText(g grant.Grant) string {
 	var b strings.Builder

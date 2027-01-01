@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -585,6 +586,9 @@ func TestValidate(t *testing.T) {
 		{"authorised, no date", func(g *Grant) { g.Until = "" }, "an authorised grant needs an end date"},
 		{"authorised, a day only", func(g *Grant) { g.Until = "2999-01-01" }, "an authorised grant needs an end date"},
 		{"unknown basis", func(g *Grant) { g.Basis = "borrowed" }, `a grant is owned or authorised, not "borrowed"`},
+		{"a basis of 100 characters", func(g *Grant) { g.Basis = Basis(strings.Repeat("é", 100)) }, `a grant is owned or authorised, not "` + strings.Repeat("é", 100) + `"`},
+		{"a longer basis is cut", func(g *Grant) { g.Basis = Basis(strings.Repeat("é", 101)) }, `a grant is owned or authorised, not "` + strings.Repeat("é", 100) + `"...`},
+		{"a longer scope entry is cut", func(g *Grant) { g.Scope = []string{strings.Repeat("x", 101)} }, `the egress scope entry "` + strings.Repeat("x", 100) + `"... is not an address or a CIDR`},
 		{"no scope", func(g *Grant) { g.Scope = nil }, "a grant must allow at least one address or range"},
 		{"by an agent", func(g *Grant) { g.By = "agent" }, "a grant is a person's decision; it cannot be saved for an agent"},
 		{"by a script", func(g *Grant) { g.By = "script" }, "a grant is a person's decision; it cannot be saved for an agent"},

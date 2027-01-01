@@ -398,6 +398,95 @@ func TestGrantListShowsWhatIsWrong(t *testing.T) {
 	}
 }
 
+// editedGrants is a file edited by hand: only the first entry of b.example can
+// be used.
+const editedGrants = `[
+{"target":"","scope":["192.0.2.1"],"basis":"owned","by":"person"},
+{"target":"Example.com","scope":["192.0.2.2"],"basis":"owned","by":"person"},
+{"target":"b.example","scope":["192.0.2.3"],"basis":"owned","by":"person"},
+{"target":"b.example","scope":["192.0.2.4"],"basis":"owned","by":"person"},
+{"target":"example.com","scope":["192.0.2.5"],"basis":"","by":"person"},
+{"target":"https://c.example","scope":["192.0.2.6"],"basis":"owned","by":"person"}]`
+
+// A list names every entry that no check uses, and how to delete one whose
+// host is the trouble.
+func TestGrantListNamesEveryEntryNoCheckUses(t *testing.T) {
+	const noHost = "its host is blank or not a host name or address; cops red grant remove --unreadable deletes it"
+	grantsFile(t, editedGrants)
+	r, err := runRedGrantList(call{agent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, g := range r.Data.(map[string]any)["grants"].([]listedGrant) {
+		got = append(got, g.Scope[0]+" "+g.Problem)
+	}
+	want := []string{
+		"192.0.2.1 " + noHost,
+		"192.0.2.2 its host is not written as example.com; cops red grant remove example.com deletes every entry of that host",
+		"192.0.2.3 ",
+		"192.0.2.4 it is not the first entry of its host; cops red grant remove b.example deletes them all",
+		`192.0.2.5 a grant is owned or authorised, not ""`,
+		"192.0.2.6 " + noHost,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("list =\n%q\nwant\n%q", got, want)
+	}
+}
+
+// Remove takes every entry of a host, in each form it is written in, and with
+// --unreadable every entry without a host. It keeps all others.
+func TestGrantRemoveOfEntriesEditedByHand(t *testing.T) {
+	for _, tt := range []struct {
+		name, arg, word, text string
+		left                  []string
+	}{
+		{"another form", "example.com", "example.com", "removed the saved permission for example.com\n", []string{"192.0.2.1", "192.0.2.3", "192.0.2.4", "192.0.2.6"}},
+		{"two entries", "b.example", "b.example", "removed the saved permission for b.example\n", []string{"192.0.2.1", "192.0.2.2", "192.0.2.5", "192.0.2.6"}},
+		{"no host", "--unreadable", "unreadable", "removed every saved permission without a host cops can read\n", []string{"192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			grantsFile(t, editedGrants)
+			left := func() []string {
+				r, err := runRedGrantList(call{agent: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var ss []string
+				for _, g := range r.Data.(map[string]any)["grants"].([]listedGrant) {
+					ss = append(ss, g.Scope[0])
+				}
+				return ss
+			}
+			if _, err := runRedGrantRemove(call{rest: []string{tt.arg}, agent: true, confirm: yes}); err == nil || err.Code != "NEEDS_PERSON" {
+				t.Errorf("an agent: err = %v, want NEEDS_PERSON", err)
+			}
+			word, question := "", ""
+			no := func(w, q string) bool { word, question = w, q; return false }
+			if _, err := runRedGrantRemove(call{rest: []string{tt.arg}, confirm: no}); errText(err) != "NEEDS_PERSON: not confirmed, so nothing was removed" {
+				t.Errorf("a person says no: err = %q", errText(err))
+			}
+			if word != tt.word || !strings.Contains(question, tt.word) {
+				t.Errorf("asked for the word %q with %q, want %q in both", word, question, tt.word)
+			}
+			if got := left(); len(got) != 6 {
+				t.Fatalf("without a yes %q are left, want all six", got)
+			}
+			r, err := runRedGrantRemove(call{rest: []string{tt.arg}, confirm: yes})
+			if err != nil || r.Text != tt.text {
+				t.Errorf("text = %q, err = %q; want %q", r.Text, errText(err), tt.text)
+			}
+			if got := left(); !slices.Equal(got, tt.left) {
+				t.Errorf("left = %q, want %q", got, tt.left)
+			}
+		})
+	}
+	grantsFile(t, "")
+	if _, err := runRedGrantRemove(call{rest: []string{"--unreadable"}, confirm: yes}); errText(err) != "NOT_FOUND: every saved permission has a host cops can read" {
+		t.Errorf("nothing to remove: err = %q", errText(err))
+	}
+}
+
 // The last day --until takes is the last whose end can be stored.
 func TestGrantAddLastDate(t *testing.T) {
 	grantsFile(t, "")
