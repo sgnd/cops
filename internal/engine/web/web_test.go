@@ -207,8 +207,9 @@ func TestAPageThatRefusesIsCounted(t *testing.T) {
 }
 
 // An offer of an old version or of a weak cipher that gets no answer is
-// counted, and the check stays complete. A refusal, by an alert or by closing
-// the connection, is an answer and is not counted.
+// counted, and the check stays complete. A refusal, by an alert, by ending the
+// connection or by picking a version that was not offered, is an answer and is
+// not counted.
 func TestAnOfferWithoutAnAnswerIsCounted(t *testing.T) {
 	// The main offer goes up to TLS 1.3, that of the weak ciphers up to 1.2,
 	// that of the old versions up to 1.1.
@@ -220,6 +221,20 @@ func TestAnOfferWithoutAnAnswerIsCounted(t *testing.T) {
 	silent := func(*tls.ClientHelloInfo) { <-hold }
 	refuse := func(*tls.ClientHelloInfo) {}
 	hangUp := func(h *tls.ClientHelloInfo) { _ = h.Conn.Close() }
+	reset := func(h *tls.ClientHelloInfo) {
+		if c, ok := h.Conn.(*net.TCPConn); ok {
+			_ = c.SetLinger(0) // the close then sends a reset
+		}
+		_ = h.Conn.Close()
+	}
+	// A server hello with a version that was not offered: 3.minor, no session,
+	// one cipher, no extension.
+	picks := func(minor byte) func(*tls.ClientHelloInfo) {
+		return func(h *tls.ClientHelloInfo) {
+			hello := append([]byte{22, 3, 3, 0, 42, 2, 0, 0, 38, 3, minor}, make([]byte, 32)...)
+			_, _ = h.Conn.Write(append(hello, 0, 0xc0, 0x2b, 0))
+		}
+	}
 	for _, tt := range []struct {
 		name            string
 		at              func(*tls.ClientHelloInfo) bool
@@ -232,6 +247,10 @@ func TestAnOfferWithoutAnAnswerIsCounted(t *testing.T) {
 		{"refuses a weak cipher", weak, refuse, 0, 0},
 		{"hangs up on an old version", old, hangUp, 0, 0},
 		{"hangs up on a weak cipher", weak, hangUp, 0, 0},
+		{"resets an old version", old, reset, 0, 0},
+		{"resets a weak cipher", weak, reset, 0, 0},
+		{"picks TLS 1.2 for an old version", old, picks(3), 0, 0},
+		{"picks TLS 1.3 for a weak cipher", weak, picks(4), 0, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := baseConfig(t, validCert(t))

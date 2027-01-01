@@ -204,6 +204,7 @@ var headerRe = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 
 // httpLineRe is the end of an HTTP request line, after any of the separators
 // a server may take: a space, a tab, a vertical tab, a form feed or a bare CR.
+// A newline counts too, so a line that starts with HTTP/1 is refused as well.
 var httpLineRe = regexp.MustCompile(`(?i)[\s\v]HTTP/[0-9]`)
 
 // overrides are the names, in small letters and with dashes, by which a

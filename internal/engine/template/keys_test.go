@@ -58,6 +58,7 @@ func TestParseRefusesWhatItDoesNotCarryOut(t *testing.T) {
 		{"http in a tcp input, after a vertical tab", keysHead + "tcp:\n  - inputs:\n      - data: \"POST /a\\vHTTP/1.1\\r\\n\\r\\n\"\n" + keysMatch, ErrDisallowedMethod},
 		{"http in a tcp input, after a form feed", keysHead + "tcp:\n  - inputs:\n      - data: \"POST /a\\fHTTP/1.1\\r\\n\\r\\n\"\n" + keysMatch, ErrDisallowedMethod},
 		{"http in a tcp input, after a carriage return", keysHead + "tcp:\n  - inputs:\n      - data: \"POST /a\\rHTTP/1.1\\r\\n\\r\\n\"\n" + keysMatch, ErrDisallowedMethod},
+		{"http in a tcp input, after a newline", keysHead + "tcp:\n  - inputs:\n      - data: \"POST /a\\nHTTP/1.1\\r\\n\\r\\n\"\n" + keysMatch, ErrDisallowedMethod},
 		{"an unknown variable in a header", keysHTTP + "    headers:\n      X-A: \"{{nope}}\"\n" + keysMatch, ErrUnknownVar},
 		{"variables", keysHTTP + keysMatch + "variables:\n  a: b\n", ErrUnsupportedKey},
 		{"tcp port", keysTCP + "    port: 6379\n" + keysMatch, ErrOtherTarget},
