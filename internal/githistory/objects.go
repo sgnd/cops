@@ -137,7 +137,7 @@ func (r *Repo) loose(ctx context.Context, id hash, max int64, head int) (int, in
 	if err != nil || !info.Mode().IsRegular() {
 		return 0, 0, nil, ErrDamaged
 	}
-	f, err := openfile.In(r.common, name)
+	f, _, err := openfile.RegularIn(r.common, name)
 	if err != nil {
 		return 0, 0, nil, ErrDamaged
 	}
@@ -215,7 +215,7 @@ func (r *Repo) openRegular(name string) (*os.File, int64, error) {
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, 0, ErrDamaged
 	}
-	f, err := openfile.In(r.common, name)
+	f, info, err := openfile.RegularIn(r.common, name)
 	if err != nil {
 		return nil, 0, ErrDamaged
 	}

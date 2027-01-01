@@ -4,6 +4,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+
+	"github.com/sgnd/cops/internal/openfile"
 )
 
 // Installed knows the folders below a scan root that a package manager
@@ -26,7 +28,7 @@ type Installed struct {
 // and composer.lock files below root, each up to DefaultMaxLockfileSize
 // bytes, and never a file outside root. Close it when the walk is done.
 func OpenInstalled(root string) (*Installed, error) {
-	r, err := os.OpenRoot(filepath.Clean(root))
+	r, err := openfile.Root(filepath.Clean(root))
 	if err != nil {
 		return nil, errRoot
 	}

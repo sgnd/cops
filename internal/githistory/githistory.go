@@ -110,7 +110,7 @@ func Open(root string) (*Repo, error) {
 	r := &Repo{}
 	switch {
 	case info.IsDir():
-		if r.common, err = os.OpenRoot(dotgit); err != nil {
+		if r.common, err = openfile.Root(dotgit); err != nil {
 			return nil, ErrPlace
 		}
 		r.own = r.common
@@ -193,7 +193,7 @@ func (r *Repo) openWorktree(dotgit string, info fs.FileInfo) error {
 	if err != nil {
 		return err
 	}
-	if r.own, err = os.OpenRoot(own); err != nil {
+	if r.own, err = openfile.Root(own); err != nil {
 		return ErrPlace
 	}
 	var paths [2]string
@@ -209,7 +209,7 @@ func (r *Repo) openWorktree(dotgit string, info fs.FileInfo) error {
 	if there, err := os.Lstat(paths[0]); err != nil || !os.SameFile(info, there) {
 		return ErrPlace
 	}
-	if r.common, err = os.OpenRoot(paths[1]); err != nil {
+	if r.common, err = openfile.Root(paths[1]); err != nil {
 		return ErrPlace
 	}
 	// A path can lead through links, so the folders that were opened are
@@ -259,7 +259,7 @@ func small(o *os.Root, name string) ([]byte, error) {
 	if info.Size() > maxSmall {
 		return nil, ErrTooLarge
 	}
-	f, err := openfile.In(o, name)
+	f, _, err := openfile.RegularIn(o, name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}

@@ -33,9 +33,11 @@ func TestAPipeIsNotWaitedFor(t *testing.T) {
 		open func() (*os.File, error)
 		want error
 	}{
-		"Open":    {func() (*os.File, error) { return Open(p) }, nil},
-		"In":      {func() (*os.File, error) { return In(root, "pipe") }, nil},
-		"Regular": {func() (*os.File, error) { f, _, err := Regular(p); return f, err }, ErrNotRegular},
+		"Open":      {func() (*os.File, error) { return Open(p) }, nil},
+		"In":        {func() (*os.File, error) { return In(root, "pipe") }, nil},
+		"Regular":   {func() (*os.File, error) { f, _, err := Regular(p); return f, err }, ErrNotRegular},
+		"RegularIn": {func() (*os.File, error) { f, _, err := RegularIn(root, "pipe"); return f, err }, ErrNotRegular},
+		"Root":      {func() (*os.File, error) { _, err := Root(p); return nil, err }, ErrNotFolder},
 	} {
 		done := make(chan error, 1)
 		go func() {

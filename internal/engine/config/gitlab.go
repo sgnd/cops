@@ -66,7 +66,7 @@ type glFile struct {
 // scanGitLab checks the GitLab CI files at rels and the files of the
 // repository they include.
 func (e *Engine) scanGitLab(ctx context.Context, dir string, rels []string, sum *Summary, set *finding.Set) error {
-	root, err := os.OpenRoot(dir)
+	root, err := openfile.Root(dir)
 	if err != nil {
 		return errRead
 	}
