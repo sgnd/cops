@@ -75,11 +75,17 @@ type Target struct {
 // done, with a nil error. Its findings are kept, also when the limit was its
 // timeout, and the runner counts it as capped, so its kinds are incomplete. So
 // is an engine that did ask everything and was refused each time (StopRefused).
+//
+// Forbidden is set by an engine whose checks were answered by 403 pages alone.
+// Such a page may be a closed door of the application or a filter in front of
+// all of it. The report decides: with no page of the application from another
+// engine of the run, it is StopRefused.
 type Result struct {
 	Findings  []finding.Finding
 	Counts    map[Count]int
 	Installed []string
 	Stopped   Stop
+	Forbidden bool
 }
 
 // MaxInstalled is how many folders passed over as installed an engine, and

@@ -82,6 +82,59 @@ func TestOnlyTheWebKindIsRefusedByPages(t *testing.T) {
 	}
 }
 
+// forbidden is an engine whose checks were answered by 403 pages alone.
+type forbidden struct{ *fake }
+
+func (f forbidden) Run(context.Context, Target) (Result, error) {
+	return Result{Counts: map[Count]int{CountRequests: 2, CountRefused: 2}, Forbidden: true}, nil
+}
+
+// A 403 is an answer only when another engine of the run saw a page of the
+// application. Else a filter may stand in front of all of it, and the web kind
+// is incomplete. The kinds beside it are not.
+func TestForbiddenPagesNeedAPageOfTheApplication(t *testing.T) {
+	both := []finding.Kind{finding.KindWeb, finding.KindTLS}
+	for _, tt := range []struct {
+		name   string
+		kinds  []finding.Kind // of the passive check; none leaves it out
+		counts map[Count]int
+		err    error
+		ok     bool
+	}{
+		{"the start page came", both, map[Count]int{CountRequests: 3}, nil, true},
+		{"a TLS offer without an answer", both, map[Count]int{CountRequests: 3, CountOldTLS: 1}, nil, true},
+		{"the start page refused", both, map[Count]int{CountRequests: 3, CountRefused: 1}, nil, false},
+		{"its headers did not come", both, map[Count]int{CountRequests: 3, CountUnreadable: 1}, nil, false},
+		{"no way to the host", both, map[Count]int{CountRequests: 1, CountNotSeen: 1}, nil, false},
+		{"no HTTPS", both, map[Count]int{CountRequests: 1, CountNoAnswer: 1}, nil, false},
+		{"no request", both, nil, nil, false},
+		{"the passive check failed", both, map[Count]int{CountRequests: 3}, errors.New("broke"), false},
+		{"only TLS was looked at", []finding.Kind{finding.KindTLS}, map[Count]int{CountRequests: 3}, nil, false},
+		{"no passive check", nil, nil, nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			engines := []Engine{forbidden{newFake("a", both...)}}
+			if tt.kinds != nil {
+				passive := newFake("b", tt.kinds...)
+				passive.counts, passive.err = tt.counts, tt.err
+				engines = append(engines, passive)
+			}
+			rep := run(t, mustNew(t, 2, engines...), only(both...))
+			stop, capped := StopRefused, 1
+			if tt.ok {
+				stop, capped = "", 0
+			}
+			web := kindOf(t, rep, finding.KindWeb).Engines[0]
+			if web.Stopped != stop || web.Counts[CountCapped] != capped || tt.ok != (len(rep.Incomplete()) == 0 && !rep.Failed()) {
+				t.Errorf("web = %+v, incomplete %v; want stopped %q", web, rep.Incomplete(), stop)
+			}
+			if e := kindOf(t, rep, finding.KindTLS).Engines[0]; e.Stopped != "" || e.Counts[CountCapped] != 0 {
+				t.Errorf("tls = %+v, want no stop", e)
+			}
+		})
+	}
+}
+
 // A kind with a stopped engine and a failed one is failed.
 func TestAStoppedEngineDoesNotHideAFailedOne(t *testing.T) {
 	s := &stopping{fake: newFake("a", finding.KindSecret), stop: StopTarget}

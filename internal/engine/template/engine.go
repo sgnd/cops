@@ -178,11 +178,14 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 		r.stopped = engine.StopOf(ctx.Err()) // the last request may have been cut short
 	}
 	// Every page was a refusal that answered no template: none saw the
-	// application.
-	if r.stopped == "" && r.pages > 0 && r.blocked == r.pages {
-		r.stopped = engine.StopRefused
+	// application. With 403 pages that may be answers, the report decides.
+	forbidden := false
+	if r.stopped == "" && r.pages > 0 && r.blocked+r.forbidden == r.pages {
+		if forbidden = r.forbidden > 0; !forbidden {
+			r.stopped = engine.StopRefused
+		}
 	}
-	return engine.Result{Findings: r.findings(), Counts: r.counts, Stopped: r.stopped}, nil
+	return engine.Result{Findings: r.findings(), Counts: r.counts, Stopped: r.stopped, Forbidden: forbidden}, nil
 }
 
 // run holds one Run against one host. The shared budget (internal/ratebudget)
@@ -198,11 +201,14 @@ type run struct {
 	scheme  string
 	eng     *Engine
 	budget  acquirer
-	pages   int         // how many http requests got an answer
-	blocked int         // of those, how many got a refusal that is no answer to the template
-	stopped engine.Stop // why the budget refused a request: no more requests this run
-	found   map[string]*finding.Finding
-	counts  map[engine.Count]int
+	pages   int // how many http requests got an answer
+	blocked int // of those, how many got a refusal that is no answer to the template
+	// forbidden is how many got a 403 that is an answer only when the
+	// application was seen elsewhere in the run.
+	forbidden int
+	stopped   engine.Stop // why the budget refused a request: no more requests this run
+	found     map[string]*finding.Finding
+	counts    map[engine.Count]int
 }
 
 func (r *run) findings() []finding.Finding {
@@ -311,8 +317,14 @@ func (r *run) runHTTP(t *Template, req *HTTPRequest, v vars) error {
 			r.counts[engine.CountRefused]++
 		}
 		said := judge(req.MatchersCondition, req.Matchers, resp)
-		if reply.Refused(resp.Status) && said != yes && !answersStatus(req.Matchers, resp.Status) {
-			r.blocked++
+		if reply.Refused(resp.Status) {
+			answers := said == yes || answersStatus(req.Matchers, resp.Status)
+			switch {
+			case !answers:
+				r.blocked++
+			case resp.Status == http.StatusForbidden:
+				r.forbidden++ // a filter in front of the site answers so too
+			}
 		}
 		switch said {
 		case unsure:

@@ -444,7 +444,8 @@ func TestACutBodyIsNoCleanAnswer(t *testing.T) {
 
 // A run in which every page was a refusal tested nothing, unless the refusal
 // answers the template: it matched, or it is a 401 or 403 and the template reads
-// the status. Every refusal is counted.
+// the status. When only a 403 answers, the engine hands that over, as it may be
+// a filter in front of the site. Every refusal is counted.
 func TestARunThatIsRefusedByEveryPage(t *testing.T) {
 	const (
 		open   = "      - type: status\n        status:\n          - 200\n"
@@ -458,15 +459,20 @@ func TestARunThatIsRefusedByEveryPage(t *testing.T) {
 		refused       int
 		found         bool
 		stopped       engine.Stop
+		forbidden     bool
 	}{
-		{"none", absent, 200, 404, 0, false, ""},
-		{"one", absent, 200, 403, 1, false, ""},
-		{"all, by a sign-in and a filter", absent, 401, 403, 2, false, engine.StopRefused},
-		{"all, by a limit and an error", open, 429, 503, 2, false, engine.StopRefused},
-		{"a closed door, for a template that asks whether it is open", open, 401, 403, 2, false, ""},
-		{"one closed door beside a limit", open, 403, 429, 2, false, ""},
-		{"a match on a status", closed, 401, 503, 2, true, ""},
-		{"a match on a word", there, 503, 503, 2, true, ""},
+		{"none", absent, 200, 404, 0, false, "", false},
+		{"one", absent, 200, 403, 1, false, "", false},
+		{"all, by a sign-in and a filter", absent, 401, 403, 2, false, engine.StopRefused, false},
+		{"all, by a limit and an error", open, 429, 503, 2, false, engine.StopRefused, false},
+		{"a sign-in everywhere, for a template that reads the status", open, 401, 401, 2, false, "", false},
+		{"a sign-in beside a 403", open, 401, 403, 2, false, "", false},
+		{"a 403 everywhere, for a template that reads the status", open, 403, 403, 2, false, "", true},
+		{"a 403 beside a page", open, 403, 404, 1, false, "", false},
+		{"a 403 beside a limit", open, 403, 429, 2, false, "", true},
+		{"a match on a 403", there, 403, 403, 2, true, "", true},
+		{"a match on a status", closed, 401, 503, 2, true, "", false},
+		{"a match on a word", there, 503, 503, 2, true, "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tmpl := "id: two\ninfo:\n  name: two\n  severity: info\nhttp:\n  - path:\n      - \"{{BaseURL}}/a\"\n      - \"{{BaseURL}}/b\"\n    matchers:\n" + tt.matcher
@@ -479,8 +485,8 @@ func TestARunThatIsRefusedByEveryPage(t *testing.T) {
 				_, _ = w.Write([]byte("page of the host"))
 			}))
 			res := runOn(t, New(Config{OnlyLoopback: true, Templates: []*Template{mustParse(t, tmpl)}}), port, "127.0.0.1")
-			if res.Counts[engine.CountRefused] != tt.refused || res.Stopped != tt.stopped || (hasRule(res, "two") != nil) != tt.found {
-				t.Errorf("counts %v, stopped %q, findings %d; want refused %d and stopped %q", res.Counts, res.Stopped, len(res.Findings), tt.refused, tt.stopped)
+			if res.Counts[engine.CountRefused] != tt.refused || res.Stopped != tt.stopped || res.Forbidden != tt.forbidden || (hasRule(res, "two") != nil) != tt.found {
+				t.Errorf("counts %v, stopped %q, forbidden %v, findings %d; want refused %d, stopped %q and forbidden %v", res.Counts, res.Stopped, res.Forbidden, len(res.Findings), tt.refused, tt.stopped, tt.forbidden)
 			}
 		})
 	}
