@@ -334,15 +334,26 @@ func TestAcquireRefusesWithoutALimit(t *testing.T) {
 
 // TestAcquireRefusesACanceledContextEveryTime: a free slot never wins over a
 // context that is done. A select between the two picks by chance, so one try
-// proves nothing.
+// proves nothing. A limit that is reached as well is not the reason given.
 func TestAcquireRefusesACanceledContextEveryTime(t *testing.T) {
-	b := newBudget(Limits{Rate: 1e6, Concurrency: 1, PerTarget: 100, RunTotal: 100, RequestTimeout: time.Second, RunWallClock: time.Minute}, time.Now)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	for i := range 64 {
-		if _, _, err := b.Acquire(ctx, "host"); !errors.Is(err, context.Canceled) {
-			t.Fatalf("try %d: err = %v, want context.Canceled", i, err)
-		}
+	for _, tt := range []struct {
+		name                string
+		perTarget, runTotal int
+	}{
+		{"no limit reached", 100, 100},
+		{"the limit of the host reached", 0, 100},
+		{"the limit of the run reached", 100, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := newBudget(Limits{Rate: 1e6, Concurrency: 1, PerTarget: tt.perTarget, RunTotal: tt.runTotal, RequestTimeout: time.Second, RunWallClock: time.Minute}, time.Now)
+			for i := range 64 {
+				if _, _, err := b.Acquire(ctx, "host"); !errors.Is(err, context.Canceled) {
+					t.Fatalf("try %d: err = %v, want context.Canceled", i, err)
+				}
+			}
+		})
 	}
 }
 
@@ -385,6 +396,7 @@ func TestAcquireChecksAgainAroundTheToken(t *testing.T) {
 	}{
 		{"the run ends before the token", 1, 2, false, ErrRunDeadline, 1},
 		{"the context is canceled before the token", 1, 2, true, context.Canceled, 1},
+		{"the run ends right after the token", 1, 3, false, ErrRunDeadline, 0},
 		{"the run ends during the wait", 0, 3, false, ErrRunDeadline, -1},
 		{"the context is canceled during the wait", 0, 3, true, context.Canceled, -1},
 	} {

@@ -222,13 +222,10 @@ func (b *Budget) waitToken(ctx context.Context) error {
 	deadline := b.deadline
 	b.mu.Unlock()
 
-	if wait <= 0 {
-		return nil
-	}
 	if !now.Add(wait).Before(deadline) {
 		return ErrRunDeadline
 	}
-	timer := time.NewTimer(wait)
+	timer := time.NewTimer(wait) // a wait of 0 ends at once
 	defer timer.Stop()
 	select {
 	case <-timer.C:
