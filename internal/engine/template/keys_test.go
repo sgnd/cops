@@ -2,6 +2,7 @@ package template
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -107,6 +108,142 @@ func TestParseTakesWhatItCarriesOut(t *testing.T) {
 	} {
 		if _, err := Parse([]byte(tmpl)); err != nil {
 			t.Errorf("%s: Parse = %v, want it taken", name, err)
+		}
+	}
+}
+
+// Every request of every protocol is checked, not only the first one.
+func TestParseChecksEveryRequest(t *testing.T) {
+	const status = "    matchers:\n      - type: status\n        status:\n          - 200\n"
+	for proto, req := range map[string]string{
+		"http": "  - path:\n      - \"/a\"\n",
+		"tcp":  "  - inputs:\n      - data: \"x\"\n",
+		"dns":  "  - name:\n      - \"a.example\"\n",
+		"ssl":  "  - id: s\n",
+	} {
+		one := keysHead + proto + ":\n" + req
+		var ofStatus error // only an http answer has a status
+		if proto != "http" {
+			ofStatus = ErrUnsupportedKey
+		}
+		for _, tt := range []struct {
+			name, tmpl string
+			want       error
+		}{
+			{"two requests", one + keysMatch + req + keysMatch, nil},
+			{"no matcher", one, ErrNoMatcher},
+			{"no matcher in the second", one + keysMatch + req, ErrNoMatcher},
+			{"an unknown key in the second", one + keysMatch + req + "    new-thing: 1\n" + keysMatch, ErrUnsupportedKey},
+			{"a status", one + status, ofStatus},
+		} {
+			t.Run(proto+", "+tt.name, func(t *testing.T) {
+				if _, err := Parse([]byte(tt.tmpl)); !errors.Is(err, tt.want) {
+					t.Errorf("Parse = %v, want %v", err, tt.want)
+				}
+			})
+		}
+	}
+}
+
+// The error says what is refused. The hosts here sort before the name that
+// stands in for the target, those of the table above after it.
+func TestParseSaysWhatItRefuses(t *testing.T) {
+	for _, tt := range []struct{ name, tmpl, want string }{
+		{"a variable it does not know in a path", keysHead + "http:\n  - path:\n      - \"{{BaseURL}}/{{nope}}\"\n" + keysMatch, ErrUnknownVar.Error()},
+		{"a header name with a space", keysHTTP + "    headers:\n      \"X A\": b\n" + keysMatch, ErrUnsupportedKey.Error() + ": headers"},
+		{"another host in a header", keysHTTP + "    headers:\n      Host: another.example\n" + keysMatch, ErrOtherTarget.Error()},
+		{"tcp, another host", keysTCP + "    host:\n      - \"another.example\"\n" + keysMatch, ErrOtherTarget.Error()},
+		{"tcp, an empty list of hosts", keysTCP + "    host: []\n" + keysMatch, ErrOtherTarget.Error()},
+		{"dns without a name", keysHead + "dns:\n  - id: a\n" + keysMatch, ErrNothingToSend.Error()},
+		{"a method in the query, after a semicolon", keysHead + "http:\n  - path:\n      - \"/a?b=c;_method=delete\"\n" + keysMatch, ErrDisallowedMethod.Error()},
+		{"a method in the query, after a second question mark", keysHead + "http:\n  - path:\n      - \"/a?b?_method=delete\"\n" + keysMatch, ErrDisallowedMethod.Error()},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := Parse([]byte(tt.tmpl)); err == nil || err.Error() != tt.want {
+				t.Errorf("Parse = %v, want %s", err, tt.want)
+			}
+		})
+	}
+}
+
+// An encoded read-only method in the query is read before it is judged.
+func TestParseReadsAnEncodedMethod(t *testing.T) {
+	if _, err := Parse([]byte(keysHead + "http:\n  - path:\n      - \"/a?_method=%47ET\"\n" + keysMatch)); err != nil {
+		t.Errorf("Parse = %v, want it taken", err)
+	}
+}
+
+// Of several unknown keys the first in order is named, in every run. The order
+// of a map changes from run to run, so one run proves nothing.
+func TestParseNamesTheFirstUnknownKey(t *testing.T) {
+	tmpl := []byte(keysHTTP + "    new-h: 1\n    new-g: 1\n    new-f: 1\n    new-e: 1\n    new-d: 1\n    new-c: 1\n    new-b: 1\n    new-a: 1\n" + keysMatch)
+	want := ErrUnsupportedKey.Error() + ": new-a"
+	for range 50 {
+		if _, err := Parse(tmpl); err == nil || err.Error() != want {
+			t.Fatalf("Parse = %v, want %s", err, want)
+		}
+	}
+}
+
+// A matcher or an extractor may name only a part that the answer of its
+// protocol has and that its type reads.
+func TestParseKnowsThePartsOfAnAnswer(t *testing.T) {
+	values := map[string]string{
+		"regex": "regex: [\"x\"]", "size": "size: [1]", "binary": "binary: [\"00ff\"]",
+		"kval": "kval: [\"server\"]", "json": "json: [\"a.b\"]",
+	}
+	const matchers, extractors = "    matchers:\n", keysMatch + "    extractors:\n"
+	refusal := ErrUnsupportedKey.Error() + ": part"
+	for _, tt := range []struct {
+		name, head, typ string
+		taken, refused  []string
+	}{
+		{"http matcher", keysHTTP + matchers, "regex", []string{"", "body", "header", "all"}, []string{"raw"}},
+		{"tcp matcher", keysTCP + matchers, "regex", []string{"", "body", "all", "raw", "data", "response"}, []string{"header"}},
+		{"tcp matcher", keysTCP + matchers, "size", []string{"", "raw"}, []string{"header"}},
+		{"tcp matcher", keysTCP + matchers, "binary", []string{"", "raw"}, []string{"header"}},
+		{"http extractor", keysHTTP + extractors, "regex", []string{"", "body", "header", "all"}, []string{"raw"}},
+		{"tcp extractor", keysTCP + extractors, "regex", []string{"", "body", "all", "raw", "data", "response"}, []string{"header"}},
+		{"http extractor", keysHTTP + extractors, "kval", []string{"", "header"}, []string{"body", "raw"}},
+		{"tcp extractor", keysTCP + extractors, "kval", nil, []string{"", "header"}},
+		{"http extractor", keysHTTP + extractors, "json", []string{"", "body"}, []string{"all", "header"}},
+		{"tcp extractor", keysTCP + extractors, "json", []string{"", "body"}, []string{"all", "raw"}},
+	} {
+		parse := func(part string) error {
+			_, err := Parse([]byte(tt.head + fmt.Sprintf("      - type: %s\n        part: %q\n        %s\n", tt.typ, part, values[tt.typ])))
+			return err
+		}
+		t.Run(tt.name+" "+tt.typ, func(t *testing.T) {
+			for _, part := range tt.taken {
+				if err := parse(part); err != nil {
+					t.Errorf("part %q: Parse = %v, want it taken", part, err)
+				}
+			}
+			for _, part := range tt.refused {
+				if err := parse(part); err == nil || err.Error() != refusal {
+					t.Errorf("part %q: Parse = %v, want %s", part, err, refusal)
+				}
+			}
+		})
+	}
+}
+
+// A json extractor takes simple paths only. One that is not refuses the
+// template, also beside one that is.
+func TestParseTakesSimpleJSONPathsOnly(t *testing.T) {
+	parse := func(path string) error {
+		_, err := Parse([]byte(keysHTTP + keysMatch + fmt.Sprintf("    extractors:\n      - type: json\n        json: [\"a\", %q]\n", path)))
+		return err
+	}
+	for _, path := range []string{"b", ".b", "b.c-d_e.0"} {
+		if err := parse(path); err != nil {
+			t.Errorf("path %q: Parse = %v, want it taken", path, err)
+		}
+	}
+	want := ErrUnsupportedKey.Error() + ": json"
+	for _, path := range []string{"", "b[0]", "b..c", ".b | .c"} {
+		if err := parse(path); err == nil || err.Error() != want {
+			t.Errorf("path %q: Parse = %v, want %s", path, err, want)
 		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -26,6 +27,18 @@ func TestLevelTableActiveCeilings(t *testing.T) {
 	}
 	if lim != want {
 		t.Fatalf("active limits = %+v, want %+v", lim, want)
+	}
+}
+
+// TestLevelTablePassiveAndTemplate pins the limits of the other two levels.
+func TestLevelTablePassiveAndTemplate(t *testing.T) {
+	for level, want := range map[Level]Limits{
+		Passive:  {Rate: 3, Concurrency: 2, PerTarget: 300, RunTotal: 1500, RequestTimeout: 10 * time.Second, RunWallClock: 10 * time.Minute},
+		Template: {Rate: 5, Concurrency: 4, PerTarget: 200, RunTotal: 1000, RequestTimeout: 10 * time.Second, RunWallClock: 10 * time.Minute},
+	} {
+		if lim, ok := LimitsFor(level); !ok || lim != want {
+			t.Errorf("%s limits = %+v, %v, want %+v", level, lim, ok, want)
+		}
 	}
 }
 
@@ -255,5 +268,206 @@ func TestAcquireRespectsCanceledContext(t *testing.T) {
 	cancel()
 	if _, _, err := b.Acquire(ctx, "host"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled Acquire err = %v, want context.Canceled", err)
+	}
+}
+
+// TestAcquireHoldsItsLock: the clock is read, and the counts after it, under
+// the lock, and the lock is given back. It stands before the other tests of
+// Acquire that wait: without the lock those end the whole test program.
+func TestAcquireHoldsItsLock(t *testing.T) {
+	b := newBudget(Limits{Rate: 1e6, Concurrency: 1, PerTarget: 10, RunTotal: 10, RequestTimeout: time.Second, RunWallClock: time.Minute}, time.Now)
+	var open atomic.Bool
+	b.now = func() time.Time {
+		if b.mu.TryLock() { // stays locked: Acquire unlocks it
+			open.Store(true)
+		}
+		return time.Now()
+	}
+	done := make(chan error, 1)
+	go func() {
+		for range 2 {
+			_, rel, err := b.Acquire(context.Background(), "host")
+			if err != nil {
+				done <- err
+				return
+			}
+			rel()
+		}
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("two requests did not end: the lock or the token never came")
+	}
+	if open.Load() {
+		t.Error("the clock was read without the lock")
+	}
+}
+
+// TestAcquireRefusesWithoutALimit: a limit of zero or less sends nothing.
+func TestAcquireRefusesWithoutALimit(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		set  func(*Limits, int)
+		want error
+	}{
+		{"rate", func(l *Limits, n int) { l.Rate = float64(n) }, ErrNoBudget},
+		{"concurrency", func(l *Limits, n int) { l.Concurrency = n }, ErrNoBudget},
+		{"run total", func(l *Limits, n int) { l.RunTotal = n }, ErrRunBudget},
+		{"per target", func(l *Limits, n int) { l.PerTarget = n }, ErrTargetBudget},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, n := range []int{0, -1} {
+				b := newBudget(Limits{Rate: 1e6, Concurrency: 1, PerTarget: 10, RunTotal: 10, RequestTimeout: time.Second, RunWallClock: time.Minute}, time.Now)
+				tt.set(&b.limits, n)
+				if _, _, err := b.Acquire(context.Background(), "host"); !errors.Is(err, tt.want) {
+					t.Errorf("limit %d: err = %v, want %v", n, err, tt.want)
+				}
+			}
+		})
+	}
+}
+
+// TestAcquireRefusesACanceledContextEveryTime: a free slot never wins over a
+// context that is done. A select between the two picks by chance, so one try
+// proves nothing.
+func TestAcquireRefusesACanceledContextEveryTime(t *testing.T) {
+	b := newBudget(Limits{Rate: 1e6, Concurrency: 1, PerTarget: 100, RunTotal: 100, RequestTimeout: time.Second, RunWallClock: time.Minute}, time.Now)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := range 64 {
+		if _, _, err := b.Acquire(ctx, "host"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("try %d: err = %v, want context.Canceled", i, err)
+		}
+	}
+}
+
+// TestAcquireAtTheRunDeadline: the run ends at its deadline, not after it.
+func TestAcquireAtTheRunDeadline(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		past time.Duration
+		want error
+	}{
+		{"before", -time.Nanosecond, nil},
+		{"at", 0, ErrRunDeadline},
+		{"after", time.Nanosecond, ErrRunDeadline},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := newBudget(Limits{Rate: 1e6, Concurrency: 1, PerTarget: 10, RunTotal: 10, RequestTimeout: time.Second, RunWallClock: time.Minute}, time.Now)
+			b.now = func() time.Time { return b.deadline.Add(tt.past) }
+			_, rel, err := b.Acquire(context.Background(), "host")
+			defer rel()
+			if !errors.Is(err, tt.want) {
+				t.Errorf("err = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+// TestAcquireGivesBackWhatItReserved: a second request that waits for a slot
+// or for a token stops when its context or the run ends. It then costs no
+// count and holds no slot. The time in the test is that of synctest.
+func TestAcquireGivesBackWhatItReserved(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		held     bool // the first request keeps the only slot
+		rate     float64
+		wall     time.Duration
+		patience time.Duration // of the context of the second request
+		want     error
+		after    time.Duration
+	}{
+		{"the context ends while it waits for a slot", true, 1e6, time.Minute, time.Second, context.DeadlineExceeded, time.Second},
+		{"the run ends while it waits for a slot", true, 1e6, time.Second, time.Hour, ErrRunDeadline, time.Second},
+		{"the context ends while it waits for a token", false, 0.1, time.Minute, time.Second, context.DeadlineExceeded, time.Second},
+		{"the run ends before the token comes", false, 0.1, 5 * time.Second, time.Hour, ErrRunDeadline, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBudget(Limits{Rate: tt.rate, Concurrency: 1, PerTarget: 10, RunTotal: 10, RequestTimeout: time.Minute, RunWallClock: tt.wall}, time.Now)
+				_, rel, err := b.Acquire(context.Background(), "host")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rel()
+				slots := 1
+				if !tt.held {
+					rel()
+					slots = 0
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), tt.patience)
+				defer cancel()
+				start := time.Now()
+				reqCtx, none, err := b.Acquire(ctx, "host")
+				if !errors.Is(err, tt.want) || reqCtx != nil {
+					t.Fatalf("context %v, err = %v, want none and %v", reqCtx, err, tt.want)
+				}
+				if got := time.Since(start); got != tt.after {
+					t.Errorf("it stopped after %v, want %v", got, tt.after)
+				}
+				none() // frees no slot
+				if b.runTotal != 1 || b.perTarget["host"] != 1 || len(b.sem) != slots {
+					t.Errorf("counted %d for the run and %d for the host, %d slots in use; want 1, 1 and %d", b.runTotal, b.perTarget["host"], len(b.sem), slots)
+				}
+			})
+		})
+	}
+}
+
+// TestAcquireFollowsTheRate: at two requests a second each one comes half a
+// second after the one before, and a pause saves up one token, not more.
+func TestAcquireFollowsTheRate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBudget(Limits{Rate: 2, Concurrency: 1, PerTarget: 10, RunTotal: 10, RequestTimeout: time.Second, RunWallClock: time.Minute}, time.Now)
+		start := time.Now()
+		for i, tt := range []struct{ pause, at time.Duration }{
+			{0, 0},
+			{0, 500 * time.Millisecond},
+			{0, time.Second},
+			{10 * time.Second, 11 * time.Second},
+			{0, 11500 * time.Millisecond},
+		} {
+			time.Sleep(tt.pause)
+			_, rel, err := b.Acquire(context.Background(), "host")
+			if err != nil {
+				t.Fatalf("request %d: %v", i, err)
+			}
+			rel()
+			if got := time.Since(start); got != tt.at {
+				t.Errorf("request %d came at %v, want %v", i, got, tt.at)
+			}
+		}
+	})
+}
+
+// TestAcquireBoundsTheRequest: a request ends at its own timeout or with the
+// run, whichever is sooner.
+func TestAcquireBoundsTheRequest(t *testing.T) {
+	for _, tt := range []struct {
+		name                string
+		timeout, wall, want time.Duration
+	}{
+		{"its timeout", 3 * time.Second, time.Minute, 3 * time.Second},
+		{"the end of the run", 10 * time.Second, 4 * time.Second, 4 * time.Second},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBudget(Limits{Rate: 1e6, Concurrency: 1, PerTarget: 10, RunTotal: 10, RequestTimeout: tt.timeout, RunWallClock: tt.wall}, time.Now)
+				start := time.Now()
+				reqCtx, rel, err := b.Acquire(context.Background(), "host")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rel()
+				if end, ok := reqCtx.Deadline(); !ok || end.Sub(start) != tt.want {
+					t.Errorf("the request ends after %v (%v), want %v", end.Sub(start), ok, tt.want)
+				}
+			})
+		})
 	}
 }
