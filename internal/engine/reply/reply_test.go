@@ -23,6 +23,10 @@ func TestReadSaysWhetherTheBodyIsWhole(t *testing.T) {
 		{"too long, ends with the connection", ok + "\r\n" + long, TooLong},
 		{"compressed", ok + "Content-Encoding: gzip\r\nContent-Length: 5\r\n\r\nhello", Compressed},
 		{"compressed and too long", ok + "Content-Encoding: br\r\nContent-Length: 500\r\n\r\n" + long, Compressed},
+		{"compressed, in capitals", ok + "Content-Encoding: X-GZIP\r\nContent-Length: 5\r\n\r\nhello", Compressed},
+		{"compressed, in a list", ok + "Content-Encoding: identity, zstd\r\nContent-Length: 5\r\n\r\nhello", Compressed},
+		{"compressed, in a second header", ok + "Content-Encoding: identity\r\nContent-Encoding: deflate\r\nContent-Length: 5\r\n\r\nhello", Compressed},
+		{"a charset in the wrong header", ok + "Content-Encoding: utf-8\r\nContent-Length: 5\r\n\r\nhello", Whole},
 		{"not compressed, and says so", ok + "Content-Encoding: Identity\r\nContent-Length: 5\r\n\r\nhello", Whole},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

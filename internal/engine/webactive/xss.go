@@ -62,7 +62,10 @@ func (c *checker) xss() error {
 			// No marker in a body that was cut or is compressed says nothing
 			// of what was not read.
 			switch resp.cut {
-			case reply.Broken, reply.Compressed:
+			case reply.Broken:
+				c.counts[engine.CountNotSeen]++
+			case reply.Compressed:
+				c.counts[engine.CountCompressed]++
 				c.counts[engine.CountNotSeen]++
 			case reply.TooLong:
 				c.counts[engine.CountCut]++

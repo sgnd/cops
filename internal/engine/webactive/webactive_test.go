@@ -499,16 +499,23 @@ func TestALimitIsNamedBeforeTheRefusals(t *testing.T) {
 	}
 }
 
-// A page compressed without being asked for is not read, so its probes are
-// not_seen.
+// A page compressed though a plain one was asked for is not read, so its probes
+// are not_seen, and counted as compressed.
 func TestACompressedPageIsNotSeen(t *testing.T) {
-	_, port, _ := tlsServer(t, func(w http.ResponseWriter, _ *http.Request) {
+	var other atomic.Int64 // requests that do not ask for a plain page
+	_, port, _ := tlsServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Accept-Encoding") != "identity" {
+			other.Add(1)
+		}
 		w.Header().Set("Content-Encoding", "gzip")
 		_, _ = w.Write([]byte("packed"))
 	})
 	e := newEngine(t, Config{OnlyLoopback: true, Active: true}, newTestBudget(100), port)
 	res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
-	if err != nil || res.Counts[engine.CountNotSeen] != len(probeParams) || res.Counts[engine.CountCut] != 0 {
-		t.Errorf("counts = %v, %v; want %d not_seen", res.Counts, err, len(probeParams))
+	if err != nil || res.Counts[engine.CountNotSeen] != len(probeParams) || res.Counts[engine.CountCompressed] != len(probeParams) || res.Counts[engine.CountCut] != 0 {
+		t.Errorf("counts = %v, %v; want %d not_seen and compressed", res.Counts, err, len(probeParams))
+	}
+	if n := other.Load(); n != 0 {
+		t.Errorf("%d requests do not ask for a plain page", n)
 	}
 }

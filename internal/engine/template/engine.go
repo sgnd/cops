@@ -318,9 +318,13 @@ func (r *run) runHTTP(t *Template, req *HTTPRequest, v vars) error {
 		case unsure:
 			// Nothing in the part that was read, and the rest was not, or
 			// the body is compressed.
-			if resp.Cut == reply.TooLong {
+			switch resp.Cut {
+			case reply.TooLong:
 				r.counts[engine.CountCut]++
-			} else {
+			case reply.Compressed:
+				r.counts[engine.CountCompressed]++
+				r.counts[engine.CountNotSeen]++
+			default:
 				r.counts[engine.CountNotSeen]++
 			}
 		case yes:
@@ -369,6 +373,7 @@ func (r *run) sendHTTP(ctx context.Context, req *HTTPRequest, path, host string,
 		return response{}, false
 	}
 	httpReq.Header.Set("User-Agent", "cops")
+	httpReq.Header.Set("Accept-Encoding", "identity") // without it a server may compress
 	for k, val := range req.Headers {
 		if iv, ok := interpolate(val, v); ok {
 			httpReq.Header.Set(k, iv)

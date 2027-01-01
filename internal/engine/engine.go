@@ -110,9 +110,10 @@ const (
 	CountUnresolved   Count = "unresolved"    // dependencies a manifest names without a version cops can tell, so not matched
 	CountRequests     Count = "requests"      // requests and connections made to the target
 	CountNoAnswer     Count = "no_answer"     // of those, the ones nothing answered at all
-	CountNotSeen      Count = "not_seen"      // ports that could not be judged: no way there, or a host that is silent; and requests of a check that got no whole answer, or a compressed one
+	CountNotSeen      Count = "not_seen"      // ports that could not be judged: no way there, or a host that is silent; and requests of a check that got no whole answer, or a compressed one (CountCompressed)
 	CountCut          Count = "cut"           // answers longer than an engine reads, with nothing found in the part it read
 	CountRefused      Count = "refused"       // pages that answered with a refusal or an error in place of the application (reply.Refused)
+	CountCompressed   Count = "compressed"    // of those not seen, the answers that came compressed
 	CountCommits      Count = "commits"       // commits of the git history that were read
 	CountVersions     Count = "versions"      // versions of files in the git history read and checked
 	CountMissing      Count = "missing"       // parts of the git history that are not here, as in a shallow clone
@@ -131,7 +132,7 @@ var counts = []Count{
 	CountPackages, CountNotRegistry, CountAdvisories, CountUnreadable, CountUnsupported, CountUnresolved,
 	CountRequests, CountNoAnswer, CountNotSeen, CountCommits, CountVersions, CountMissing, CountNotFound, CountOutOfRoot,
 	CountVenvLinks, CountInstalled, CountCut,
-	CountOldTLS, CountWeakCipher, CountRefused,
+	CountOldTLS, CountWeakCipher, CountRefused, CountCompressed,
 }
 
 // Counts returns the closed list of counts, in their fixed order. The slice

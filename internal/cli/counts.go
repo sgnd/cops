@@ -93,7 +93,7 @@ const noHTTPSNote = "no HTTPS was found on port 443: the host refused the connec
 
 // probeNotes says what the templates and the active checks did not check, once
 // for each of them with its kinds: a limit they stopped at, requests with no
-// whole answer, answers too long to read, and pages that refused.
+// whole answer or a compressed one, answers too long to read, and pages that refused.
 func probeNotes(kinds []engine.KindReport) []string {
 	var order []engine.EngineReport
 	under := map[string][]string{}
@@ -126,8 +126,12 @@ func probeNotes(kinds []engine.KindReport) []string {
 		if e.Stopped != "" && e.Stopped != engine.StopRefused {
 			notes = append(notes, fmt.Sprintf("%s: not complete: %s stopped before the end, at %s; what was found until then is listed, the rest was not checked", ks, who, limitText(e.Stopped, level)))
 		}
-		if n := e.Counts[engine.CountNotSeen]; n > 0 {
-			notes = append(notes, fmt.Sprintf("%s: not complete: %d of %d requests of %s got no whole answer, or a compressed one, which Cops does not read, so what they ask was not checked", ks, n, e.Counts[engine.CountRequests], who))
+		packed := e.Counts[engine.CountCompressed]
+		if n := e.Counts[engine.CountNotSeen] - packed; n > 0 {
+			notes = append(notes, fmt.Sprintf("%s: not complete: %d of %d requests of %s got no whole answer, so what they ask was not checked", ks, n, e.Counts[engine.CountRequests], who))
+		}
+		if packed > 0 {
+			notes = append(notes, fmt.Sprintf("web: not complete: %d of %d requests of %s got a compressed answer, which Cops does not unpack, so what they ask was not checked; make the server honor the header Accept-Encoding: identity, which Cops sends, then run the check again", packed, e.Counts[engine.CountRequests], who))
 		}
 		if n := e.Counts[engine.CountCut]; n > 0 {
 			notes = append(notes, fmt.Sprintf("%s: cut %d counts answers to %s that are longer than the %d KiB Cops reads of one; nothing was found in that part, and the rest was not checked", ks, n, who, most>>10))

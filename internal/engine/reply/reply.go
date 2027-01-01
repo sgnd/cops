@@ -45,7 +45,7 @@ const (
 	Whole      Cut = iota // all of the body was read
 	Broken                // the answer stopped before its end: a timeout or a closed connection
 	TooLong               // the answer is longer than the limit
-	Compressed            // the body came in a Content-Encoding nobody asked for, and nothing here unpacks it
+	Compressed            // the body came in a coding nobody asked for, and nothing here unpacks it
 )
 
 // Final reads the headers of the final answer to req. An interim one, such as
@@ -59,12 +59,14 @@ func Final(r *bufio.Reader, req *http.Request) (*http.Response, error) {
 	}
 }
 
-// compressed reports whether the headers name a content coding. "identity" is
-// the name for none.
+// codings are the content codings that make a body unreadable as text.
+var codings = []string{"gzip", "x-gzip", "deflate", "compress", "x-compress", "br", "zstd"}
+
+// compressed reports whether the headers name one of codings. Any other value,
+// such as "identity" or a charset put there by mistake, leaves the body plain.
 func compressed(h http.Header) bool {
-	return slices.ContainsFunc(h.Values("Content-Encoding"), func(v string) bool {
-		v = strings.TrimSpace(v)
-		return v != "" && !strings.EqualFold(v, "identity")
+	return slices.ContainsFunc(strings.Split(strings.Join(h.Values("Content-Encoding"), ","), ","), func(v string) bool {
+		return slices.Contains(codings, strings.ToLower(strings.TrimSpace(v)))
 	})
 }
 
