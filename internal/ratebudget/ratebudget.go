@@ -183,16 +183,26 @@ func (b *Budget) Acquire(ctx context.Context, target string) (context.Context, f
 	return reqCtx, release, nil
 }
 
+// clock reads the time. The error says that ctx or the run is over by then.
+// The caller holds b.mu.
+func (b *Budget) clock(ctx context.Context) (time.Time, error) {
+	now := b.now()
+	if err := ctx.Err(); err != nil {
+		return now, err
+	}
+	if !now.Before(b.deadline) {
+		return now, ErrRunDeadline
+	}
+	return now, nil
+}
+
 // waitToken reserves one rate token, sleeping until it is available. It never
-// sleeps past ctx or the run deadline, and takes no token when either is over:
-// the wait for a slot may have lasted until then.
+// sleeps past ctx or the run deadline. Both are checked before the token is
+// taken, as the wait for a slot may have lasted until then, and again after the
+// sleep, as the timer may fire late or together with the end of ctx.
 func (b *Budget) waitToken(ctx context.Context) error {
 	b.mu.Lock()
-	now := b.now()
-	err := ctx.Err()
-	if err == nil && !now.Before(b.deadline) {
-		err = ErrRunDeadline
-	}
+	now, err := b.clock(ctx)
 	if err != nil {
 		b.mu.Unlock()
 		return err
@@ -222,7 +232,10 @@ func (b *Budget) waitToken(ctx context.Context) error {
 	defer timer.Stop()
 	select {
 	case <-timer.C:
-		return nil
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		_, err := b.clock(ctx)
+		return err
 	case <-ctx.Done():
 		return ctx.Err()
 	}

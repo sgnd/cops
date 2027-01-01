@@ -369,41 +369,66 @@ func TestAcquireAtTheRunDeadline(t *testing.T) {
 	}
 }
 
-// TestAcquireChecksAgainBeforeTheToken: the run or the context may end after
-// the count is reserved, before the token is taken. A free token does not let
-// the request through then, and nothing stays reserved.
-func TestAcquireChecksAgainBeforeTheToken(t *testing.T) {
+// TestAcquireChecksAgainAroundTheToken: the run or the context may end after
+// the count is reserved: before the token is taken, or while the request waits
+// for it. The request is refused then, and holds no count and no slot. Acquire
+// reads the clock when it reserves the count, before the token and after the
+// wait; at the read named here the run or the context is over.
+func TestAcquireChecksAgainAroundTheToken(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
-		cancel bool          // the context is canceled during the second read of the clock
-		second time.Duration // the second read, from the deadline of the run
+		tokens float64 // at the start; with none the request waits a millisecond
+		read   int
+		cancel bool // the context ends, not the run
 		want   error
+		left   float64 // the tokens after it
 	}{
-		{"the run ends", false, 0, ErrRunDeadline},
-		{"the context is canceled", true, -time.Nanosecond, context.Canceled},
+		{"the run ends before the token", 1, 2, false, ErrRunDeadline, 1},
+		{"the context is canceled before the token", 1, 2, true, context.Canceled, 1},
+		{"the run ends during the wait", 0, 3, false, ErrRunDeadline, -1},
+		{"the context is canceled during the wait", 0, 3, true, context.Canceled, -1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			b := newBudget(Limits{Rate: 1e6, Concurrency: 1, PerTarget: 10, RunTotal: 10, RequestTimeout: time.Second, RunWallClock: time.Minute}, time.Now)
+			b := newBudget(Limits{Rate: 1000, Concurrency: 1, PerTarget: 10, RunTotal: 10, RequestTimeout: time.Second, RunWallClock: time.Minute}, time.Now)
+			b.tokens = tt.tokens
+			start := b.lastFill
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			reads := 0
+			reads, open := 0, false
 			b.now = func() time.Time {
+				if b.mu.TryLock() { // stays locked: Acquire unlocks it
+					open = true
+				}
 				reads++
-				if reads == 1 {
-					return b.deadline.Add(-time.Nanosecond)
-				}
-				if tt.cancel {
+				switch {
+				case reads != tt.read:
+				case tt.cancel:
 					cancel()
+				default:
+					return b.deadline
 				}
-				return b.deadline.Add(tt.second)
+				return start
 			}
-			reqCtx, rel, err := b.Acquire(ctx, "host")
-			defer rel()
+			var reqCtx context.Context
+			var err error
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				reqCtx, _, err = b.Acquire(ctx, "host")
+			}()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("Acquire did not end: the lock or the token never came")
+			}
 			if !errors.Is(err, tt.want) || reqCtx != nil {
 				t.Fatalf("context %v, err = %v, want none and %v", reqCtx, err, tt.want)
 			}
-			if b.runTotal != 0 || b.perTarget["host"] != 0 || len(b.sem) != 0 || b.tokens != 1 {
-				t.Errorf("counted %d for the run and %d for the host, %d slots in use, %v tokens left; want 0, 0, 0 and 1", b.runTotal, b.perTarget["host"], len(b.sem), b.tokens)
+			if b.runTotal != 0 || b.perTarget["host"] != 0 || len(b.sem) != 0 || b.tokens != tt.left {
+				t.Errorf("counted %d for the run and %d for the host, %d slots in use, %v tokens left; want 0, 0, 0 and %v", b.runTotal, b.perTarget["host"], len(b.sem), b.tokens, tt.left)
+			}
+			if open {
+				t.Error("the clock was read without the lock")
 			}
 		})
 	}
