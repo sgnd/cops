@@ -27,14 +27,16 @@ func checkNoLeak(t *testing.T, name, out string) {
 }
 
 // A found value never reaches the report: the whole report, written every
-// way, holds no 6-byte window of any value the scan found.
+// way, holds no 6-byte window of any value the scan found. The key is fixed: the
+// ID of a finding is 64 hex digits, and under a random key one of them holds six
+// digits of a fake value of hex digits now and then.
 func TestReportNeverHoldsTheValue(t *testing.T) {
 	files := map[string]string{}
 	for i, f := range fakes() {
 		files[fmt.Sprintf("dir%d/file.txt", i)] = "line one\n" + fakeLine(f) + "\n"
 	}
 	root := writeTree(t, files)
-	r, err := engine.New(1, New(Config{}))
+	r, err := engine.New(1, New(Config{Key: testKey}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,6 +55,7 @@ func TestReportNeverHoldsTheValue(t *testing.T) {
 	checkNoLeak(t, "the report %v", fmt.Sprintf("%v", rep))
 	checkNoLeak(t, "the report %+v", fmt.Sprintf("%+v", rep))
 	checkNoLeak(t, "the report %#v", fmt.Sprintf("%#v", rep))
+	// Without a key the engine makes one. The summary holds numbers only.
 	_, sum, err := New(Config{}).Scan(context.Background(), root)
 	if err != nil {
 		t.Fatal(err)
@@ -90,13 +93,13 @@ func TestErrorsNeverHoldTheValue(t *testing.T) {
 		if err := os.Chmod(filepath.Join(root, "f3.txt"), 0o000); err != nil {
 			t.Fatal(err)
 		}
-		_, _, err := New(Config{}).Scan(context.Background(), root)
+		_, _, err := New(Config{Key: testKey}).Scan(context.Background(), root)
 		if err == nil {
 			t.Fatal("a scan over an unreadable file did not fail")
 		}
 		outs = append(outs, err.Error())
 		// Through the runner the engine is failed, with a fixed reason.
-		r, nerr := engine.New(1, New(Config{}))
+		r, nerr := engine.New(1, New(Config{Key: testKey}))
 		if nerr != nil {
 			t.Fatal(nerr)
 		}
