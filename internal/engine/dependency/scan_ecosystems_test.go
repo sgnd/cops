@@ -802,7 +802,8 @@ func TestCargoManifestIsCoveredByALock(t *testing.T) {
 		"a lock in a sibling":                   {map[string]string{"a/Cargo.toml": crate, "b/Cargo.lock": cratesLock}, 1},
 		"one covered, one not":                  {map[string]string{"a/Cargo.toml": crate, "a/Cargo.lock": cratesLock, "b/Cargo.toml": crate}, 1},
 		"in another case":                       {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "x/cargo.toml": crate}, 1},
-		"a lock in another case":                {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "x/Cargo.toml": crate, "x/cargo.lock": ""}, 1},
+		"a lock in another case":                {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "x/Cargo.toml": crate, "x/cargo.lock": ""}, 2}, // the crate, which is no member, and the lock
+		"a lock in another case in a member":    {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "a/Cargo.toml": crate, "a/cargo.lock": ""}, 1},
 	} {
 		root := t.TempDir()
 		for rel, content := range c.files {
