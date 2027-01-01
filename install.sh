@@ -113,20 +113,20 @@ sha256_of() {
 
 echo "Downloading $file ..."
 # With no COPS_VERSION, releases/latest/download serves the newest full
-# release. Until v1.0.0 there is none, so that fetch 404s: only then fall back
-# to the newest prerelease named by the API. If the API names no tag, base
-# stays as it was and get() prints its helpful error. When there is a full
-# release, GitHub sends the fetch on to releases/download/TAG first, so a 404
-# there means that release has no such file. Any other failure, such as a
-# dropped line, says nothing about the releases and stops the script; curl has
-# then said why on stderr.
+# release. Until v1.0.0 there is none, so that very address answers 404: only
+# then fall back to the newest prerelease named by the API. If the API names no
+# tag, base stays as it was and get() prints its helpful error. When there is a
+# full release, GitHub sends the fetch on to releases/download/TAG first, so a
+# 404 there means that release has no such file. Any other failure, such as a
+# dropped line or a 404 of the host that serves the files, says nothing about
+# the releases and stops the script; curl has then said why on stderr.
 if [ -z "$v" ]; then
   if ! answer=$(fetch "$base/$file" "$tmp/$file" -w '%{http_code} %{url_effective}'); then
     case "$answer" in
       "404 "*/releases/download/*)
         echo "The newest release has no $file; nothing was installed. See https://github.com/$REPO/releases" >&2
         exit 1 ;;
-      "404 "*)
+      "404 $base/$file")
         tag=$(latest_prerelease_tag)
         if [ -n "$tag" ]; then
           echo "No stable release yet, installing $tag, a release candidate." >&2

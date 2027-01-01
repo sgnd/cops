@@ -32,7 +32,7 @@ func explained(r Result, err *out.Error) (Result, *out.Error) {
 func countNotes(kinds []engine.KindReport) []string {
 	notes := probeNotes(kinds)
 	var https []string
-	conns, refused, noHeaders, noHTTPS := 0, false, false, false
+	conns, refused, noHeaders, noHTTPS, noOld, noWeak, refusal := 0, false, false, false, false, false, false
 	for _, k := range kinds {
 		if n := k.Counts[engine.CountAllowed]; k.Kind == finding.KindSecret && n > 0 {
 			notes = append(notes, fmt.Sprintf("secret: allowed %d counts what looked like a secret to a rule and was let through, because it reads as a placeholder, a name, a path or the hash of a file; that rule does not report it, but another rule still may", n))
@@ -51,6 +51,8 @@ func countNotes(kinds []engine.KindReport) []string {
 			case e.Name == web.Name:
 				https, conns, refused = append(https, string(k.Kind)), n, unseen
 				noHeaders, noHTTPS = e.Counts[engine.CountUnreadable] > 0, e.Counts[engine.CountNoAnswer] > 0
+				noOld, noWeak = e.Counts[engine.CountOldTLS] > 0, e.Counts[engine.CountWeakCipher] > 0
+				refusal = e.Counts[engine.CountRefused] > 0
 			}
 		}
 	}
@@ -70,8 +72,20 @@ func countNotes(kinds []engine.KindReport) []string {
 	if noHeaders {
 		notes = append(notes, "web: not complete: the host took the connection, but its response headers did not come or could not be read, so they were not checked")
 	}
+	if refusal {
+		notes = append(notes, "web: the page that answered is "+refusalText+", so the result is about that page, not about the application")
+	}
+	if noOld {
+		notes = append(notes, "tls: could not be judged: whether the host accepts an obsolete TLS version (1.1 or older), as that offer got no answer")
+	}
+	if noWeak {
+		notes = append(notes, "tls: could not be judged: whether the host accepts a weak TLS cipher, as that offer got no answer")
+	}
 	return notes
 }
+
+// refusalText says what the count refused counts (reply.Refused).
+const refusalText = "a refusal or an error (HTTP 401, 403, 429 or 5xx)"
 
 // noHTTPSNote says what no_answer means for the passive web check and for
 // discovery.
@@ -79,7 +93,7 @@ const noHTTPSNote = "no HTTPS was found on port 443: the host refused the connec
 
 // probeNotes says what the templates and the active checks did not check, once
 // for each of them with its kinds: a limit they stopped at, requests with no
-// whole answer, and answers too long to read.
+// whole answer or a compressed one, answers too long to read, and pages that refused.
 func probeNotes(kinds []engine.KindReport) []string {
 	var order []engine.EngineReport
 	under := map[string][]string{}
@@ -101,11 +115,23 @@ func probeNotes(kinds []engine.KindReport) []string {
 			who, level, most = "the active checks", ratebudget.Active, webactive.MaxResponse
 		}
 		ks := strings.Join(under[e.Name], ", ")
-		if e.Stopped != "" {
+		// Pages belong to the web kind, which comes before the others an
+		// engine has, so e is its report.
+		switch n := e.Counts[engine.CountRefused]; {
+		case e.Stopped == engine.StopRefused:
+			notes = append(notes, fmt.Sprintf("web: not complete: every page that answered %s was %s, so the application itself was not checked", who, refusalText))
+		case n > 0:
+			notes = append(notes, fmt.Sprintf("web: refused %d counts pages that answered %s with %s; the result there is about the page that refused, not about the application", n, who, refusalText))
+		}
+		if e.Stopped != "" && e.Stopped != engine.StopRefused {
 			notes = append(notes, fmt.Sprintf("%s: not complete: %s stopped before the end, at %s; what was found until then is listed, the rest was not checked", ks, who, limitText(e.Stopped, level)))
 		}
-		if n := e.Counts[engine.CountNotSeen]; n > 0 {
+		packed := e.Counts[engine.CountCompressed]
+		if n := e.Counts[engine.CountNotSeen] - packed; n > 0 {
 			notes = append(notes, fmt.Sprintf("%s: not complete: %d of %d requests of %s got no whole answer, so what they ask was not checked", ks, n, e.Counts[engine.CountRequests], who))
+		}
+		if packed > 0 {
+			notes = append(notes, fmt.Sprintf("web: not complete: %d of %d requests of %s got a compressed answer, which Cops does not unpack, so what they ask was not checked; make the server honor the header Accept-Encoding: identity, which Cops sends, then run the check again", packed, e.Counts[engine.CountRequests], who))
 		}
 		if n := e.Counts[engine.CountCut]; n > 0 {
 			notes = append(notes, fmt.Sprintf("%s: cut %d counts answers to %s that are longer than the %d KiB Cops reads of one; nothing was found in that part, and the rest was not checked", ks, n, who, most>>10))

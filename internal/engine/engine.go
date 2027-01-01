@@ -73,12 +73,19 @@ type Target struct {
 //
 // Stopped is set by an engine that stopped at a limit before its checks were
 // done, with a nil error. Its findings are kept, also when the limit was its
-// timeout, and the runner counts it as capped, so its kinds are incomplete.
+// timeout, and the runner counts it as capped, so its kinds are incomplete. So
+// is an engine that did ask everything and was refused each time (StopRefused).
+//
+// Forbidden is set by an engine whose checks were answered by 403 pages alone.
+// Such a page may be a closed door of the application or a filter in front of
+// all of it. The report decides: with no page of the application from another
+// engine of the run, it is StopRefused.
 type Result struct {
 	Findings  []finding.Finding
 	Counts    map[Count]int
 	Installed []string
 	Stopped   Stop
+	Forbidden bool
 }
 
 // MaxInstalled is how many folders passed over as installed an engine, and
@@ -95,7 +102,7 @@ const (
 	CountTooLarge     Count = "too_large"     // files over the size limit, not read
 	CountBinary       Count = "binary"        // binary files, not checked
 	CountNotRegular   Count = "not_regular"   // links, devices and the like, not read
-	CountCapped       Count = "capped"        // findings over a cap, not reported, findings whose places past a cap are not listed, and 1 for an engine that stopped at a limit (Result.Stopped)
+	CountCapped       Count = "capped"        // findings over a cap, not reported, findings whose places past a cap are not listed, and 1 for an engine with a Result.Stopped
 	CountAllowed      Count = "allowed"       // matches an allowlist let through
 	CountAllowedFiles Count = "allowed_files" // whole files and links an allowlist let through by path
 	CountIgnored      Count = "ignored"       // findings an ignore file dropped
@@ -110,8 +117,10 @@ const (
 	CountGoUnknown    Count = "go_unknown"    // go.mod files that name no Go release, so the standard library and the toolchain were not checked for them
 	CountRequests     Count = "requests"      // requests and connections made to the target
 	CountNoAnswer     Count = "no_answer"     // of those, the ones nothing answered at all
-	CountNotSeen      Count = "not_seen"      // ports that could not be judged: no way there, or a host that is silent; and requests of a check that got no whole answer
+	CountNotSeen      Count = "not_seen"      // ports that could not be judged: no way there, or a host that is silent; and requests of a check that got no whole answer, or a compressed one (CountCompressed)
 	CountCut          Count = "cut"           // answers longer than an engine reads, with nothing found in the part it read
+	CountRefused      Count = "refused"       // pages that answered with a refusal or an error in place of the application (reply.Refused)
+	CountCompressed   Count = "compressed"    // of those not seen, the answers that came compressed
 	CountCommits      Count = "commits"       // commits of the git history that were read
 	CountVersions     Count = "versions"      // versions of files in the git history read and checked
 	CountMissing      Count = "missing"       // parts of the git history that are not here, as in a shallow clone
@@ -119,6 +128,9 @@ const (
 	CountOutOfRoot    Count = "out_of_root"   // links whose target is out of the scan root, not followed
 	CountVenvLinks    Count = "venv_links"    // links to the interpreter of a Python virtual environment, out of the scan root, not followed
 	CountInstalled    Count = "installed"     // folders a package manager installed packages into, not walked
+
+	CountOldTLS     Count = "old_tls_unjudged"     // 1 when the offer of an obsolete TLS version got no answer
+	CountWeakCipher Count = "weak_cipher_unjudged" // 1 when the offer of a weak cipher got no answer
 )
 
 var counts = []Count{
@@ -127,6 +139,7 @@ var counts = []Count{
 	CountPackages, CountNotRegistry, CountAdvisories, CountUnreadable, CountUnsupported, CountUnresolved, CountGoUnknown,
 	CountRequests, CountNoAnswer, CountNotSeen, CountCommits, CountVersions, CountMissing, CountNotFound, CountOutOfRoot,
 	CountVenvLinks, CountInstalled, CountCut,
+	CountOldTLS, CountWeakCipher, CountRefused, CountCompressed,
 }
 
 // Counts returns the closed list of counts, in their fixed order. The slice

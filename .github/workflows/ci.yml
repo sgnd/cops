@@ -29,6 +29,11 @@ jobs:
           go-version-file: go.mod
       - name: Gate (gofmt, vet, test, build, notices and licence check)
         run: make gate
+      # Its own logic only, with a fake go and a fake mewt: it changes no file
+      # of Cops. The script itself refuses to run here.
+      - name: Mutation script (its own tests)
+        timeout-minutes: 5
+        run: sh scripts/mutation_test.sh
       # The program make gate built, run over this repository. Any finding fails
       # the step, whatever its severity. It prints the rule and the place of a
       # finding, never a value. Packages are left out: they need advisory data,

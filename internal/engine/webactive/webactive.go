@@ -163,6 +163,12 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 	if c.stopped == "" {
 		c.stopped = engine.StopOf(ctx.Err())
 	}
+	// Every page the script probes got was a refusal: none reached the
+	// application. The OPTIONS request does not count here, as a server may
+	// answer that one itself, or refuse it as a rule.
+	if c.stopped == "" && c.pages > 0 && c.refused == c.pages {
+		c.stopped = engine.StopRefused
+	}
 	return engine.Result{Findings: c.findings, Counts: c.counts, Stopped: c.stopped}, nil
 }
 
@@ -179,6 +185,8 @@ type checker struct {
 	addr     netip.Addr
 	port     int
 	requests int         // how many requests the run made, for the report
+	pages    int         // how many script probes got an answer
+	refused  int         // of those, how many got a refusal
 	stopped  engine.Stop // why the budget refused a request, if it did
 	findings []finding.Finding
 	counts   map[engine.Count]int
@@ -243,6 +251,9 @@ func (c *checker) send(method, path, query string) (*response, error) {
 	if resp == nil && err == nil {
 		c.counts[engine.CountNotSeen]++ // no answer: this probe checked nothing
 	}
+	if resp != nil && reply.Refused(resp.status) {
+		c.counts[engine.CountRefused]++
+	}
 	return resp, err
 }
 
@@ -270,6 +281,7 @@ func (c *checker) exchange(reqCtx context.Context, method, path, query string) (
 	}
 	req.Host = c.host
 	req.Header.Set("User-Agent", "cops")
+	req.Header.Set("Accept-Encoding", "identity") // without it a server may compress
 	req.Close = true
 	if err := req.Write(conn); err != nil {
 		return nil, nil

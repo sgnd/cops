@@ -19,9 +19,14 @@ const (
 	StopTimeout  Stop = "the timeout of the engine"
 	StopCanceled Stop = "the run was canceled"
 	StopBudget   Stop = "the request budget refused a request"
+
+	// StopRefused is no limit: the engine asked for every page, and each one
+	// that answered was a refusal (reply.Refused), so nothing was
+	// tested. It holds for the web kind alone, also in an engine with more.
+	StopRefused Stop = "every page that answered was a refusal or an error"
 )
 
-var stops = []Stop{StopTarget, StopRun, StopDeadline, StopTimeout, StopCanceled, StopBudget}
+var stops = []Stop{StopTarget, StopRun, StopDeadline, StopTimeout, StopCanceled, StopBudget, StopRefused}
 
 // StopOf is the Stop for the error of a request budget or of a context. It is
 // empty for nil. An error it does not know is StopBudget, never empty: the

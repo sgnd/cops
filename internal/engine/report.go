@@ -39,7 +39,7 @@ import (
 // "installed"), sorted, at most MaxInstalled; for a kind, the first of its
 // engines' together. Its paths are text from the scanned folder. "stopped",
 // present only for an engine that stopped before its checks were done, names
-// the limit it stopped at; its status is ok, its findings are kept and it
+// the limit it stopped at, or says that every page refused; its status is ok, its findings are kept and it
 // counts as capped, so the kind is incomplete. "reason"
 // is empty for ok and one of the fixed
 // reasons otherwise. "findings" are the merged findings of the engines that
