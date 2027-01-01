@@ -3,13 +3,16 @@ package cli
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sgnd/cops/internal/engine/exposure"
+	"github.com/sgnd/cops/internal/engine/web"
 	"github.com/sgnd/cops/internal/engine/webactive"
 	"github.com/sgnd/cops/internal/grant"
 	"github.com/sgnd/cops/internal/home"
@@ -146,6 +149,74 @@ func TestActiveRateReachesTheBudget(t *testing.T) {
 	}
 }
 
+// An active check under an active permission builds every engine with the
+// saved scope and nothing wider, and keeps to the kinds asked for.
+func TestActiveUnderAnActivePermission(t *testing.T) {
+	storeGrants(t, `[{"target":"203.0.113.7","scope":["203.0.113.7"],"level":"active","basis":"owned","granted":"2026-01-01T00:00:00Z","by":"person"}]`)
+	got := holdRedEngines(t)
+	withActiveBudget(t)
+	r, err := runRedCheck(call{rest: []string{"203.0.113.7", "--mode", "active", "--skip", "tls"}, agent: true})
+	answer, notes := redAnswer(t, r, err)
+	if want := "red: web ok, service ok; left out [tls]; coming soon []"; answer != want {
+		t.Errorf("answer = %q, want %q", answer, want)
+	}
+	for _, want := range []string{
+		"red: ran under the saved permission for 203.0.113.7, marked owned",
+		"red: active web proof ran proof-only, inside the saved scope and the shared rate budget",
+	} {
+		if !slices.Contains(notes, want) {
+			t.Errorf("notes = %q, want %q among them", notes, want)
+		}
+	}
+	allow := []netip.Prefix{netip.MustParsePrefix("203.0.113.7/32")}
+	want := &redEngines{
+		exposure: []exposure.Config{{Allow: allow}},
+		web:      []web.Config{{Allow: allow}},
+		active:   []webactive.Config{{Allow: allow, Active: true}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the engines got %+v, want only the saved scope: %+v", got, want)
+	}
+}
+
+// Without a request budget an active check does not run: no engine is built.
+func TestActiveWithoutABudgetIsRefused(t *testing.T) {
+	storeGrants(t, `[{"target":"203.0.113.7","scope":["203.0.113.7"],"level":"active","basis":"owned","granted":"2026-01-01T00:00:00Z","by":"person"}]`)
+	got := holdRedEngines(t)
+	prev := activeBudget
+	activeBudget = func(int) webactive.Budget { return nil }
+	t.Cleanup(func() { activeBudget = prev })
+	_, err := runRedCheck(call{rest: []string{"203.0.113.7", "--mode", "active"}, agent: true})
+	want := out.Error{Code: "INTERNAL", Message: "the active request budget could not be built", Hint: "report this bug in cops", Exit: out.ExitError}
+	if err == nil || *err != want {
+		t.Errorf("err = %+v, want %+v", err, want)
+	}
+	if !reflect.DeepEqual(got, &redEngines{}) {
+		t.Errorf("engines were built without a budget: %+v", got)
+	}
+}
+
+// The budget of an active check has the limits of the active level, and the
+// rate the person asked for when it is lower.
+func TestActiveBudgetHasTheActiveLimits(t *testing.T) {
+	want, ok := ratebudget.LimitsFor(ratebudget.Active)
+	if !ok {
+		t.Fatal("the active level has no limits")
+	}
+	for _, rate := range []int{0, 1} {
+		if rate > 0 {
+			want.Rate = float64(rate)
+		}
+		b := activeBudget(rate)
+		if b == nil {
+			t.Fatalf("rate %d: no budget was built", rate)
+		}
+		if got := b.Limits(); got != want {
+			t.Errorf("rate %d: limits = %+v, want %+v", rate, got, want)
+		}
+	}
+}
+
 // --templates and --mode active together are refused by name, before the
 // folder is read, a budget is made or an engine is built, with or without an
 // active grant.
@@ -199,9 +270,19 @@ func TestRedCheckRefusesAFlagItWouldDrop(t *testing.T) {
 
 // An unknown --mode is a usage error, not a silent passive run.
 func TestUnknownModeIsRefused(t *testing.T) {
-	_, err := runRedCheck(call{rest: []string{"x.example", "--mode", "aggressive"}, agent: true})
-	if err == nil || err.Code != "USAGE" {
-		t.Fatalf("an unknown --mode: err = %v, want USAGE", err)
+	for _, mode := range []string{"aggressive", "abrupt", "zealous", "Active", ""} {
+		_, err := runRedCheck(call{rest: []string{"x.example", "--mode", mode}, agent: true})
+		if err == nil || err.Error() != "USAGE: --mode is passive or active" {
+			t.Errorf("--mode %q: err = %v, want USAGE that names the two modes", mode, err)
+		}
+	}
+}
+
+// A red check without a host asks for one.
+func TestRedCheckAsksForTheHost(t *testing.T) {
+	_, err := runRedCheck(call{agent: true})
+	if want := "USAGE: give the host to look at: a name or an address"; err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %s", err, want)
 	}
 }
 

@@ -1,10 +1,13 @@
 package grant
 
 import (
+	"errors"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -32,8 +35,8 @@ func TestGrantFailsClosedWithoutAScope(t *testing.T) {
 	}
 	// A scope entry that is not an address or a CIDR is refused too.
 	g.Scope = []string{"not-an-address"}
-	if _, err := g.Prefixes(); err == nil {
-		t.Error("Prefixes accepted an entry that is not an address")
+	if _, err := g.Prefixes(); err == nil || err.Error() != `the egress scope entry "not-an-address" is not an address or a CIDR` {
+		t.Errorf("Prefixes of an entry that is not an address: err = %v, want it named", err)
 	}
 	if err := s.Put(g); err == nil {
 		t.Error("Put saved a grant whose scope does not parse")
@@ -45,13 +48,11 @@ func TestGrantFailsClosedWithoutAScope(t *testing.T) {
 func TestGrantCannotBeSavedForAnAgent(t *testing.T) {
 	s := Open(t.TempDir())
 	g := ownedGrant("example.com")
-	g.By = "agent"
-	if err := s.Put(g); err == nil {
-		t.Error("Put saved a grant for an agent")
-	}
-	g.By = ""
-	if err := s.Put(g); err == nil {
-		t.Error("Put saved a grant with no person behind it")
+	for _, by := range []string{"agent", "", "Person", "script"} {
+		g.By = by
+		if err := s.Put(g); err != errNotPerson {
+			t.Errorf("Put of a grant by %q: err = %v, want %v", by, err, errNotPerson)
+		}
 	}
 	if gs, err := s.List(); err != nil || len(gs) != 0 {
 		t.Errorf("after the refusals the store holds %v (err %v), want none", gs, err)
@@ -124,6 +125,142 @@ func TestGrantStoreRoundTrip(t *testing.T) {
 	}
 }
 
+// The permission of one target is never given for another, whatever the order
+// of their names.
+func TestGrantForGivesOnlyTheTarget(t *testing.T) {
+	s := Open(t.TempDir())
+	if err := s.Put(ownedGrant("b.example")); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"a.example", "c.example", "b.example.com", ""} {
+		if g, ok, err := s.For(target); ok || err != nil {
+			t.Errorf("For(%q) = %+v, %v, %v; want none", target, g, ok, err)
+		}
+	}
+}
+
+// The first grant makes the folder. The file holds the grants by target, one
+// field on a line, so a person can read it.
+func TestGrantFileLayout(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "cops")
+	s := Open(dir)
+	for _, target := range []string{"b.example", "a.example", "c.example"} {
+		g := Grant{Target: target, Scope: []string{"192.0.2.5"}, Basis: Owned, Granted: "2026-01-01T00:00:00Z", By: Person}
+		if err := s.Put(g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(dir, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := func(target string) string {
+		return `  {
+    "target": "` + target + `",
+    "scope": [
+      "192.0.2.5"
+    ],
+    "basis": "owned",
+    "granted": "2026-01-01T00:00:00Z",
+    "by": "person"
+  }`
+	}
+	want := "[\n" + entry("a.example") + ",\n" + entry("b.example") + ",\n" + entry("c.example") + "\n]\n"
+	if string(b) != want {
+		t.Errorf("the grants file is\n%s\nwant\n%s", b, want)
+	}
+}
+
+// List sorts by target, also when the file was put in another order by hand.
+// A file with nothing in it is no grants.
+func TestGrantListOfAFileEditedByHand(t *testing.T) {
+	for _, tt := range []struct {
+		name, text string
+		want       []string
+	}{
+		{"another order", `[{"target":"b.example"},{"target":"c.example"},{"target":"a.example"}]`, []string{"a.example", "b.example", "c.example"}},
+		{"nothing in it", " \n", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(tt.text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			gs, err := Open(dir).List()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, g := range gs {
+				got = append(got, g.Target)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("List = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// Removing a grant that is not there writes nothing.
+func TestGrantRemoveOfNothingWritesNothing(t *testing.T) {
+	dir := t.TempDir()
+	if ok, err := Open(dir).Remove("example.com"); ok || err != nil {
+		t.Errorf("Remove = %v, %v; want false and no error", ok, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, file)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a grants file is there after it (err %v)", err)
+	}
+}
+
+// Without the lock nothing is written. A folder stands where the lockfile
+// goes, so it cannot be opened.
+func TestGrantWithoutTheLockNothingIsWritten(t *testing.T) {
+	dir := t.TempDir()
+	s := Open(dir)
+	if err := os.Mkdir(s.lockPath(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(ownedGrant("example.com")); err == nil {
+		t.Error("Put saved a grant without the lock")
+	}
+	if _, err := os.Lstat(filepath.Join(dir, file)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a grants file is there after the refusal (err %v)", err)
+	}
+}
+
+// A grants file the user cannot open, or a folder they cannot write to, is an
+// error that leaves the saved grants as they were.
+func TestGrantStoreWithoutAccess(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not stop this user")
+	}
+	dir := t.TempDir()
+	s := Open(dir)
+	if err := s.Put(ownedGrant("a.example")); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, file)
+	if err := os.Chmod(p, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.List(); err == nil || err.Error() != "the grants file in the cops folder cannot be read" {
+		t.Errorf("List of a file that cannot be opened: err = %v", err)
+	}
+	if err := os.Chmod(p, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if err := s.Put(ownedGrant("b.example")); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("Put into a folder that cannot be written: err = %v, want a permission error", err)
+	}
+	if gs, err := s.List(); err != nil || len(gs) != 1 || gs[0].Target != "a.example" {
+		t.Errorf("after it the store holds %v (err %v), want only a.example", gs, err)
+	}
+}
+
 // The grants file is written owner-only, and a file other users can read is
 // refused rather than trusted: another user must not be able to read or widen
 // the egress scope.
@@ -155,14 +292,56 @@ func TestGrantFileIsOwnerOnly(t *testing.T) {
 	}
 }
 
-// A damaged grants file is an error, never a silent empty scope.
+// A damaged grants file is an error, never a silent empty scope, and no write
+// puts a new file in its place.
 func TestGrantDamagedFileIsRefused(t *testing.T) {
+	const text, want = "{not json", "the grants file in the cops folder is not the JSON cops wrote"
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, file), []byte("{not json"), 0o600); err != nil {
+	p := filepath.Join(dir, file)
+	if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(dir).List(); err == nil {
-		t.Error("a damaged grants file passed as valid")
+	s := Open(dir)
+	if _, err := s.List(); err == nil || err.Error() != want {
+		t.Errorf("List: err = %v, want %s", err, want)
+	}
+	if g, ok, err := s.For("example.com"); err == nil || err.Error() != want || ok {
+		t.Errorf("For = %+v, %v, %v; want none and %s", g, ok, err, want)
+	}
+	if err := s.Put(ownedGrant("example.com")); err == nil || err.Error() != want {
+		t.Errorf("Put: err = %v, want %s", err, want)
+	}
+	if ok, err := s.Remove("example.com"); err == nil || err.Error() != want || ok {
+		t.Errorf("Remove = %v, %v; want false and %s", ok, err, want)
+	}
+	if b, err := os.ReadFile(p); err != nil || string(b) != text {
+		t.Errorf("the damaged file is now %q (err %v), want it as it was", b, err)
+	}
+}
+
+// A grants file that is not a regular file is refused, whatever it holds or
+// points to.
+func TestGrantFileThatIsNotRegularIsRefused(t *testing.T) {
+	const want = "the grants file in the cops folder is damaged"
+	folder := t.TempDir()
+	if err := os.Mkdir(filepath.Join(folder, file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(folder).List(); err == nil || err.Error() != want {
+		t.Errorf("a folder: err = %v, want %s", err, want)
+	}
+	if runtime.GOOS == "windows" {
+		return // making a link needs a right there that a test may not have
+	}
+	link, elsewhere := t.TempDir(), t.TempDir()
+	if err := Open(elsewhere).Put(ownedGrant("example.com")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(elsewhere, file), filepath.Join(link, file)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := Open(link).For("example.com"); ok || err == nil || err.Error() != want {
+		t.Errorf("a link: found %v, err = %v, want %s", ok, err, want)
 	}
 }
 
@@ -287,6 +466,38 @@ func TestInvalidLevelIsRejected(t *testing.T) {
 		if err := s.Put(g); err != nil {
 			t.Errorf("Put rejected a valid level %q: %v", lv, err)
 		}
+	}
+}
+
+// Validate names what a grant lacks.
+func TestValidate(t *testing.T) {
+	ok := Grant{Target: "example.com", Scope: []string{"192.0.2.5"}, Basis: Authorised, Until: "2999-01-01T00:00:00Z", By: Person}
+	for _, tt := range []struct {
+		name   string
+		change func(*Grant)
+		want   string
+	}{
+		{"authorised", func(*Grant) {}, ""},
+		{"owned, no date", func(g *Grant) { g.Basis, g.Until = Owned, "" }, ""},
+		{"no target", func(g *Grant) { g.Target = " " }, "a grant needs a target"},
+		{"authorised, no date", func(g *Grant) { g.Until = "" }, "an authorised grant needs an end date"},
+		{"authorised, a day only", func(g *Grant) { g.Until = "2999-01-01" }, "an authorised grant needs an end date"},
+		{"unknown basis", func(g *Grant) { g.Basis = "borrowed" }, `a grant is owned or authorised, not "borrowed"`},
+		{"no scope", func(g *Grant) { g.Scope = nil }, "a grant must allow at least one address or range"},
+		{"by an agent", func(g *Grant) { g.By = "agent" }, "a grant is a person's decision; it cannot be saved for an agent"},
+		{"by a script", func(g *Grant) { g.By = "script" }, "a grant is a person's decision; it cannot be saved for an agent"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := ok
+			tt.change(&g)
+			got := ""
+			if err := Validate(g); err != nil {
+				got = err.Error()
+			}
+			if got != tt.want {
+				t.Errorf("Validate = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 
