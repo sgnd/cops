@@ -326,7 +326,7 @@ func TestCheckFlagsAndTheTarget(t *testing.T) {
 
 // Reading the flags comes to an end, with "--" and without it.
 func TestCheckFlagsEnd(t *testing.T) {
-	for _, args := range [][]string{{"--only", "secret"}, {"--", "."}} {
+	for _, args := range [][]string{{"--only", "secret"}, {"--"}} {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -478,6 +478,8 @@ func TestTheNoteOnAFailedCheckNamesTheWayOn(t *testing.T) {
 		{engine.ReasonDataLink, "", true, "the folder given with --advisories is a link, and cops does not follow it; give the folder it points to"},
 		{engine.ReasonDataDamaged, "", false, "a file of the advisory data is missing or damaged" + fetch},
 		{engine.ReasonDataDamaged, "", true, "a file of the folder given with --advisories is missing or damaged" + give},
+		{engine.ReasonDataMixed, "", false, "a file of the advisory data is damaged: fewer than half of its entries name the package manager it is for" + fetch},
+		{engine.ReasonDataMixed, "", true, "a file of the folder given with --advisories is damaged: fewer than half of its entries name the package manager it is for" + give},
 		{engine.ReasonDataOther, "go.mod", false, "the advisory data has nothing for the package manager of go.mod" + fetch},
 		{engine.ReasonDataOther, "go.mod", true, "the folder given with --advisories has nothing for the package manager of go.mod" + give + " that covers it"},
 		{engine.ReasonPanic, "", false, "the engine stopped without returning"},
@@ -496,7 +498,7 @@ func TestTextSaysWhatWasFoundAndWhatWasNotChecked(t *testing.T) {
 		Team: "blue",
 		Findings: []finding.Finding{
 			{Kind: finding.KindSecret, Severity: finding.SeverityHigh, Title: "a key", Fix: "make a new one", Locations: []finding.Location{{File: "x", Line: 1}}},
-			{Kind: finding.KindIaC, Severity: finding.SeverityUnrated, Title: "an open port", Locations: []finding.Location{{File: "main.tf"}}},
+			{Kind: finding.KindIaC, Severity: finding.SeverityUnrated, Title: "an open port", Locations: []finding.Location{{File: "main.tf"}, {File: "net.tf"}}},
 		},
 		Kinds: []engine.KindReport{
 			{Kind: finding.KindSecret, Status: engine.StatusOK, Counts: map[engine.Count]int{engine.CountBinary: 1, engine.CountFiles: 3, engine.CountTooLarge: 0}},
@@ -515,6 +517,7 @@ high     secret  a key
 
 unrated  iac  an open port
          at main.tf
+         at net.tf
 
 secret     ok, files 3, binary 1
 dependency failed: the engine stopped without returning

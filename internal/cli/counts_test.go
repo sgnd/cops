@@ -237,6 +237,10 @@ func TestCountNotesStandUnderTheirKind(t *testing.T) {
 		{engine.CountCommits, 1, nil, nil},
 		{engine.CountUnresolved, 1, nil, []string{"dependency: 1 dependency has no version cops can tell, so it was not checked: "}},
 		{engine.CountUnresolved, 2, nil, []string{"dependency: 2 dependencies have no version cops can tell, so they were not checked: "}},
+		{engine.CountGoUnknown, 1, nil, []string{"dependency: the Go standard library and toolchain were not checked for 1 go.mod file, which names no Go release; "}},
+		{engine.CountGoUnknown, 2, nil, []string{"dependency: the Go standard library and toolchain were not checked for 2 go.mod files, which name no Go release; "}},
+		{engine.CountNoEnd, 1, nil, []string{"dependency: 1 advisory names a path below a Go module used here, "}},
+		{engine.CountNoEnd, 2, nil, []string{"dependency: 2 advisories name a path below a Go module used here, "}},
 		{engine.CountUnreadable, 1, nil, []string{"secret: some text files have a NUL byte, so they were not checked"}},
 		{engine.CountUnsupported, 1, nil, []string{"secret: text files in UTF-32 are not read; save them as UTF-8 to check them"}},
 		{engine.CountVenvLinks, 1, nil, []string{"secret: 1 link to the Python interpreter of a virtual environment (a folder with a pyvenv.cfg that names its home) points out of the folder; cops let it through and did not follow it"}},
@@ -260,9 +264,10 @@ func TestCountNotesStandUnderTheirKind(t *testing.T) {
 }
 
 // That no commit was read is said only of a secret check that ended well and
-// was asked for the history.
+// was asked for the history. The other kinds are two that sort before secret
+// and two after it, so a note from them is never one alone.
 func TestNotesOfAnEmptyHistory(t *testing.T) {
-	kinds := []finding.Kind{finding.KindSecret, finding.KindIaC, finding.KindWorkflow}
+	kinds := []finding.Kind{finding.KindSecret, finding.KindCode, finding.KindIaC, finding.KindWorkflow, finding.KindWeb}
 	none := []string{"secret: no commit was read; the git history has none, or this folder does not have it"}
 	for _, tt := range []struct {
 		name    string
