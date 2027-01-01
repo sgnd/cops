@@ -2,7 +2,10 @@ package template
 
 import (
 	"errors"
+	"slices"
 	"testing"
+
+	"github.com/sgnd/cops/internal/finding"
 )
 
 const httpTmpl = `id: missing-admin-page
@@ -150,5 +153,115 @@ func TestParseRequiresIDAndProtocol(t *testing.T) {
 	noProto := []byte("id: empty\ninfo:\n  name: x\n  severity: info\n")
 	if _, err := Parse(noProto); !errors.Is(err, ErrNoProtocol) {
 		t.Errorf("no protocol = %v, want ErrNoProtocol", err)
+	}
+}
+
+// A template whose YAML does not fit is refused as one that does not parse,
+// though a part of it could be read.
+func TestParseRefusesYAMLThatDoesNotFit(t *testing.T) {
+	const request = "http:\n  - path:\n      - \"/a\"\n" + keysMatch
+	for name, tmpl := range map[string]string{
+		"no YAML":                     "id: [k\n",
+		"no map":                      "- id: k\n",
+		"a key twice, in other forms": "id: k\n0x1: a\n1: b\n" + request,
+		"text for the info":           "id: k\ninfo: text\n" + request,
+		"text for the requests":       keysHead + "http: text\n",
+	} {
+		if _, err := Parse([]byte(tmpl)); !errors.Is(err, ErrBadTemplate) {
+			t.Errorf("%s: Parse = %v, want ErrBadTemplate", name, err)
+		}
+	}
+}
+
+// A code block refuses the template wherever it stands among the other keys.
+// The order of a map changes from run to run, so one run proves nothing.
+func TestParseFindsACodeBlockAmongOtherKeys(t *testing.T) {
+	tmpl := []byte(keysHTTP + keysMatch + "headless: []\nself-contained: false\ncode: []\n")
+	for range 50 {
+		if _, err := Parse(tmpl); !errors.Is(err, ErrCodeTemplate) {
+			t.Fatalf("Parse = %v, want ErrCodeTemplate", err)
+		}
+	}
+}
+
+// A matcher the engine cannot evaluate refuses the template in every protocol,
+// with the reason, also in one that needs a person.
+func TestParseRefusesUnsupportedMatcherInEveryProtocol(t *testing.T) {
+	const dsl = "    matchers:\n      - type: dsl\n        dsl: [\"true\"]\n"
+	for name, tmpl := range map[string]string{
+		"http": keysHTTP, "tcp": keysTCP, "dns": keysDNS, "ssl": keysSSL, "scripted": keysHead + "headless: []\nhttp:\n  - path: [\"/a\"]\n",
+	} {
+		if _, err := Parse([]byte(tmpl + dsl)); !errors.Is(err, ErrUnsupportedMatcher) {
+			t.Errorf("%s: Parse = %v, want ErrUnsupportedMatcher", name, err)
+		}
+	}
+}
+
+// The two names of http and of tcp are read into one list, in that order.
+func TestParseReadsBothNamesOfAProtocol(t *testing.T) {
+	tmpl := mustParse(t, keysHead+"requests:\n  - path: [\"/b\"]\n"+keysMatch+"http:\n  - path: [\"/a\"]\n"+keysMatch+
+		"network:\n  - inputs:\n      - data: \"d\"\n"+keysMatch+"tcp:\n  - inputs:\n      - data: \"c\"\n"+keysMatch)
+	var got []string
+	for _, r := range tmpl.HTTP {
+		got = append(got, r.Paths...)
+	}
+	for _, r := range tmpl.TCP {
+		got = append(got, r.Inputs...)
+	}
+	if want := []string{"/a", "/b", "c", "d"}; !slices.Equal(got, want) {
+		t.Errorf("requests = %q, want %q", got, want)
+	}
+}
+
+// The protocols and the kinds of a template are those of its requests. A
+// scripted one has every kind.
+func TestTemplateProtocolsAndKinds(t *testing.T) {
+	http, dns, tcp, ssl := []HTTPRequest{{}}, []NetRequest{{}}, []NetRequest{{}}, []SSLRequest{{}}
+	for _, tt := range []struct {
+		name      string
+		tmpl      Template
+		protocols []string
+		kinds     []finding.Kind
+	}{
+		{"none", Template{}, nil, nil},
+		{"http", Template{HTTP: http}, []string{"http"}, []finding.Kind{finding.KindWeb}},
+		{"dns", Template{DNS: dns}, []string{"dns"}, []finding.Kind{finding.KindService}},
+		{"tcp", Template{TCP: tcp}, []string{"tcp"}, []finding.Kind{finding.KindService}},
+		{"ssl", Template{SSL: ssl}, []string{"ssl"}, []finding.Kind{finding.KindTLS}},
+		{"all", Template{HTTP: http, DNS: dns, TCP: tcp, SSL: ssl}, []string{"http", "dns", "tcp", "ssl"}, allKinds},
+		{"scripted", Template{Scripted: true}, nil, allKinds},
+	} {
+		if got := tt.tmpl.Protocols(); !slices.Equal(got, tt.protocols) {
+			t.Errorf("%s: protocols = %v, want %v", tt.name, got, tt.protocols)
+		}
+		if got := tt.tmpl.Kinds(); !slices.Equal(got, tt.kinds) {
+			t.Errorf("%s: kinds = %v, want %v", tt.name, got, tt.kinds)
+		}
+	}
+}
+
+// Tags are a text with commas or a list, and a classification is a text or
+// the first of a list. Anything else is left out.
+func TestTemplateTagsAndClassification(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		v     any
+		tags  []string
+		first string
+	}{
+		{"nothing", nil, nil, ""},
+		{"an empty text", "", nil, ""},
+		{"a text", "a,b", []string{"a", "b"}, "a,b"},
+		{"an empty list", []any{}, []string{}, ""},
+		{"a list", []any{"a", 1, "b"}, []string{"a", "b"}, "a"},
+		{"a list that starts with a number", []any{1, "b"}, []string{"b"}, ""},
+		{"a number", 1, nil, ""},
+	} {
+		if got := toStrings(tt.v); !slices.Equal(got, tt.tags) {
+			t.Errorf("%s: tags = %q, want %q", tt.name, got, tt.tags)
+		}
+		if got := firstString(tt.v); got != tt.first {
+			t.Errorf("%s: first = %q, want %q", tt.name, got, tt.first)
+		}
 	}
 }
