@@ -260,6 +260,7 @@ func TestCountNamesAndStatusesAreTheContract(t *testing.T) {
 		"files", "too_large", "binary", "not_regular", "capped", "allowed", "ignored", "ignore_other",
 		"unknown_keys", "packages", "not_registry", "advisories", "unreadable", "unsupported", "unresolved",
 		"requests", "no_answer", "not_seen", "commits", "versions", "missing", "not_found", "out_of_root", "venv_links", "installed", "cut",
+		"old_tls_unjudged", "weak_cipher_unjudged", "refused", "compressed",
 	} {
 		if !slices.Contains(Counts(), c) {
 			t.Errorf("the count %q is not in the list", c)

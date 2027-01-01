@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -85,6 +86,19 @@ func TestCleanResponseHasNoWebFinding(t *testing.T) {
 	}
 	if has(res, "tls-weak-protocol") {
 		t.Errorf("a TLS 1.2+ server is reported as weak protocol: %v", rules(res))
+	}
+}
+
+// An interim answer stands before the final one, and has none of its headers.
+func TestAnInterimAnswerIsPassedOver(t *testing.T) {
+	port, _ := serve(t, baseConfig(t, validCert(t)), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusEarlyHints)
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	res := run(t, New(Config{OnlyLoopback: true}), "127.0.0.1", port)
+	if has(res, "web-missing-referrer-policy") || res.Counts[engine.CountRefused] != 1 || res.Counts[engine.CountUnreadable] != 0 {
+		t.Errorf("the final answer was not judged: %v, counts %v", rules(res), res.Counts)
 	}
 }
 
@@ -177,6 +191,112 @@ func TestWeakCipherProbe(t *testing.T) {
 	res := run(t, New(Config{OnlyLoopback: true}), "127.0.0.1", port)
 	if !has(res, "tls-weak-cipher") {
 		t.Errorf("a server that accepts a weak cipher was not flagged: %v", rules(res))
+	}
+}
+
+// A page that refuses is counted, so its headers are not taken for those of
+// the application. They are still judged, and the check is complete.
+func TestAPageThatRefusesIsCounted(t *testing.T) {
+	for status, want := range map[int]int{200: 0, 404: 0, 401: 1, 403: 1, 429: 1, 500: 1, 503: 1} {
+		port, _ := serve(t, baseConfig(t, validCert(t)), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		res := run(t, New(Config{OnlyLoopback: true}), "127.0.0.1", port)
+		if res.Counts[engine.CountRefused] != want || res.Counts[engine.CountUnreadable] != 0 || res.Stopped != "" || !has(res, "web-missing-csp") {
+			t.Errorf("status %d: counts %v, stopped %q, findings %v; want refused %d", status, res.Counts, res.Stopped, rules(res), want)
+		}
+	}
+}
+
+// An offer of an old version or of a weak cipher that gets no answer is
+// counted, and the check stays complete. A refusal, by an alert, by ending the
+// connection or by picking a version that was not offered, is an answer and is
+// not counted.
+func TestAnOfferWithoutAnAnswerIsCounted(t *testing.T) {
+	// The main offer goes up to TLS 1.3, that of the weak ciphers up to 1.2,
+	// that of the old versions up to 1.1.
+	old := func(h *tls.ClientHelloInfo) bool { return !slices.Contains(h.SupportedVersions, tls.VersionTLS12) }
+	weak := func(h *tls.ClientHelloInfo) bool {
+		return !old(h) && !slices.Contains(h.SupportedVersions, tls.VersionTLS13)
+	}
+	hold := make(chan struct{})
+	silent := func(*tls.ClientHelloInfo) { <-hold }
+	refuse := func(*tls.ClientHelloInfo) {}
+	hangUp := func(h *tls.ClientHelloInfo) { _ = h.Conn.Close() }
+	reset := func(h *tls.ClientHelloInfo) {
+		if c, ok := h.Conn.(*net.TCPConn); ok {
+			_ = c.SetLinger(0) // the close then sends a reset
+		}
+		_ = h.Conn.Close()
+	}
+	// A server hello with a version that was not offered: 3.minor, no session,
+	// one cipher, no extension.
+	picks := func(minor byte) func(*tls.ClientHelloInfo) {
+		return func(h *tls.ClientHelloInfo) {
+			hello := append([]byte{22, 3, 3, 0, 42, 2, 0, 0, 38, 3, minor}, make([]byte, 32)...)
+			_, _ = h.Conn.Write(append(hello, 0, 0xc0, 0x2b, 0))
+		}
+	}
+	for _, tt := range []struct {
+		name            string
+		at              func(*tls.ClientHelloInfo) bool
+		do              func(*tls.ClientHelloInfo)
+		oldTLS, ciphers int
+	}{
+		{"silent to an old version", old, silent, 1, 0},
+		{"silent to a weak cipher", weak, silent, 0, 1},
+		{"refuses an old version", old, refuse, 0, 0},
+		{"refuses a weak cipher", weak, refuse, 0, 0},
+		{"hangs up on an old version", old, hangUp, 0, 0},
+		{"hangs up on a weak cipher", weak, hangUp, 0, 0},
+		{"resets an old version", old, reset, 0, 0},
+		{"resets a weak cipher", weak, reset, 0, 0},
+		{"picks TLS 1.2 for an old version", old, picks(3), 0, 0},
+		{"picks TLS 1.3 for a weak cipher", weak, picks(4), 0, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := baseConfig(t, validCert(t))
+			cfg.GetConfigForClient = func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+				if tt.at(h) {
+					tt.do(h)
+					return nil, errors.New("not this offer")
+				}
+				return nil, nil
+			}
+			port, _ := serve(t, cfg, ok200(nil))
+			e := New(Config{OnlyLoopback: true})
+			dial := e.dial
+			e.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+				conn, err := dial(ctx, network, address)
+				if err != nil {
+					return nil, err
+				}
+				return hastyConn{conn}, nil
+			}
+			res := run(t, e, "127.0.0.1", port)
+			if res.Counts[engine.CountOldTLS] != tt.oldTLS || res.Counts[engine.CountWeakCipher] != tt.ciphers || res.Counts[engine.CountNotSeen] != 0 {
+				t.Errorf("counts = %v, want old versions %d, weak ciphers %d", res.Counts, tt.oldTLS, tt.ciphers)
+			}
+			if has(res, "tls-weak-protocol") || has(res, "tls-weak-cipher") {
+				t.Errorf("an offer that was not accepted is a finding: %v", rules(res))
+			}
+		})
+	}
+	close(hold)
+}
+
+// An offer whose connection cannot be made was never put to the host.
+func TestAnOfferThatIsNotMadeIsCounted(t *testing.T) {
+	port, _ := serve(t, baseConfig(t, validCert(t)), ok200(nil))
+	e := New(Config{OnlyLoopback: true})
+	dial, n := e.dial, 0
+	e.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if n++; n > 1 { // the main connection is the first
+			return nil, errors.New("no route to host")
+		}
+		return dial(ctx, network, address)
+	}
+	res := run(t, e, "127.0.0.1", port)
+	if res.Counts[engine.CountOldTLS] != 1 || res.Counts[engine.CountWeakCipher] != 1 || res.Counts[engine.CountNotSeen] != 0 {
+		t.Errorf("counts = %v, want both offers counted", res.Counts)
 	}
 }
 

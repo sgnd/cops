@@ -53,7 +53,7 @@ func (c *checker) hello() (tls.ConnectionState, http.Header, error) {
 	if !c.wantWeb {
 		return state, nil, nil
 	}
-	hdr, err := fetchHeaders(ctx, conn, c.host)
+	resp, err := fetchHeaders(ctx, conn, c.host)
 	if err != nil {
 		// TLS came up; the headers just could not be read. The TLS findings
 		// still stand, so this is not an error for the whole run. The
@@ -61,7 +61,10 @@ func (c *checker) hello() (tls.ConnectionState, http.Header, error) {
 		c.counts[engine.CountUnreadable]++
 		return state, nil, nil
 	}
-	return state, hdr, nil
+	if reply.Refused(resp.StatusCode) {
+		c.counts[engine.CountRefused]++
+	}
+	return state, resp.Header, nil
 }
 
 // dialAddr is the literal address the guard dials: the resolved address and
@@ -70,10 +73,10 @@ func (c *checker) dialAddr() string {
 	return net.JoinHostPort(c.addr.String(), strconv.Itoa(c.port))
 }
 
-// fetchHeaders sends one GET and returns the response headers. It reads at
-// most maxResponse bytes and never reads the body, so no content of the page
-// is kept; a redirect response is read for its headers and not followed.
-func fetchHeaders(ctx context.Context, conn net.Conn, host string) (http.Header, error) {
+// fetchHeaders sends one GET and returns the response, for its status and
+// headers. It reads at most maxResponse bytes and never reads the body, which
+// is closed, so no content of the page is kept; a redirect response is read for its headers and not followed.
+func fetchHeaders(ctx context.Context, conn net.Conn, host string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/", nil)
 	if err != nil {
 		return nil, err
@@ -88,5 +91,5 @@ func fetchHeaders(ctx context.Context, conn net.Conn, host string) (http.Header,
 		return nil, err
 	}
 	_ = resp.Body.Close()
-	return resp.Header, nil
+	return resp, nil
 }

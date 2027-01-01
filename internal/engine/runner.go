@@ -136,6 +136,7 @@ type job struct {
 	counts    map[Count]int // set for an engine that returned valid counts
 	installed []string      // the folders passed over as installed, sorted
 	stopped   Stop          // the limit the engine stopped at, if it did
+	forbidden bool          // only 403 pages answered its checks (Result.Forbidden)
 }
 
 // Run runs the engines that cover the kinds asked for and reports every
@@ -298,9 +299,9 @@ func (ru *job) runEngine(parent context.Context) {
 				ru.status, ru.reason = StatusFailed, ReasonBadCount
 				return
 			}
-			cs[CountCapped]++
 		}
 		ru.status, ru.findings, ru.counts, ru.installed, ru.stopped = StatusOK, fs, cs, in, o.res.Stopped
+		ru.forbidden = o.res.Forbidden
 	}
 }
 
@@ -412,10 +413,27 @@ func mergeAll(runs []*job) *finding.Set {
 	return set
 }
 
+// sawAPage reports whether an engine of the web kind got a page that is not a
+// refusal: it made requests, and none was refused or stayed without an answer.
+// The passive web check is one, and asks for the start page in every run that
+// asks for the web kind.
+func sawAPage(runs []*job) bool {
+	return slices.ContainsFunc(runs, func(ru *job) bool {
+		return ru.status == StatusOK && !ru.forbidden && ru.stopped == "" && slices.Contains(ru.target.Kinds, finding.KindWeb) &&
+			ru.counts[CountRequests] > 0 && ru.counts[CountRefused]+ru.counts[CountUnreadable]+ru.counts[CountNotSeen]+ru.counts[CountNoAnswer] == 0
+	})
+}
+
 // report builds the report: every kind in the fixed order, its engines by
 // name.
 func report(want map[finding.Kind]bool, runs []*job, set *finding.Set) Report {
 	rep := Report{Findings: set.List()}
+	seen := sawAPage(runs)
+	for _, ru := range runs {
+		if ru.forbidden && ru.stopped == "" && !seen {
+			ru.stopped = StopRefused
+		}
+	}
 	for _, k := range finding.Kinds() {
 		kr := KindReport{Kind: k, Counts: map[Count]int{}, Engines: []EngineReport{}}
 		if !want[k] {
@@ -429,6 +447,15 @@ func report(want map[finding.Kind]bool, runs []*job, set *finding.Set) Report {
 				for c, n := range ru.counts {
 					er.Counts[c] = n
 					kr.Counts[c] += n
+				}
+				// Only the web kind asks for pages; the other kinds of the
+				// engine got their answers.
+				if ru.stopped == StopRefused && k != finding.KindWeb {
+					er.Stopped = ""
+				}
+				if er.Stopped != "" {
+					er.Counts[CountCapped]++
+					kr.Counts[CountCapped]++
 				}
 				kr.Installed = append(kr.Installed, ru.installed...)
 				kr.Engines = append(kr.Engines, er)

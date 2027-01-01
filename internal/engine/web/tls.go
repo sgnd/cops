@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
+	"net"
 
 	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/finding"
@@ -71,7 +73,7 @@ func (c *checker) protocolAndCipherProbes() error {
 		// InsecureSkipVerify: the probe only asks whether the handshake
 		// completes and carries no data; the certificate is judged in
 		// certFindings from the main connection.
-		ok, err := c.handshakeProbe(&tls.Config{
+		ok, err := c.handshakeProbe(engine.CountOldTLS, &tls.Config{
 			ServerName: c.host, InsecureSkipVerify: true,
 			MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS11,
 		})
@@ -90,7 +92,7 @@ func (c *checker) protocolAndCipherProbes() error {
 	if ids := weakCipherIDs(); len(ids) > 0 {
 		// InsecureSkipVerify as above: this probe only offers the weak ciphers
 		// and reads whether the server accepts one.
-		ok, err := c.handshakeProbe(&tls.Config{
+		ok, err := c.handshakeProbe(engine.CountWeakCipher, &tls.Config{
 			ServerName: c.host, InsecureSkipVerify: true,
 			MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS12, CipherSuites: ids,
 		})
@@ -107,14 +109,17 @@ func (c *checker) protocolAndCipherProbes() error {
 }
 
 // handshakeProbe opens one connection through the guard and reports whether a
-// handshake with cfg completes. A connection that cannot be made, or a
-// handshake the server refuses, is a "no", not an error.
-func (c *checker) handshakeProbe(cfg *tls.Config) (bool, error) {
+// handshake with cfg completes. A handshake the server refuses, by an alert or
+// by closing the connection, is a "no", not an error. So is an offer that got
+// no answer, because no connection was made or the time ran out, but that one
+// is counted under unjudged: nobody saw a refusal.
+func (c *checker) handshakeProbe(unjudged engine.Count, cfg *tls.Config) (bool, error) {
 	ctx, cancel := context.WithTimeout(c.ctx, checkTimeout)
 	defer cancel()
 	raw, err := c.guard(ctx, "tcp", c.dialAddr())
 	c.counts[engine.CountRequests]++
 	if err != nil {
+		c.counts[unjudged]++
 		return false, c.ctx.Err()
 	}
 	defer raw.Close()
@@ -123,6 +128,10 @@ func (c *checker) handshakeProbe(cfg *tls.Config) (bool, error) {
 	}
 	conn := tls.Client(raw, cfg)
 	if err := conn.HandshakeContext(ctx); err != nil {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			c.counts[unjudged]++
+		}
 		return false, c.ctx.Err()
 	}
 	_ = conn.Close()
