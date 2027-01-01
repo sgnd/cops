@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/engine/exposure"
@@ -113,6 +114,17 @@ func TestAPassedGateCountsTheFindingsBelowIt(t *testing.T) {
 	d.Findings = nil
 	if !strings.HasPrefix(d.text(), "red team: passed\n") {
 		t.Errorf("text = %q, want a plain pass", d.text())
+	}
+}
+
+// A passed gate names every severity there is, the most severe first.
+func TestAPassedGateNamesEverySeverity(t *testing.T) {
+	var fs []finding.Finding
+	for s := finding.SeverityUnrated; s <= finding.SeverityCritical; s++ {
+		fs = append(fs, finding.Finding{Severity: s})
+	}
+	if got, want := belowGate(fs), ", with 6 findings below what fails the gate (1 critical, 1 high, 1 medium, 1 low, 1 info, 1 unrated)"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 
@@ -273,6 +285,92 @@ func TestFlagErrorsNameTheFlagAndTheFault(t *testing.T) {
 	}
 }
 
+// The flags are read before and after the target, and every word after "--" is
+// a target. The errors say what is wrong.
+func TestCheckFlagsAndTheTarget(t *testing.T) {
+	const more, zero = "USAGE: more than one target; give one", "USAGE: --timeout is not above zero"
+	for _, tt := range []struct {
+		name                    string
+		args                    []string
+		target, only, skip, err string
+		timeout                 time.Duration
+	}{
+		{name: "nothing", timeout: 10 * time.Minute},
+		{name: "flags on both sides", args: []string{"--only", "secret", ".", "--skip", "iac"}, target: ".", only: "secret", skip: "iac", timeout: 10 * time.Minute},
+		{name: "an empty value before the target", args: []string{"--only", "", ".", "--skip", "iac"}, target: ".", skip: "iac", timeout: 10 * time.Minute},
+		{name: "a target that looks like a flag", args: []string{"--", "--only"}, target: "--only", timeout: 10 * time.Minute},
+		{name: "nothing after --", args: []string{".", "--"}, target: ".", timeout: 10 * time.Minute},
+		{name: "a flag after --", args: []string{"--", ".", "--only", "secret"}, err: more, timeout: 10 * time.Minute},
+		{name: "two targets", args: []string{"a", "b"}, err: more, timeout: 10 * time.Minute},
+		{name: "an empty target", args: []string{""}, err: "USAGE: the target is empty; leave it out, or give one", timeout: 10 * time.Minute},
+		{name: "the shortest time", args: []string{"--timeout", "1ns"}, timeout: 1},
+		{name: "no time", args: []string{"--timeout", "0s"}, err: zero},
+		{name: "a time below zero", args: []string{"--timeout", "-1ns"}, err: zero, timeout: -1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newCheckFlags(blueKinds)
+			target, err := f.parse(tt.args)
+			got := ""
+			if err != nil {
+				got = err.Error()
+			}
+			if target != tt.target || got != tt.err {
+				t.Errorf("target %q, error %q; want %q and %q", target, got, tt.target, tt.err)
+			}
+			if f.only != tt.only || f.skip != tt.skip || f.timeout != tt.timeout {
+				t.Errorf("only %q, skip %q, timeout %s; want %q, %q and %s", f.only, f.skip, f.timeout, tt.only, tt.skip, tt.timeout)
+			}
+		})
+	}
+}
+
+// Reading the flags comes to an end, with "--" and without it.
+func TestCheckFlagsEnd(t *testing.T) {
+	for _, args := range [][]string{{"--only", "secret"}, {"--", "."}} {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = newCheckFlags(blueKinds).parse(args)
+		}()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%q: still reading after 3 seconds", args)
+		}
+	}
+}
+
+// --only and --skip give the kinds to check and those left out. A word that is
+// no kind of the team is refused in either flag, so a slip in --skip does not
+// pass unseen.
+func TestCheckFlagsGiveTheKinds(t *testing.T) {
+	built, soon := []finding.Kind{finding.KindSecret, finding.KindIaC}, []finding.Kind{finding.KindCode}
+	for _, tt := range []struct{ name, only, skip, want string }{
+		{"no flag", "", "", "check [secret iac], left out []"},
+		{"in the order of --only, with a space", "iac, secret", "", "check [iac secret], left out []"},
+		{"a kind named twice", "iac,iac,secret", "iac", "check [secret], left out [iac]"},
+		{"a kind that is coming soon", "code", "", "check [code], left out []"},
+		{"a kind that is coming soon, left out", "iac,code", "code", "check [iac], left out []"},
+		{"--skip of a kind that was not asked for", "secret", "iac", "check [secret], left out []"},
+		{"a wrong word in --only", "web", "", "USAGE: --only names a kind this team does not check; the kinds are secret, iac, code"},
+		{"a wrong word in --skip", "", "web", "USAGE: --skip names a kind this team does not check; the kinds are secret, iac, code"},
+		{"nothing left", "iac", "iac", "USAGE: --only and --skip leave nothing to check"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newCheckFlags(built)
+			f.only, f.skip = tt.only, tt.skip
+			ks, leftOut, err := f.kinds(built, soon)
+			got := fmt.Sprintf("check %v, left out %v", ks, leftOut)
+			if err != nil {
+				got = err.Error()
+			}
+			if got != tt.want {
+				t.Errorf("got %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
 // A package check that failed names the file or the cause, and still fails
 // the gate.
 func TestAFailedDependencyCheckNamesTheCause(t *testing.T) {
@@ -356,6 +454,131 @@ func TestTheNoteOnAFailedCheckIsCleaned(t *testing.T) {
 	note := failedDependencyNote(engine.KindReport{Reason: engine.ReasonLockfile, File: "a\x1b[2J/go.mod"}, false)
 	if text := (checkData{Notes: []string{note}}).text(); strings.Contains(text, "\x1b") || !strings.Contains(text, "a?[2J/go.mod") {
 		t.Errorf("text = %q", text)
+	}
+}
+
+// Each cause of a failed package check has its own words. They name the file
+// when there is one, and the way on that fits where the advisory data is from.
+func TestTheNoteOnAFailedCheckNamesTheWayOn(t *testing.T) {
+	const fetch, give = "; run cops update --data to fetch it again", "; give a folder of OSV files"
+	for _, tt := range []struct {
+		reason engine.Reason
+		file   string
+		given  bool
+		want   string
+	}{
+		{engine.ReasonFolder, "a/b", false, "cops cannot open the folder a/b"},
+		{engine.ReasonFolder, "", false, "cops cannot open the folder"},
+		{engine.ReasonLockfile, "go.mod", false, "cops cannot read go.mod; it is damaged, not in the form its package manager writes, or not yours to open"},
+		{engine.ReasonLockfile, "", false, "cops cannot read a file cops cannot name; it is damaged, not in the form its package manager writes, or not yours to open"},
+		{engine.ReasonLeftOut, "go.mod", false, "go.mod is a link or is too large, so it was not read, and no other lockfile was read"},
+		{engine.ReasonDataFolder, "", false, "the advisory data is missing, or is not a folder" + fetch},
+		{engine.ReasonDataFolder, "", true, "the folder given with --advisories is missing, or is not a folder" + give},
+		{engine.ReasonDataLink, "", false, "the advisory data is a link, and cops does not follow it; put the folder itself there"},
+		{engine.ReasonDataLink, "", true, "the folder given with --advisories is a link, and cops does not follow it; give the folder it points to"},
+		{engine.ReasonDataDamaged, "", false, "a file of the advisory data is missing or damaged" + fetch},
+		{engine.ReasonDataDamaged, "", true, "a file of the folder given with --advisories is missing or damaged" + give},
+		{engine.ReasonDataOther, "go.mod", false, "the advisory data has nothing for the package manager of go.mod" + fetch},
+		{engine.ReasonDataOther, "go.mod", true, "the folder given with --advisories has nothing for the package manager of go.mod" + give + " that covers it"},
+		{engine.ReasonPanic, "", false, "the engine stopped without returning"},
+	} {
+		want := "dependency: packages were not checked: " + tt.want
+		if got := failedDependencyNote(engine.KindReport{Reason: tt.reason, File: tt.file}, tt.given); got != want {
+			t.Errorf("%s, file %q, given %v:\n got %q\nwant %q", tt.reason, tt.file, tt.given, got, want)
+		}
+	}
+}
+
+// The whole text: the verdict, each finding with its places and its fix, then
+// what was checked and what was not. A part that is empty has no line.
+func TestTextSaysWhatWasFoundAndWhatWasNotChecked(t *testing.T) {
+	d := checkData{
+		Team: "blue",
+		Findings: []finding.Finding{
+			{Kind: finding.KindSecret, Severity: finding.SeverityHigh, Title: "a key", Fix: "make a new one", Locations: []finding.Location{{File: "x", Line: 1}}},
+			{Kind: finding.KindIaC, Severity: finding.SeverityUnrated, Title: "an open port", Locations: []finding.Location{{File: "main.tf"}}},
+		},
+		Kinds: []engine.KindReport{
+			{Kind: finding.KindSecret, Status: engine.StatusOK, Counts: map[engine.Count]int{engine.CountBinary: 1, engine.CountFiles: 3, engine.CountTooLarge: 0}},
+			{Kind: finding.KindDependency, Status: engine.StatusFailed, Reason: engine.ReasonPanic},
+		},
+		Notes:      []string{"read this"},
+		LeftOut:    []finding.Kind{finding.KindIaC, finding.KindWorkflow},
+		ComingSoon: []finding.Kind{finding.KindCode},
+	}
+	d.Gate.FailedRules = []string{"kind-failed", "secret-found"}
+	want := `blue team: FAILED (kind-failed, secret-found)
+
+high     secret  a key
+         at x:1
+         fix: make a new one
+
+unrated  iac  an open port
+         at main.tf
+
+secret     ok, files 3, binary 1
+dependency failed: the engine stopped without returning
+note: read this
+not checked, left out with --skip: iac, workflow
+not checked (coming soon): code
+`
+	if got := d.text(); got != want {
+		t.Errorf("text =\n%s\nwant\n%s", got, want)
+	}
+	d = checkData{Team: "red"}
+	d.Gate.Passed = true
+	if got, want := d.text(), "red team: passed\n\n"; got != want {
+		t.Errorf("text = %q, want %q", got, want)
+	}
+}
+
+// A secret at the place of an earlier one names the rule that was there first,
+// once, whatever the order of the rule names. Other kinds are not compared.
+func TestTextSaysWhichRuleWasAtAPlaceFirst(t *testing.T) {
+	at := func(k finding.Kind, rule string, files ...string) finding.Finding {
+		f := finding.Finding{Kind: k, Rule: rule}
+		for _, file := range files {
+			f.Locations = append(f.Locations, finding.Location{File: file, Line: 1})
+		}
+		return f
+	}
+	d := checkData{Findings: []finding.Finding{
+		at(finding.KindSecret, "b", "x"), at(finding.KindSecret, "a", "y"),
+		at(finding.KindSecret, "c", "x", "y"), at(finding.KindSecret, "a", "x"),
+		at(finding.KindWorkflow, "d", "z"), at(finding.KindWorkflow, "e", "z"), at(finding.KindIaC, "f", "z"),
+		at(finding.KindSecret, "g", "z"),
+	}}
+	var got []string
+	for _, line := range strings.Split(d.text(), "\n") {
+		if strings.Contains(line, "one secret") {
+			got = append(got, line)
+		}
+	}
+	const line = "         rule b above reports x:1 too: this may be one secret, not two"
+	if !slices.Equal(got, []string{line, line}) {
+		t.Errorf("lines = %q, want %q for the findings of c and of a", got, line)
+	}
+}
+
+// A place is named by what it has, and by nothing it does not have.
+func TestTextNamesAPlaceByWhatItHas(t *testing.T) {
+	for _, tt := range []struct {
+		at   finding.Location
+		want string
+	}{
+		{finding.Location{}, ""},
+		{finding.Location{File: "a"}, "a"},
+		{finding.Location{File: "a", Line: -1}, "a"},
+		{finding.Location{File: "a", Line: 3}, "a:3"},
+		{finding.Location{File: "a", Commit: "c1"}, "a in commit c1"},
+		{finding.Location{Package: "p"}, "p"},
+		{finding.Location{Package: "p", Version: "1.0"}, "p 1.0"},
+		{finding.Location{URL: "https://example.com/"}, "https://example.com/"},
+		{finding.Location{File: "a", Line: 3, Commit: "c1", Package: "p", Version: "1.0", URL: "https://example.com/"}, "a:3 in commit c1 p 1.0 https://example.com/"},
+	} {
+		if got := place(tt.at); got != tt.want {
+			t.Errorf("place(%+v) = %q, want %q", tt.at, got, tt.want)
+		}
 	}
 }
 
