@@ -184,10 +184,19 @@ func (b *Budget) Acquire(ctx context.Context, target string) (context.Context, f
 }
 
 // waitToken reserves one rate token, sleeping until it is available. It never
-// sleeps past ctx or the run deadline.
+// sleeps past ctx or the run deadline, and takes no token when either is over:
+// the wait for a slot may have lasted until then.
 func (b *Budget) waitToken(ctx context.Context) error {
 	b.mu.Lock()
 	now := b.now()
+	err := ctx.Err()
+	if err == nil && !now.Before(b.deadline) {
+		err = ErrRunDeadline
+	}
+	if err != nil {
+		b.mu.Unlock()
+		return err
+	}
 	// Refill since the last reservation, capped at a one-token burst.
 	elapsed := now.Sub(b.lastFill).Seconds()
 	b.lastFill = now

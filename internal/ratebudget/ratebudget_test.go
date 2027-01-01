@@ -369,6 +369,46 @@ func TestAcquireAtTheRunDeadline(t *testing.T) {
 	}
 }
 
+// TestAcquireChecksAgainBeforeTheToken: the run or the context may end after
+// the count is reserved, before the token is taken. A free token does not let
+// the request through then, and nothing stays reserved.
+func TestAcquireChecksAgainBeforeTheToken(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		cancel bool          // the context is canceled during the second read of the clock
+		second time.Duration // the second read, from the deadline of the run
+		want   error
+	}{
+		{"the run ends", false, 0, ErrRunDeadline},
+		{"the context is canceled", true, -time.Nanosecond, context.Canceled},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := newBudget(Limits{Rate: 1e6, Concurrency: 1, PerTarget: 10, RunTotal: 10, RequestTimeout: time.Second, RunWallClock: time.Minute}, time.Now)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			reads := 0
+			b.now = func() time.Time {
+				reads++
+				if reads == 1 {
+					return b.deadline.Add(-time.Nanosecond)
+				}
+				if tt.cancel {
+					cancel()
+				}
+				return b.deadline.Add(tt.second)
+			}
+			reqCtx, rel, err := b.Acquire(ctx, "host")
+			defer rel()
+			if !errors.Is(err, tt.want) || reqCtx != nil {
+				t.Fatalf("context %v, err = %v, want none and %v", reqCtx, err, tt.want)
+			}
+			if b.runTotal != 0 || b.perTarget["host"] != 0 || len(b.sem) != 0 || b.tokens != 1 {
+				t.Errorf("counted %d for the run and %d for the host, %d slots in use, %v tokens left; want 0, 0, 0 and 1", b.runTotal, b.perTarget["host"], len(b.sem), b.tokens)
+			}
+		})
+	}
+}
+
 // TestAcquireGivesBackWhatItReserved: a second request that waits for a slot
 // or for a token stops when its context or the run ends. It then costs no
 // count and holds no slot. The time in the test is that of synctest.
