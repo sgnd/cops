@@ -115,11 +115,13 @@ func probeNotes(kinds []engine.KindReport) []string {
 			who, level, most = "the active checks", ratebudget.Active, webactive.MaxResponse
 		}
 		ks := strings.Join(under[e.Name], ", ")
+		// Pages belong to the web kind, which comes before the others an
+		// engine has, so e is its report.
 		switch n := e.Counts[engine.CountRefused]; {
 		case e.Stopped == engine.StopRefused:
-			notes = append(notes, fmt.Sprintf("%s: not complete: every page that answered %s was %s, so the application itself was not checked", ks, who, refusalText))
+			notes = append(notes, fmt.Sprintf("web: not complete: every page that answered %s was %s, so the application itself was not checked", who, refusalText))
 		case n > 0:
-			notes = append(notes, fmt.Sprintf("%s: refused %d counts pages that answered %s with %s; the result there is about the page that refused, not about the application", ks, n, who, refusalText))
+			notes = append(notes, fmt.Sprintf("web: refused %d counts pages that answered %s with %s; the result there is about the page that refused, not about the application", n, who, refusalText))
 		}
 		if e.Stopped != "" && e.Stopped != engine.StopRefused {
 			notes = append(notes, fmt.Sprintf("%s: not complete: %s stopped before the end, at %s; what was found until then is listed, the rest was not checked", ks, who, limitText(e.Stopped, level)))

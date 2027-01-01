@@ -298,7 +298,6 @@ func (ru *job) runEngine(parent context.Context) {
 				ru.status, ru.reason = StatusFailed, ReasonBadCount
 				return
 			}
-			cs[CountCapped]++
 		}
 		ru.status, ru.findings, ru.counts, ru.installed, ru.stopped = StatusOK, fs, cs, in, o.res.Stopped
 	}
@@ -429,6 +428,15 @@ func report(want map[finding.Kind]bool, runs []*job, set *finding.Set) Report {
 				for c, n := range ru.counts {
 					er.Counts[c] = n
 					kr.Counts[c] += n
+				}
+				// Only the web kind asks for pages; the other kinds of the
+				// engine got their answers.
+				if ru.stopped == StopRefused && k != finding.KindWeb {
+					er.Stopped = ""
+				}
+				if er.Stopped != "" {
+					er.Counts[CountCapped]++
+					kr.Counts[CountCapped]++
 				}
 				kr.Installed = append(kr.Installed, ru.installed...)
 				kr.Engines = append(kr.Engines, er)

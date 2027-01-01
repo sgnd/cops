@@ -115,12 +115,26 @@ func TestStopNotesNameTheLimit(t *testing.T) {
 		{"webactive", engine.StopTarget, "the active checks stopped before the end, at the limit of 2000 requests to one host;"},
 		{"webactive", engine.StopDeadline, "the limit of 10 minutes for one run;"},
 		{"webactive", engine.StopTimeout, "the time --timeout gives each engine;"},
-		{"webactive", engine.StopRefused, "every page that answered the active checks was a refusal or an error (HTTP 401, 403, 429 or 5xx), so the application itself was not checked"},
-		{"template", engine.StopRefused, "every page that answered the templates was a refusal or an error"},
 	} {
 		got := countNotes([]engine.KindReport{kind(finding.KindWeb, tt.name, tt.stop), kind(finding.KindTLS, tt.name, tt.stop)})
 		if len(got) != 1 || !strings.HasPrefix(got[0], "web, tls: not complete: ") || !strings.Contains(got[0], tt.want) {
 			t.Errorf("%s, %s: %q, want %q", tt.name, tt.stop, got, tt.want)
+		}
+	}
+}
+
+// A run that every page refused is not complete for the web kind alone: the
+// note does not name the kinds beside it.
+func TestTheRefusalNoteNamesTheWebKindAlone(t *testing.T) {
+	kind := func(k finding.Kind, name string, s engine.Stop) engine.KindReport {
+		return engine.KindReport{Kind: k, Status: engine.StatusOK, Engines: []engine.EngineReport{
+			{Name: name, Status: engine.StatusOK, Stopped: s, Counts: map[engine.Count]int{engine.CountRequests: 3, engine.CountRefused: 2}}}}
+	}
+	for name, who := range map[string]string{"template": "the templates", "webactive": "the active checks"} {
+		got := countNotes([]engine.KindReport{kind(finding.KindWeb, name, engine.StopRefused), kind(finding.KindTLS, name, "")})
+		want := "web: not complete: every page that answered " + who + " was a refusal or an error (HTTP 401, 403, 429 or 5xx), so the application itself was not checked"
+		if !slices.Equal(got, []string{want}) {
+			t.Errorf("%s: %q, want only %q", name, got, want)
 		}
 	}
 }

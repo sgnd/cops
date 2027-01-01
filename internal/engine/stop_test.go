@@ -37,7 +37,6 @@ func TestAStoppedEngineLeavesItsKindIncomplete(t *testing.T) {
 	}{
 		{"at a cap", StopTarget, false},
 		{"at its timeout", StopTimeout, true},
-		{"refused by every page", StopRefused, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := &stopping{fake: newFake("a", finding.KindSecret), stop: tt.stop, wait: tt.wait}
@@ -60,6 +59,26 @@ func TestAStoppedEngineLeavesItsKindIncomplete(t *testing.T) {
 				t.Errorf("the engine beside it = %+v, want ok and nothing left out", b)
 			}
 		})
+	}
+}
+
+// An engine that every page refused leaves the web kind incomplete, and not the
+// other kinds it checked.
+func TestOnlyTheWebKindIsRefusedByPages(t *testing.T) {
+	s := &stopping{fake: newFake("a", finding.KindWeb, finding.KindTLS, finding.KindService), stop: StopRefused}
+	rep := run(t, mustNew(t, 1, s), only(finding.KindWeb, finding.KindTLS, finding.KindService))
+	if !slices.Equal(rep.Incomplete(), []finding.Kind{finding.KindWeb}) {
+		t.Errorf("incomplete = %v, want web alone", rep.Incomplete())
+	}
+	for _, k := range []finding.Kind{finding.KindWeb, finding.KindTLS, finding.KindService} {
+		stop, capped := Stop(""), 0
+		if k == finding.KindWeb {
+			stop, capped = StopRefused, 1
+		}
+		kr := kindOf(t, rep, k)
+		if e := kr.Engines[0]; kr.Status != StatusOK || e.Stopped != stop || e.Counts[CountCapped] != capped || kr.Counts[CountCapped] != capped {
+			t.Errorf("%s = %+v, want stopped %q", k, kr, stop)
+		}
 	}
 }
 
