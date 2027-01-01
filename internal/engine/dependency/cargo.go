@@ -481,21 +481,78 @@ func (p *tomlReader) array() ([]string, bool) {
 // cargoManifest is what is read from a Cargo.toml (cargoWorkspace).
 type cargoManifest struct {
 	known    bool     // the rest can be told for sure
+	name     string   // the name of its package, "" when it has none or it is not read
 	declared bool     // it declares [workspace]
-	members  []string // the paths its "members" gives, without those that are patterns
+	members  []string // the paths its "members" gives
+	patterns []string // the patterns its "members" gives
 	exclude  []string // the paths its "exclude" gives
 	odd      bool     // it has an "exclude" that the reader cannot place
 }
 
-// holds says whether the workspace m declares holds the manifest in the folder
-// rel, a path below that of m. Cargo takes each "exclude" as the start of a
-// path, never as a pattern, and a folder that "members" lists is a member all
-// the same (WorkspaceRootConfig::is_excluded).
-func (m cargoManifest) holds(rel string) bool {
-	if slices.Contains(m.members, rel) {
-		return true
+// excludes says whether the workspace m declares leaves out the manifest in
+// the folder rel, a path below that of m. Cargo takes each "exclude" and each
+// "members" as the start of a path, never as a pattern, and "members" wins
+// (WorkspaceRootConfig::is_excluded). An "exclude" that cannot be placed may
+// leave out every folder "members" does not start the path of.
+func (m cargoManifest) excludes(rel string) bool {
+	starts := func(dir string) bool { return pathUnder(rel, dir) }
+	return !slices.ContainsFunc(m.members, starts) && (m.odd || slices.ContainsFunc(m.exclude, starts))
+}
+
+// lists says whether "members" names the folder rel, by its path or by a
+// pattern. A path dependency of a member is a member as well, and is not
+// listed: the lock names it (cargoLocal).
+func (m cargoManifest) lists(rel string) bool {
+	return slices.Contains(m.members, rel) || slices.ContainsFunc(m.patterns, func(p string) bool {
+		return cargoGlob(strings.Split(p, "/"), strings.Split(rel, "/"))
+	})
+}
+
+// cargoGlob says whether a pattern matches a path, both split at the slashes:
+// "**" is any number of folders, and "*", "?" and "[...]" stay inside one. A
+// pattern that is not valid matches nothing.
+func cargoGlob(pattern, name []string) bool {
+	at := make([]bool, len(name)+1) // at[i]: the pattern so far matches the first i folders
+	at[0] = true
+	for _, p := range pattern {
+		next := make([]bool, len(name)+1)
+		if p == "**" {
+			seen := false
+			for i := range at {
+				seen = seen || at[i]
+				next[i] = seen
+			}
+		} else {
+			p = strings.ReplaceAll(p, "[!", "[^")
+			for i, n := range name {
+				ok, err := path.Match(p, n)
+				next[i+1] = at[i] && ok && err == nil
+			}
+		}
+		at = next
 	}
-	return !m.odd && !slices.ContainsFunc(m.exclude, func(ex string) bool { return pathUnder(rel, ex) })
+	return at[len(name)]
+}
+
+// cargoLocal are the names of the packages in a Cargo.lock that have no
+// source: the members of the workspace and the crates they have by path. It is
+// empty for a lock that does not parse, which fails the scan where it is read.
+func cargoLocal(src []byte) map[string]bool {
+	names := map[string]bool{}
+	text, ok := cargoText(src)
+	if !ok {
+		return names
+	}
+	entries, err := cargoEntries(text)
+	if err != nil {
+		return names
+	}
+	for _, e := range entries {
+		if e.source == nil && e.name != nil {
+			names[*e.name] = true
+		}
+	}
+	return names
 }
 
 // pathUnder says whether the clean path p is dir or below it.
@@ -505,12 +562,12 @@ func pathUnder(p, dir string) bool {
 
 // cargoPath is a path of "members" or "exclude", clean. It is false for one
 // the reader does not place: an absolute path, one with "..", a backslash or a
-// colon, and a pattern.
-func cargoPath(s string) (string, bool) {
-	if path.IsAbs(s) || strings.ContainsAny(s, "\\:*?[]") || slices.Contains(strings.Split(s, "/"), "..") {
-		return "", false
+// colon. pattern says that it is a pattern.
+func cargoPath(s string) (at string, pattern, ok bool) {
+	if path.IsAbs(s) || strings.ContainsAny(s, "\\:") || slices.Contains(strings.Split(s, "/"), "..") {
+		return "", false, false
 	}
-	return path.Clean(s), true
+	return path.Clean(s), strings.ContainsAny(s, "*?[]"), true
 }
 
 // cargoTOML is the reader of a manifest or a settings file of Cargo. One byte
@@ -521,8 +578,8 @@ func cargoTOML(src []byte) (*tomlReader, bool) {
 }
 
 // cargoWorkspace reads from a Cargo.toml whether it declares a [workspace]
-// table, and the "members" and "exclude" of that table. Nothing else of the
-// manifest is kept. A table [workspace.<key>] declares the workspace too.
+// table, the "members" and "exclude" of that table, and the name of its
+// package. Nothing else of the manifest is kept. A table [workspace.<key>] declares the workspace too.
 //
 // known is false when this cannot be told for sure: a "workspace" at the top
 // given as an inline table or by dotted keys, [[workspace]], a second
@@ -554,6 +611,9 @@ func cargoWorkspace(src []byte) cargoManifest {
 		m.odd = m.odd || len(path) > 1 && path[1] == "exclude"
 		return true
 	}, func(table, key []string) bool {
+		if q := *p; slices.Equal(slices.Concat(table, key), []string{"package", "name"}) && (q.at('"') || q.at('\'')) {
+			m.name, _ = q.str()
+		}
 		switch {
 		case len(table) == 0 && key[0] == "workspace":
 			return false
@@ -565,12 +625,14 @@ func cargoWorkspace(src []byte) cargoManifest {
 			list, plain := p.peekStrings()
 			plain = plain && len(key) == 1
 			for _, s := range list {
-				at, ok := cargoPath(s)
+				at, pattern, ok := cargoPath(s)
 				switch {
-				case !ok:
+				case !ok || pattern && key[0] == "exclude":
 					plain = false
 				case key[0] == "exclude":
 					m.exclude = append(m.exclude, at)
+				case pattern:
+					m.patterns = append(m.patterns, at)
 				default:
 					m.members = append(m.members, at)
 				}
@@ -593,8 +655,8 @@ func cargoWorkspace(src []byte) cargoManifest {
 //   - resolver.lockfile-path puts the lock elsewhere.
 //
 // A replaced source (source.<name>.replace-with, which cargo vendor writes)
-// does leave them: Cargo takes the same crates, by name, version and checksum,
-// from another place. What patch changes is in the lock. A file that is not
+// does leave them: Cargo takes it to hold the same crates, by name and
+// version, as those of the lock. What patch changes is in the lock. A file that is not
 // TOML as this reader reads it is not plain.
 func cargoConfigPlain(src []byte) bool {
 	p, ok := cargoTOML(src)

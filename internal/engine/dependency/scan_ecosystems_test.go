@@ -753,8 +753,8 @@ func TestScanReadsCargoLock(t *testing.T) {
 
 // A Cargo.toml is covered by the Cargo.lock beside it, whatever it says; or,
 // when it declares no [workspace] itself, by the lock beside the nearest
-// manifest above it that declares [workspace], unless its "exclude" leaves the
-// manifest out. Every other
+// manifest above it that declares [workspace], when it is a member there: not
+// excluded, and listed or named by the lock. Every other
 // manifest counts as unsupported.
 func TestCargoManifestIsCoveredByALock(t *testing.T) {
 	const (
@@ -778,6 +778,10 @@ func TestCargoManifestIsCoveredByALock(t *testing.T) {
 		"a workspace with exclude":              {map[string]string{"Cargo.toml": excludes, "Cargo.lock": cratesLock, "a/Cargo.toml": crate, "x/Cargo.toml": crate}, 1},
 		"two levels below an exclude":           {map[string]string{"Cargo.toml": excludes, "Cargo.lock": cratesLock, "x/y/Cargo.toml": crate}, 1},
 		"a workspace further down with exclude": {map[string]string{"w/Cargo.toml": excludes, "w/Cargo.lock": cratesLock, "w/a/Cargo.toml": crate, "w/x/Cargo.toml": crate}, 1},
+		"neither listed nor excluded":           {map[string]string{"Cargo.toml": excludes, "Cargo.lock": cratesLock, "z/Cargo.toml": crate}, 1},
+		"not listed, no exclude":                {map[string]string{"Cargo.toml": members, "Cargo.lock": cratesLock, "z/Cargo.toml": crate}, 1},
+		"not listed, a path crate of the lock":  {map[string]string{"Cargo.toml": excludes, "Cargo.lock": cratesLock, "z/Cargo.toml": "[package]\nname = \"fake-app\"\n"}, 0},
+		"excluded, with a name of the lock":     {map[string]string{"Cargo.toml": excludes, "Cargo.lock": cratesLock, "x/Cargo.toml": "[package]\nname = \"fake-app\"\n"}, 1},
 		"a byte order mark in both":             {map[string]string{"Cargo.toml": "\ufeff" + members, "Cargo.lock": cratesLock, "a/Cargo.toml": "\ufeff" + crate}, 0},
 		"below a plain package":                 {map[string]string{"Cargo.toml": crate, "Cargo.lock": cratesLock, "a/Cargo.toml": crate}, 1},
 		"below a plain package, two down":       {map[string]string{"Cargo.toml": crate, "Cargo.lock": cratesLock, "a/b/Cargo.toml": crate}, 1},

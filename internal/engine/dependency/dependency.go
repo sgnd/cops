@@ -58,8 +58,9 @@
 //     registry. The lock is read as the part of TOML Cargo writes it in; any
 //     other form is an error. A Cargo.toml is covered by the Cargo.lock
 //     beside it; or, when it declares no [workspace] itself, by the lock
-//     beside the nearest Cargo.toml above it that declares [workspace],
-//     unless its "exclude" leaves the manifest out. Nothing else is read from
+//     beside the nearest Cargo.toml above it that declares [workspace], when
+//     it is a member there: "exclude" does not leave it out, and "members"
+//     lists it or the lock names its package. Nothing else is read from
 //     a manifest (cargoWorkspace); one where this cannot be told for sure
 //     covers nothing. A .cargo/config.toml that may make Cargo use other
 //     crates than the lock gives (cargoConfigPlain) counts as unresolved.

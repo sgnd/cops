@@ -459,38 +459,67 @@ func TestCargoWorkspace(t *testing.T) {
 	}
 }
 
-// A workspace holds every folder below it but those its "exclude" starts the
-// path of; one that "members" lists by its path is held all the same.
-func TestCargoWorkspaceHolds(t *testing.T) {
-	for _, c := range []struct {
-		keys, rel string
-		want      bool
-	}{
-		{`exclude = ["x"]`, "a", true},
-		{`exclude = ["x"]`, "x", false},
-		{`exclude = ["x"]`, "x/b", false},
-		{`exclude = ["x"]`, "xy", true},
-		{`exclude = ["x"]`, "a/x", true},
-		{`exclude = ["./x/"]`, "x/b", false},
-		{`exclude = []`, "x", true},
-		{`exclude = [""]`, "a", false},
-		{"exclude = [\n  'x', # one\n  'y',\n]", "y", false},
-		{"members = ['x/a']\nexclude = ['x']", "x/a", true},
-		{"members = ['x/a']\nexclude = ['x']", "x/b", false},
-		{"members = ['x/*']\nexclude = ['x/b']", "x/b", false},
-		{"members = ['a']\nexclude = ['a/b']", "a/b", false},
-		// What cannot be placed leaves only the listed members.
-		{`exclude = ["x/*"]`, "a", false},
-		{`exclude = ["../x"]`, "a", false},
-		{`exclude = ["/x"]`, "a", false},
-		{`exclude = ["\u0078"]`, "a", false},
-		{`exclude = "x"`, "a", false},
-		{`exclude.x = ["x"]`, "a", false},
-		{"members = ['a']\nexclude = ['x/*']", "a", true},
+// A workspace leaves out the folders its "exclude" starts the path of, but
+// none that "members" starts the path of; and it lists those that "members"
+// names, by a path or a pattern.
+func TestCargoWorkspaceMembers(t *testing.T) {
+	const excluded, listed, neither = "excluded", "listed", "neither"
+	for _, c := range []struct{ keys, rel, want string }{
+		{`exclude = ["x"]`, "a", neither},
+		{`exclude = ["x"]`, "x", excluded},
+		{`exclude = ["x"]`, "x/b", excluded},
+		{`exclude = ["x"]`, "xy", neither},
+		{`exclude = ["x"]`, "a/x", neither},
+		{`exclude = ["./x/"]`, "x/b", excluded},
+		{`exclude = []`, "x", neither},
+		{`exclude = [""]`, "a", excluded},
+		{"exclude = [\n  'x', # one\n  'y',\n]", "y", excluded},
+		{"members = ['x/a']\nexclude = ['x']", "x/a", listed},
+		{"members = ['x/a']\nexclude = ['x']", "x/b", excluded},
+		{"members = ['x/*']\nexclude = ['x/b']", "x/b", excluded},
+		{"members = ['a']\nexclude = ['a/b']", "a/b", neither},
+		{"members = ['a']", "a/b", neither},
+		{"members = ['./a/']", "a", listed},
+		{"members = ['x/*']", "x/b", listed},
+		{"members = ['x/*']", "x/b/c", neither},
+		{"members = ['x/*']", "xy/b", neither},
+		{"members = ['x/**']", "x/b/c", listed},
+		{"members = ['**/c']", "x/b/c", listed},
+		{"members = ['x/[!a]']", "x/b", listed},
+		{"members = ['x/[!a]']", "x/a", neither},
+		{"members = ['x/[']", "x/[", neither},
+		{"members = ['../a']", "a", neither},
+		// What cannot be placed may leave out all but the listed members.
+		{`exclude = ["x/*"]`, "a", excluded},
+		{`exclude = ["../x"]`, "a", excluded},
+		{`exclude = ["/x"]`, "a", excluded},
+		{`exclude = ["\u0078"]`, "a", excluded},
+		{`exclude = "x"`, "a", excluded},
+		{`exclude.x = ["x"]`, "a", excluded},
+		{"members = ['a']\nexclude = ['x/*']", "a", listed},
 	} {
 		m := cargoWorkspace([]byte("[workspace]\n" + c.keys + "\n"))
-		if !m.known || !m.declared || m.holds(c.rel) != c.want {
-			t.Errorf("%s: %+v holds %s: %v, want %v", c.keys, m, c.rel, m.holds(c.rel), c.want)
+		got := neither
+		switch {
+		case m.excludes(c.rel):
+			got = excluded
+		case m.lists(c.rel):
+			got = listed
+		}
+		if !m.known || !m.declared || got != c.want {
+			t.Errorf("%s: %s is %s in %+v, want %s", c.keys, c.rel, got, m, c.want)
+		}
+	}
+}
+
+// The name of a package is read where it is a plain string.
+func TestCargoManifestName(t *testing.T) {
+	for src, want := range map[string]string{
+		"[package]\nname = \"fake-app\"\n": "fake-app", "package.name = 'fake-app'\n": "fake-app", "[workspace]\n": "",
+		"[package]\nname.workspace = true\n": "", "[lib]\nname = \"fake-lib\"\n": "", "[package]\nname = \"fake\\u002dapp\"\n": "",
+	} {
+		if m := cargoWorkspace([]byte(src)); !m.known || m.name != want {
+			t.Errorf("%q: %+v, want the name %q", src, m, want)
 		}
 	}
 }

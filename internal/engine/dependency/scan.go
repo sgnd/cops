@@ -333,7 +333,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		return nil, m, errRoot
 	}
 	clean := filepath.Clean(root)
-	below, err := os.OpenRoot(clean)
+	below, err := openfile.Root(clean)
 	if err != nil {
 		return nil, m, errRoot
 	}
@@ -516,8 +516,19 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		}
 		return m
 	}
+	locals := map[string]map[string]bool{} // by the folder of a Cargo.lock
+	local := func(lock, name string) bool {
+		names, seen := locals[lock]
+		if !seen {
+			var counted Summary // the walk has counted the lock
+			src, _ := sib.read(path.Join(lock, "Cargo.lock"), &counted)
+			names = cargoLocal(src)
+			locals[lock] = names
+		}
+		return names[name]
+	}
 	for _, dir := range cargoManifests {
-		if !cargoCovered(dir, cargoDirs, manifestDirs, workspaceOf) {
+		if !cargoCovered(dir, cargoDirs, manifestDirs, workspaceOf, local) {
 			sum.Unsupported++
 			first(&m.unsupported, path.Join(dir, "Cargo.toml"))
 		}
@@ -580,11 +591,13 @@ func locked(dir string, lockDirs map[string]bool) bool {
 // cargoCovered says whether the Cargo.toml in dir is covered by a Cargo.lock:
 // the one beside it, whatever the manifest says; or, when the manifest
 // declares no [workspace], the one beside the nearest manifest above it that
-// declares [workspace], unless its "exclude" leaves dir out. A manifest on the
-// way whose workspace is not known covers nothing. dir is relative to the
-// root, "." for the root; locks and manifests are the folders with a Cargo.lock and with a
-// Cargo.toml.
-func cargoCovered(dir string, locks, manifests map[string]bool, workspaceOf func(string) cargoManifest) bool {
+// declares [workspace], when dir is a member there: its "exclude" does not leave
+// it out, and its "members" lists it or that lock names its package as one
+// without a source (local). Cargo does not build another crate there, so the
+// lock says nothing of it. A manifest on the way whose workspace is not known
+// covers nothing. dir is relative to the root, "." for the root; locks and
+// manifests are the folders with a Cargo.lock and with a Cargo.toml.
+func cargoCovered(dir string, locks, manifests map[string]bool, workspaceOf func(string) cargoManifest, local func(lock, name string) bool) bool {
 	if locks[dir] {
 		return true
 	}
@@ -594,7 +607,8 @@ func cargoCovered(dir string, locks, manifests map[string]bool, workspaceOf func
 			case !m.known:
 				return false
 			case m.declared:
-				return locks[dir] && m.holds(strings.TrimPrefix(from, dir+"/"))
+				rel := strings.TrimPrefix(from, dir+"/")
+				return locks[dir] && !m.excludes(rel) && (m.lists(rel) || local(dir, workspaceOf(from).name))
 			}
 		}
 		if dir == "." {
