@@ -196,6 +196,11 @@ func TestTierNames(t *testing.T) {
 			t.Errorf("Tier(%d) = %q, want %q", int(tier), tier.String(), name)
 		}
 	}
+	// A tier nobody set is none of them.
+	var unset Tier
+	if unset.String() != "unknown" {
+		t.Errorf("a tier that is not set = %q, want unknown", unset.String())
+	}
 }
 
 // Taking a check off (a git hook, a skill's guard)
