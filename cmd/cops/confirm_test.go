@@ -21,3 +21,22 @@ func TestTypedTakesTheExactHostOnly(t *testing.T) {
 		t.Error("an empty host was confirmed by an empty line")
 	}
 }
+
+func TestTypedShowsTheQuestionAndWhatToType(t *testing.T) {
+	var shown strings.Builder
+	if !typed(strings.NewReader("example.com\n"), &shown, "example.com", "May it?") {
+		t.Error("the host name was typed, and the answer is no")
+	}
+	if want := "May it?\nType the host name to go on: "; shown.String() != want {
+		t.Errorf("shown %q, want %q", shown.String(), want)
+	}
+}
+
+// Nobody said yes to a question that was not shown.
+func TestTypedIsNoWhenTheQuestionCannotBeShown(t *testing.T) {
+	r, w := io.Pipe()
+	r.Close() // every write to w fails
+	if typed(strings.NewReader("example.com\n"), w, "example.com", "May it?") {
+		t.Error("the question was not shown, and the answer is yes")
+	}
+}
