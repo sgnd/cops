@@ -548,6 +548,8 @@ func TestRedCheckRefusesAPermissionItCannotUse(t *testing.T) {
 		ended   = `[{"target":"203.0.113.7","scope":["203.0.113.7"],"level":"active","basis":"authorised","until":"2020-01-01T00:00:00Z","granted":"2019-01-01T00:00:00Z","by":"person"}]`
 		noScope = `[{"target":"203.0.113.7","scope":[],"level":"active","basis":"owned","granted":"2026-01-01T00:00:00Z","by":"person"}]`
 		passive = `[{"target":"203.0.113.7","scope":["203.0.113.7"],"basis":"owned","granted":"2026-01-01T00:00:00Z","by":"person"}]`
+		noBasis = `[{"target":"203.0.113.7","scope":["203.0.113.7"],"level":"active","basis":"authorized","until":"2999-01-01T00:00:00Z","granted":"2026-01-01T00:00:00Z","by":"person"}]`
+		noDate  = `[{"target":"203.0.113.7","scope":["203.0.113.7"],"level":"active","basis":"authorised","granted":"2026-01-01T00:00:00Z","by":"person"}]`
 		damaged = `{not json`
 	)
 	for _, tt := range []struct{ name, grants, mode, want string }{
@@ -556,6 +558,9 @@ func TestRedCheckRefusesAPermissionItCannotUse(t *testing.T) {
 		{"no scope", noScope, modePassive, "NEEDS_PERSON: the saved permission for 203.0.113.7 allows no address; a person must set its scope again"},
 		{"no scope, active", noScope, modeActive, "NEEDS_PERSON: the saved permission for 203.0.113.7 allows no address; a person must set its scope again"},
 		{"passive, active asked", passive, modeActive, "NEEDS_PERSON: the saved permission for 203.0.113.7 does not allow active web proof; a person must grant it with cops red grant add --active"},
+		{"unknown basis", noBasis, modePassive, `NEEDS_PERSON: the saved permission for 203.0.113.7 cannot be used: a grant is owned or authorised, not "authorized"; a person must save it again with cops red grant add`},
+		{"unknown basis, active", noBasis, modeActive, `NEEDS_PERSON: the saved permission for 203.0.113.7 cannot be used: a grant is owned or authorised, not "authorized"; a person must save it again with cops red grant add`},
+		{"no end date", noDate, modePassive, "NEEDS_PERSON: the saved permission for 203.0.113.7 cannot be used: an authorised grant needs an end date; a person must save it again with cops red grant add"},
 		{"damaged", damaged, modePassive, "HOME: the grants file in the cops folder is not the JSON cops wrote"},
 		{"damaged, active", damaged, modeActive, "HOME: the grants file in the cops folder is not the JSON cops wrote"},
 	} {

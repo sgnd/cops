@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/netip"
 	"path/filepath"
@@ -364,6 +365,71 @@ func TestGrantRemoveRefusesWhenNotConfirmed(t *testing.T) {
 	}
 	if _, found, _ := grantFor(host); !found {
 		t.Error("a declined confirm still removed the grant")
+	}
+}
+
+// A list names what is wrong with an entry no check can use, for a person and
+// for a program. Such an entry can be removed.
+func TestGrantListShowsWhatIsWrong(t *testing.T) {
+	storeGrants(t, `[{"target":"192.0.2.3","scope":["192.0.2.3"],"basis":"","until":"2999-01-01T00:00:00Z","by":"person"},
+{"target":"192.0.2.4","scope":["192.0.2.4"],"basis":"owned","by":"person"}]`)
+	r, err := runRedGrantList(call{agent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "192.0.2.3                      passive  cannot be used: a grant is owned or authorised, not \"\" 192.0.2.3\n" +
+		"192.0.2.4                      passive  owned                192.0.2.4\n"
+	if r.Text != want {
+		t.Errorf("text =\n%swant\n%s", r.Text, want)
+	}
+	b, merr := json.Marshal(r.Data)
+	wantJSON := `{"grants":[{"target":"192.0.2.3","scope":["192.0.2.3"],"basis":"","until":"2999-01-01T00:00:00Z","granted":"","by":"person","problem":"a grant is owned or authorised, not \"\""},` +
+		`{"target":"192.0.2.4","scope":["192.0.2.4"],"basis":"owned","granted":"","by":"person"}]}`
+	if merr != nil || string(b) != wantJSON {
+		t.Errorf("data = %s (%v), want %s", b, merr, wantJSON)
+	}
+	if _, err := runRedGrantRemove(call{rest: []string{"192.0.2.3"}, confirm: yes}); err != nil {
+		t.Errorf("remove: %v", err)
+	}
+	if _, found, err := grantFor("192.0.2.3"); found || err != nil {
+		t.Errorf("after remove: found %v, err %v; want none", found, err)
+	}
+}
+
+// A file of saved permissions that is damaged is a fault of the cops folder,
+// in every command that reads it.
+func TestGrantCommandsNameADamagedFile(t *testing.T) {
+	const want = "HOME: the grants file in the cops folder is not the JSON cops wrote"
+	for _, tt := range []struct {
+		name string
+		run  handler
+		args []string
+	}{
+		{"add", runRedGrantAdd, []string{"203.0.113.7"}},
+		{"list", runRedGrantList, nil},
+		{"remove", runRedGrantRemove, []string{"203.0.113.7"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			storeGrants(t, "{")
+			if _, err := tt.run(call{rest: tt.args, confirm: yes}); err == nil || err.Error() != want {
+				t.Errorf("err = %v, want %s", err, want)
+			}
+		})
+	}
+}
+
+// The last day --until takes is the last whose end can be stored.
+func TestGrantAddLastDate(t *testing.T) {
+	storeGrants(t, "")
+	_, err := runRedGrantAdd(call{rest: []string{"203.0.113.7", "--until", "9999-12-31"}, confirm: yes})
+	if want := "USAGE: --until is too late; the last date it takes is 9999-12-30"; err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %s", err, want)
+	}
+	if _, err := runRedGrantAdd(call{rest: []string{"203.0.113.7", "--until", "9999-12-30"}, confirm: yes}); err != nil {
+		t.Fatal(err)
+	}
+	if g, found, err := grantFor("203.0.113.7"); !found || g.Until != "9999-12-31T00:00:00Z" {
+		t.Errorf("saved %+v (found %v, err %v), want it to end at 9999-12-31T00:00:00Z", g, found, err)
 	}
 }
 

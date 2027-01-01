@@ -33,6 +33,12 @@ func TestGrantFailsClosedWithoutAScope(t *testing.T) {
 	if _, err := g.Prefixes(); err == nil {
 		t.Error("Prefixes returned ranges for an empty scope")
 	}
+	// The missing scope is named before a level that is wrong as well.
+	g.Level = "root"
+	if err := s.Put(g); err != errNoScope {
+		t.Errorf("Put with no scope and no such level: err = %v, want %v", err, errNoScope)
+	}
+	g.Level = ""
 	// A scope entry that is not an address or a CIDR is refused too.
 	g.Scope = []string{"not-an-address"}
 	if _, err := g.Prefixes(); err == nil || err.Error() != `the egress scope entry "not-an-address" is not an address or a CIDR` {
@@ -74,7 +80,7 @@ func TestGrantExpiry(t *testing.T) {
 		{"authorised exactly at the end", Grant{Basis: Authorised, Until: now.Format(time.RFC3339)}, true},
 		{"authorised with no date", Grant{Basis: Authorised, Until: ""}, true},
 		{"authorised with a damaged date", Grant{Basis: Authorised, Until: "soon"}, true},
-		{"an unknown basis is treated as ended", Grant{Basis: "whatever"}, true},
+		{"an unknown basis with no date", Grant{Basis: "whatever"}, true},
 	}
 	for _, c := range cases {
 		if got := c.g.Expired(now); got != c.want {
@@ -201,6 +207,77 @@ func TestGrantListOfAFileEditedByHand(t *testing.T) {
 	}
 }
 
+// Put leaves no older entry of its target, also when a file edited by hand has
+// two. Entries of one other target keep their order, so the first stays the
+// one that counts.
+func TestGrantPutReplacesEveryOldEntry(t *testing.T) {
+	dir := t.TempDir()
+	const text = `[
+{"target":"b.example","scope":["192.0.2.1"],"basis":"owned","by":"person"},
+{"target":"b.example","scope":["192.0.2.0/24"],"basis":"owned","by":"person"},
+{"target":"a.example","scope":["198.51.100.1"],"basis":"owned","by":"person"},
+{"target":"a.example","scope":["198.51.100.0/24"],"basis":"owned","by":"person"}]`
+	if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := Open(dir)
+	list := func() []string {
+		gs, err := s.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, g := range gs {
+			got = append(got, g.Target+" "+g.Scope[0])
+		}
+		return got
+	}
+	if got, want := list(), []string{"a.example 198.51.100.1", "a.example 198.51.100.0/24", "b.example 192.0.2.1", "b.example 192.0.2.0/24"}; !slices.Equal(got, want) {
+		t.Errorf("List = %q, want %q", got, want)
+	}
+	if err := s.Put(ownedGrant("b.example", "192.0.2.9")); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := list(), []string{"a.example 198.51.100.1", "a.example 198.51.100.0/24", "b.example 192.0.2.9"}; !slices.Equal(got, want) {
+		t.Errorf("after Put of b.example: List = %q, want %q", got, want)
+	}
+	if g, ok, err := s.For("a.example"); err != nil || !ok || g.Scope[0] != "198.51.100.1" {
+		t.Errorf("For(a.example) = %+v, %v, %v; want the first entry", g, ok, err)
+	}
+}
+
+// An entry Put would refuse is never given to a check. It can be listed and
+// removed.
+func TestGrantForRefusesAnEntryThatIsNotValid(t *testing.T) {
+	for _, tt := range []struct{ name, entry, want string }{
+		{"no basis", `{"target":"a.example","scope":["192.0.2.1"],"until":"2999-01-01T00:00:00Z","by":"person"}`, `a grant is owned or authorised, not ""`},
+		{"no date", `{"target":"a.example","scope":["192.0.2.1"],"basis":"authorised","by":"person"}`, "an authorised grant needs an end date"},
+		{"no scope", `{"target":"a.example","scope":[],"basis":"owned","by":"person"}`, "a grant must allow at least one address or range"},
+		{"no such level", `{"target":"a.example","scope":["192.0.2.1"],"level":"root","basis":"owned","by":"person"}`, "a grant's level is passive or active; empty means passive"},
+		{"not by a person", `{"target":"a.example","scope":["192.0.2.1"],"basis":"owned","by":"agent"}`, "a grant is a person's decision; it cannot be saved for an agent"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, file), []byte("["+tt.entry+"]"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s := Open(dir)
+			g, ok, err := s.For("a.example")
+			var bad *EntryError
+			if ok || g.Target != "" || !errors.As(err, &bad) || bad.Grant.Target != "a.example" ||
+				err.Error() != `the saved grant for "a.example" cannot be used: `+tt.want {
+				t.Errorf("For = %+v, %v, %v; want none and %q", g, ok, err, tt.want)
+			}
+			if gs, err := s.List(); err != nil || len(gs) != 1 {
+				t.Errorf("List = %v, %v; want the entry", gs, err)
+			}
+			if removed, err := s.Remove("a.example"); err != nil || !removed {
+				t.Errorf("Remove = %v, %v; want it gone", removed, err)
+			}
+		})
+	}
+}
+
 // Removing a grant that is not there writes nothing.
 func TestGrantRemoveOfNothingWritesNothing(t *testing.T) {
 	dir := t.TempDir()
@@ -220,11 +297,36 @@ func TestGrantWithoutTheLockNothingIsWritten(t *testing.T) {
 	if err := os.Mkdir(s.lockPath(), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Put(ownedGrant("example.com")); err == nil {
-		t.Error("Put saved a grant without the lock")
+	err := s.Put(ownedGrant("example.com"))
+	var step *fs.PathError
+	if !errors.As(err, &step) || step.Path != s.lockPath() {
+		t.Errorf("Put without the lock: err = %v, want one that names the lockfile", err)
 	}
 	if _, err := os.Lstat(filepath.Join(dir, file)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a grants file is there after the refusal (err %v)", err)
+	}
+}
+
+// Where the cops folder cannot be made, the error names that step. A folder
+// that went away before a write is made again.
+func TestGrantFolderIsMade(t *testing.T) {
+	notAFolder := filepath.Join(t.TempDir(), "cops")
+	if err := os.WriteFile(notAFolder, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := Open(notAFolder)
+	for name, err := range map[string]error{"Put": s.Put(ownedGrant("example.com")), "write": s.write(nil)} {
+		var step *fs.PathError
+		if !errors.As(err, &step) || step.Op != "mkdir" {
+			t.Errorf("%s: err = %v, want a failed mkdir", name, err)
+		}
+	}
+	gone := Open(filepath.Join(t.TempDir(), "cops"))
+	if err := gone.write([]Grant{ownedGrant("example.com")}); err != nil {
+		t.Fatalf("write to a folder that went away: %v", err)
+	}
+	if _, ok, err := gone.For("example.com"); !ok || err != nil {
+		t.Errorf("For after it = %v, %v; want the grant", ok, err)
 	}
 }
 
