@@ -79,6 +79,10 @@ type Target struct {
 // for (CountUnsupported), at most MaxUnsupported of them, under the rules of
 // Installed.
 //
+// Pins are the requirements files that speak for the Python virtual
+// environments in Installed. File is under the rules of Installed, and More is
+// not below zero.
+//
 // Stopped is set by an engine that stopped at a limit before its checks were
 // done, with a nil error. Its findings are kept, also when the limit was its
 // timeout, and the runner counts it as capped, so its kinds are incomplete. So
@@ -94,8 +98,16 @@ type Result struct {
 	Installed   []string
 	NoEnd       []string
 	Unsupported []string
+	Pins        Pins
 	Stopped     Stop
 	Forbidden   bool
+}
+
+// Pins names the first of some requirements files, "" when the report cannot
+// hold its name, and says how many more there are.
+type Pins struct {
+	File string
+	More int
 }
 
 // MaxInstalled is how many folders passed over as installed an engine, and

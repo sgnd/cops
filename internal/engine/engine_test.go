@@ -23,6 +23,7 @@ type fake struct {
 	folders     []string // Result.Installed
 	noEnd       []string // Result.NoEnd
 	unsupported []string // Result.Unsupported
+	pins        Pins     // Result.Pins
 	err         error
 	panics      bool
 	goexit      bool
@@ -69,7 +70,7 @@ func (f *fake) Run(ctx context.Context, t Target) (Result, error) {
 			return Result{}, ctx.Err()
 		}
 	}
-	return Result{Findings: f.findings, Counts: f.counts, Installed: f.folders, NoEnd: f.noEnd, Unsupported: f.unsupported}, f.err
+	return Result{Findings: f.findings, Counts: f.counts, Installed: f.folders, NoEnd: f.noEnd, Unsupported: f.unsupported, Pins: f.pins}, f.err
 }
 
 func newFake(name string, kinds ...finding.Kind) *fake {

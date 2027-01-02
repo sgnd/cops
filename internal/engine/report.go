@@ -67,6 +67,7 @@ type KindReport struct {
 	Installed   []string       `json:"installed_folders,omitempty"`
 	NoEnd       []string       `json:"-"` // the first of the advisories its engines left out (CountNoEnd), sorted; a note names them
 	Unsupported []string       `json:"-"` // the first of the files its engines do not read (CountUnsupported), sorted; a note names them
+	Pins        Pins           `json:"-"` // the requirements files that speak for the virtual environments in Installed; a note names the first
 	File        string         `json:"-"` // what the engine that gave Reason stopped at, if it said (Failure)
 	Engines     []EngineReport `json:"engines"`
 }

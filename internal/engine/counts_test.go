@@ -325,3 +325,22 @@ func TestNoEndReachesTheKind(t *testing.T) {
 		}
 	}
 }
+
+// The requirements files that speak for the environments reach the kind. A
+// path that is not clean, or a number below zero, fails the engine.
+func TestPinsReachTheKind(t *testing.T) {
+	for _, c := range []struct {
+		pins Pins
+		ok   bool
+	}{
+		{Pins{}, true}, {Pins{"a/requirements.txt", 2}, true}, {Pins{"", 1}, true},
+		{Pins{"../requirements.txt", 0}, false}, {Pins{"requirements.txt", -1}, false},
+	} {
+		e := newFake("x", finding.KindDependency)
+		e.pins = c.pins
+		kr := kindOf(t, run(t, mustNew(t, 1, e), only(finding.KindDependency)), finding.KindDependency)
+		if c.ok && (kr.Status != StatusOK || kr.Pins != c.pins) || !c.ok && (kr.Reason != ReasonBadCount || kr.Pins != (Pins{})) {
+			t.Errorf("%+v: %s %q %+v", c.pins, kr.Status, kr.Reason, kr.Pins)
+		}
+	}
+}

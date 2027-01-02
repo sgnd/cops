@@ -1028,6 +1028,7 @@ func TestEnvironmentsAreNamedFirst(t *testing.T) {
 	write(t, pack, "py.json", `{"id": "GHSA-fake-py", "affected": [{"package": {"ecosystem": "PyPI", "name": "fake-other"}, "versions": ["1.0"]}]}`)
 	write(t, root, "Cargo.lock", cratesLock)
 	write(t, root, "requirements.txt", "fake-py==1.0\n")
+	write(t, root, "more/requirements-dev.txt", "fake-py==1.0\n")
 	want := []string{"z1", "z2"}
 	for _, env := range want {
 		write(t, root, env+"/pyvenv.cfg", "home = /usr/bin\n")
@@ -1044,6 +1045,10 @@ func TestEnvironmentsAreNamedFirst(t *testing.T) {
 	res, err := New(Config{Pack: pack}).Run(context.Background(), engine.Target{Root: root})
 	if err != nil || res.Counts[engine.CountInstalled] != 13 || !slices.Equal(res.Installed, want) {
 		t.Errorf("%d passed over, named %v, %v; want 13 and %v", res.Counts[engine.CountInstalled], res.Installed, err, want)
+	}
+	// Both files speak for both environments, and each counts once.
+	if want := (engine.Pins{File: "more/requirements-dev.txt", More: 1}); res.Pins != want {
+		t.Errorf("requirements files %+v, want %+v", res.Pins, want)
 	}
 }
 

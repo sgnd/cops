@@ -345,7 +345,7 @@ func TestALinkedAdvisoryFolderIsNamedAsALink(t *testing.T) {
 // can still end in time where the clock is coarse.
 func TestTheNoteOnTheTimeLimitNamesTheFlag(t *testing.T) {
 	want := "dependency: packages were not checked: the time was up; give it more with --timeout"
-	if got := failedDependencyNote(engine.KindReport{Reason: engine.ReasonTimeout}, true); got != want {
+	if got := failedDependencyNote(engine.KindReport{Reason: engine.ReasonTimeout}, true, t.TempDir()); got != want {
 		t.Errorf("note = %q, want %q", got, want)
 	}
 }
@@ -353,7 +353,7 @@ func TestTheNoteOnTheTimeLimitNamesTheFlag(t *testing.T) {
 // The name of a file is text from the scanned folder: it cannot steer the
 // terminal from a note.
 func TestTheNoteOnAFailedCheckIsCleaned(t *testing.T) {
-	note := failedDependencyNote(engine.KindReport{Reason: engine.ReasonLockfile, File: "a\x1b[2J/go.mod"}, false)
+	note := failedDependencyNote(engine.KindReport{Reason: engine.ReasonLockfile, File: "a\x1b[2J/go.mod"}, false, t.TempDir())
 	if text := (checkData{Notes: []string{note}}).text(); strings.Contains(text, "\x1b") || !strings.Contains(text, "a?[2J/go.mod") {
 		t.Errorf("text = %q", text)
 	}
@@ -1055,20 +1055,41 @@ func TestInstalledPackagesArePassedOverAndSaid(t *testing.T) {
 	}
 	args := []string{"blue", "check", "--only", "dependency", "--advisories", pack}
 	code, a, stdout := check(t, append(args, tree(t, files))...)
-	if code != out.ExitOK || !a.Gate.Passed || !strings.Contains(stdout, `"installed":1`) || !strings.Contains(stdout, "dependency: 1 folder of installed packages was passed over: .venv;") {
+	if code != out.ExitOK || !a.Gate.Passed || !strings.Contains(stdout, `"installed":1`) || !strings.Contains(stdout, "dependency: 1 folder of installed packages was passed over: .venv;") ||
+		!strings.Contains(stdout, "only as far as they are pinned in requirements.txt, which cops does not compare with what is installed there") {
 		t.Errorf("exit %d, gate %+v: %s", code, a.Gate, stdout)
 	}
 	delete(files, "requirements.txt")
 	code, a, stdout = check(t, append(args, tree(t, files))...)
 	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || strings.Contains(stdout, `"installed":`) ||
-		!strings.Contains(stdout, "1 file were not checked: .venv; the packages in a Python virtual environment") || !strings.Contains(stdout, "requirements.txt in that environment, and check again") || strings.Contains(stdout, "does not read yet") {
+		!strings.Contains(stdout, "1 file were not checked: .venv; the packages in a Python virtual environment") || !strings.Contains(stdout, "Write one in that environment with pip freeze") || !strings.Contains(stdout, "not further down in the environment's own folder") || strings.Contains(stdout, "does not read yet") {
 		t.Errorf("no requirements file: exit %d, gate %+v: %s", code, a.Gate, stdout)
 	}
-	if got := copiesNote(12, []string{".venv", "vendor/a"}); !strings.Contains(got, "12 folders of installed packages were passed over: .venv, vendor/a and 10 more;") {
-		t.Errorf("note = %q", got)
+	// Only scripts and an environment: nothing was read, so the check fails, and
+	// the advice is the same.
+	delete(files, "go.mod")
+	files["run.py"] = "print(1)\n"
+	code, a, stdout = check(t, append(args, tree(t, files))...)
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-failed"}) ||
+		!strings.Contains(stdout, "packages were not checked: no requirements file counts for .venv; ") || !strings.Contains(stdout, "Write one in that environment with pip freeze") || strings.Contains(stdout, "cops does not read .venv") {
+		t.Errorf("only an environment: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+	for _, c := range []struct {
+		pins engine.Pins
+		want string
+	}{
+		{engine.Pins{File: "a/requirements.txt", More: 2}, "pinned in a/requirements.txt and 2 more, which"},
+		{engine.Pins{More: 1}, "pinned in a requirements file of the project, which"},
+	} {
+		if got := copiesNote(12, []string{".venv", "vendor/a"}, c.pins); !strings.Contains(got, "12 folders of installed packages were passed over: .venv, vendor/a and 10 more;") || !strings.Contains(got, c.want) {
+			t.Errorf("note = %q, want %q", got, c.want)
+		}
+	}
+	if got := copiesNote(1, []string{"vendor/a"}, engine.Pins{}); strings.Contains(got, "Python") {
+		t.Errorf("a note with no environment speaks of one: %q", got)
 	}
 	odd := []string{"n\x1b[2Jenv"}
-	if text := (checkData{Notes: []string{copiesNote(1, odd), unsupportedNote(1, odd, t.TempDir())}}).text(); strings.Contains(text, "\x1b") || strings.Count(text, "n?[2Jenv") != 2 {
+	if text := (checkData{Notes: []string{copiesNote(1, odd, engine.Pins{}), unsupportedNote(1, odd, t.TempDir())}}).text(); strings.Contains(text, "\x1b") || strings.Count(text, "n?[2Jenv") != 2 {
 		t.Errorf("the text answer does not clean the names: %q", text)
 	}
 }

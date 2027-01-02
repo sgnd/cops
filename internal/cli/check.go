@@ -219,7 +219,7 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, co
 		}
 		if k.Kind == finding.KindDependency && k.Status == engine.StatusFailed {
 			given := f.set.Lookup("advisories") != nil && f.set.Lookup("advisories").Value.String() != ""
-			d.Notes = append(d.Notes, failedDependencyNote(k, given))
+			d.Notes = append(d.Notes, failedDependencyNote(k, given, root))
 		}
 		if n := k.Counts[engine.CountUnresolved]; k.Kind == finding.KindDependency && n > 0 {
 			d.Notes = append(d.Notes, unresolvedNote(n))
@@ -234,7 +234,7 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, co
 			d.Notes = append(d.Notes, unsupportedNote(n, k.Unsupported, root))
 		}
 		if n := k.Counts[engine.CountInstalled]; k.Kind == finding.KindDependency && n > 0 {
-			d.Notes = append(d.Notes, copiesNote(n, k.Installed))
+			d.Notes = append(d.Notes, copiesNote(n, k.Installed, k.Pins))
 		}
 		if k.Kind == finding.KindSecret && k.Counts[engine.CountUnreadable] > 0 {
 			d.Notes = append(d.Notes, "secret: some text files have a NUL byte, so they were not checked")
@@ -365,7 +365,7 @@ func belowGate(fs []finding.Finding) string {
 // that is the cause when there is one. given is true when the advisory data is
 // the folder of --advisories. The file name is text from the scanned folder;
 // the text answer cleans it.
-func failedDependencyNote(k engine.KindReport, given bool) string {
+func failedDependencyNote(k engine.KindReport, given bool, root string) string {
 	file := k.File
 	if file == "" {
 		file = "a file cops cannot name"
@@ -385,6 +385,9 @@ func failedDependencyNote(k engine.KindReport, given bool) string {
 		why = "cops cannot read " + file + "; it is damaged, not in the form its package manager writes, or not yours to open"
 	case engine.ReasonNoLockfile:
 		why = "cops does not read " + file + ", or it is empty, or it has no lockfile beside it; cops reads go.mod, package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock, pom.xml, requirements files of pip in UTF-8, composer.lock and Cargo.lock"
+		if environment(root, k.File) {
+			why = "no requirements file counts for " + file + "; " + envAdvice
+		}
 	case engine.ReasonLeftOut:
 		why = file + " is a link or is too large, so it was not read, and no other lockfile was read"
 	case engine.ReasonDataFolder:
@@ -446,6 +449,18 @@ func listed(n int, names []string) string {
 	return s
 }
 
+// envAdvice says what makes the packages in a virtual environment checked. The
+// command has a form of its own for Windows PowerShell, whose ">" writes
+// UTF-16, which is not read.
+const envAdvice = "the packages in a Python virtual environment are checked through a requirements file of the project: one in the folder of the environment or above it, or anywhere below the folder that holds it, but not further down in the environment's own folder. Write one in that environment with pip freeze > requirements.txt (in Windows PowerShell pip freeze | Out-File -Encoding ascii requirements.txt), and check again"
+
+// environment says whether file, a path below root that the package check
+// named, is a virtual environment, or the folder of packages of a root that is
+// one and has no name itself.
+func environment(root, file string) bool {
+	return path.Base(file) == "site-packages" || file != "" && dependency.VirtualEnvironment(filepath.Join(root, filepath.FromSlash(file)))
+}
+
 // unsupportedNote says that the packages of n files were not checked, names
 // the first of them, and says what a person can do for each sort that is
 // named, as the folder root shows it. The names are text from the scanned
@@ -467,10 +482,8 @@ func unsupportedNote(n int, files []string, root string) string {
 			}
 		case "package.json", "composer.json", "node_modules":
 			lockless = true
-		case "site-packages": // of a scan root that is an environment
-			env = true
 		default:
-			if dependency.VirtualEnvironment(at) {
+			if environment(root, f) {
 				env = true
 			} else {
 				other = true
@@ -485,7 +498,7 @@ func unsupportedNote(n int, files []string, root string) string {
 		s += "; a crate with a .cargo-checksum.json beside its Cargo.toml was written by cargo vendor, and no Cargo.lock in a folder above it gives that version: put the vendor folder below the folder that holds the Cargo.lock and run cargo vendor again, or remove the vendor folder when no project uses it"
 	}
 	if env {
-		s += "; the packages in a Python virtual environment are checked through a requirements file of the project, in the folder of the environment or above it, or anywhere below the folder that holds it: write one with pip freeze > requirements.txt in that environment, and check again"
+		s += "; " + envAdvice
 	}
 	if lockless {
 		s += "; a package.json, a composer.json or a node_modules folder needs the lockfile of its package manager beside it"
@@ -498,15 +511,28 @@ func unsupportedNote(n int, files []string, root string) string {
 
 // copiesNote says how many folders of installed packages the package check
 // passed over, names the first of them, and says what is known of the packages
-// in them. The names are text from the scanned folder; the text answer cleans
+// in them. pins are the requirements files that count for the environments
+// among them. The names are text from the scanned folder; the text answer cleans
 // them.
-func copiesNote(n int, folders []string) string {
+func copiesNote(n int, folders []string, pins engine.Pins) string {
 	what := "1 folder of installed packages was"
 	if n != 1 {
 		what = fmt.Sprintf("%d folders of installed packages were", n)
 	}
-	return "dependency: " + what + " passed over" + listed(n, folders) +
-		"; crates of cargo vendor and modules of go mod vendor are checked through the Cargo.lock or go.mod of the project, and the packages in a Python virtual environment only as far as a requirements file of the project pins them"
+	s := "dependency: " + what + " passed over" + listed(n, folders) +
+		"; crates of cargo vendor and modules of go mod vendor are checked through the Cargo.lock or go.mod of the project"
+	if pins == (engine.Pins{}) {
+		return s
+	}
+	by := pins.File
+	switch {
+	case by == "":
+		by = "a requirements file of the project"
+	case pins.More > 0:
+		by += fmt.Sprintf(" and %d more", pins.More)
+	}
+	return s + ", and the packages in a Python virtual environment only as far as they are pinned in " + by +
+		", which cops does not compare with what is installed there"
 }
 
 // noEndNote says that n advisories were left out, names the first of them, and

@@ -137,6 +137,7 @@ type job struct {
 	installed   []string      // the folders passed over as installed, sorted
 	noEnd       []string      // the advisories left out, sorted
 	unsupported []string      // the files not read, sorted
+	pins        Pins          // Result.Pins
 	stopped     Stop          // the limit the engine stopped at, if it did
 	forbidden   bool          // only 403 pages answered its checks (Result.Forbidden)
 }
@@ -302,7 +303,7 @@ func (ru *job) runEngine(parent context.Context) {
 			return
 		}
 		unsupported, ok := ownInstalled(o.res.Unsupported) // the same rules
-		if !ok {
+		if pins := o.res.Pins; !ok || pins.More < 0 || pins.File != "" && !InstalledFolder(pins.File) {
 			ru.status, ru.reason = StatusFailed, ReasonBadCount
 			return
 		}
@@ -313,7 +314,7 @@ func (ru *job) runEngine(parent context.Context) {
 			}
 		}
 		ru.status, ru.findings, ru.counts, ru.installed, ru.stopped = StatusOK, fs, cs, in, o.res.Stopped
-		ru.forbidden, ru.noEnd, ru.unsupported = o.res.Forbidden, noEnd, unsupported
+		ru.forbidden, ru.noEnd, ru.unsupported, ru.pins = o.res.Forbidden, noEnd, unsupported, o.res.Pins
 	}
 }
 
@@ -492,6 +493,9 @@ func report(want map[finding.Kind]bool, runs []*job, set *finding.Set) Report {
 				kr.Installed = append(kr.Installed, ru.installed...)
 				kr.NoEnd = append(kr.NoEnd, ru.noEnd...)
 				kr.Unsupported = append(kr.Unsupported, ru.unsupported...)
+				if kr.Pins == (Pins{}) {
+					kr.Pins = ru.pins
+				}
 				kr.Engines = append(kr.Engines, er)
 			}
 		}

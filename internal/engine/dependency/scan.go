@@ -157,9 +157,10 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 
 // leftOut names what a scan left out, the first of each sort, sorted.
 type leftOut struct {
-	noEnd       []string // the advisories Summary.NoEnd counts, at most engine.MaxNoEnd
-	unsupported []string // the files Summary.Unsupported counts, at most engine.MaxUnsupported
-	installed   []string // the folders Summary.Installed counts, at most engine.MaxInstalled: virtual environments first, as no lockfile gives what is in them
+	pins        engine.Pins // the requirements files that speak for the virtual environments in installed
+	noEnd       []string    // the advisories Summary.NoEnd counts, at most engine.MaxNoEnd
+	unsupported []string    // the files Summary.Unsupported counts, at most engine.MaxUnsupported
+	installed   []string    // the folders Summary.Installed counts, at most engine.MaxInstalled: virtual environments first, as no lockfile gives what is in them
 }
 
 // firstFiles are the first engine.MaxUnsupported of files, sorted. One whose
@@ -187,6 +188,12 @@ func (e *Engine) scan(ctx context.Context, root string, left *leftOut) (_ []find
 	left.unsupported = firstFiles(met.unsupported)
 	left.installed = append(firstFiles(met.envs), firstFiles(met.copies)...)
 	left.installed = left.installed[:min(len(left.installed), engine.MaxInstalled)]
+	if len(met.pins) > 0 {
+		left.pins.More = len(met.pins)
+		if named := firstFiles(met.pins); len(named) > 0 {
+			left.pins = engine.Pins{File: named[0], More: len(met.pins) - 1}
+		}
+	}
 	// Nothing read while something was found is not a clean scan.
 	if sum.Files == 0 && sum.TooLarge+sum.NotRegular > 0 {
 		return nil, Summary{}, met.skipped, errSkipped
@@ -361,6 +368,7 @@ type met struct {
 	goMods      map[string]bool   // the Go modules the go.mod files name
 	copies      []string          // the folders of packages that are passed over and counted (copies), without the virtual environments
 	envs        []string          // the virtual environments a requirements file speaks for
+	pins        []string          // those requirements files, sorted
 }
 
 // first sets at to rel when it names nothing yet.

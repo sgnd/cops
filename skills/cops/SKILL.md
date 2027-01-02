@@ -136,7 +136,8 @@ over by Cops itself, counted as `installed` and named in
 `installed_folders` of the kind; they need nothing from the human. For the
 package check `installed` counts vendored crates, vendored Go modules and
 Python virtual environments. The packages in such an environment are checked
-only as far as a requirements file pins them: tell the human that. With no
+only as far as a requirements file pins them, which Cops does not compare
+with what is installed: tell the human that. With no
 requirements file for it, the environment is `unsupported`.
 
 ## Rules

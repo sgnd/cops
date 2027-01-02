@@ -4,6 +4,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -29,13 +30,13 @@ type copies struct {
 	modules map[string]bool // the folders of the modules in a vendor folder of Go
 	passed  []string        // the crates and modules that were passed over
 
-	isEnv    map[string]bool   // by folder: whether it is a virtual environment
-	envs     map[string]string // the environments of which a folder was passed over, and the name each has in a report
-	required map[string]bool   // the folders with a requirements file
+	isEnv    map[string]bool     // by folder: whether it is a virtual environment
+	envs     map[string]string   // the environments of which a folder was passed over, and the name each has in a report
+	required map[string][]string // the requirements files, by the folder each stands for
 }
 
 func newCopies(sib *siblings, root string) *copies {
-	return &copies{sib: sib, root: root, modules: map[string]bool{}, isEnv: map[string]bool{}, envs: map[string]string{}, required: map[string]bool{}}
+	return &copies{sib: sib, root: root, modules: map[string]bool{}, isEnv: map[string]bool{}, envs: map[string]string{}, required: map[string][]string{}}
 }
 
 // folder says whether to pass over the folder at p, and keeps it; rel is its
@@ -75,7 +76,7 @@ func (c *copies) requirements(rel string) {
 			dir = path.Dir(d)
 		}
 	}
-	c.required[dir] = true
+	c.required[dir] = append(c.required[dir], rel)
 }
 
 // count adds to sum and m what was passed over, when the walk is done. An
@@ -85,8 +86,11 @@ func (c *copies) count(sum *Summary, m *met) {
 	m.copies = c.passed
 	for _, env := range sortedKeys(c.envs) {
 		given := false
-		for dir := range c.required {
-			given = given || c.speaksFor(dir, env)
+		for dir, files := range c.required {
+			if c.speaksFor(dir, env) {
+				given = true
+				m.pins = append(m.pins, files...)
+			}
 		}
 		if given {
 			m.envs = append(m.envs, c.envs[env])
@@ -95,6 +99,8 @@ func (c *copies) count(sum *Summary, m *met) {
 			m.unsupported = append(m.unsupported, c.envs[env])
 		}
 	}
+	slices.Sort(m.pins)
+	m.pins = slices.Compact(m.pins) // one may speak for several
 	sum.Installed += len(m.copies) + len(m.envs)
 }
 

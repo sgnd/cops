@@ -270,7 +270,7 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 	if err != nil {
 		return engine.Result{}, &engine.Failure{Err: err, Reason: reasonOf(err, file), File: file}
 	}
-	return engine.Result{Findings: fs, Counts: sum.counts(), NoEnd: left.noEnd, Unsupported: left.unsupported, Installed: left.installed}, nil
+	return engine.Result{Findings: fs, Counts: sum.counts(), NoEnd: left.noEnd, Unsupported: left.unsupported, Installed: left.installed, Pins: left.pins}, nil
 }
 
 // reasonOf says why a scan ended with err. file is the one it is about, "" for
