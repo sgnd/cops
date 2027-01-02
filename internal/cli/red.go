@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"net/netip"
@@ -166,7 +167,7 @@ func runRedCheck(c call) (Result, *out.Error) {
 		}
 		prefixes, err := g.Prefixes()
 		if err != nil {
-			return Result{}, out.NeedsPerson("the saved permission for %s allows no address; a person must set its scope again", host)
+			return Result{}, noAddress(host)
 		}
 		return explained(runCheck(TeamRed, host, false, f.checkFlags, kinds, leftOut, redComingSoon, append([]string{grantNote(host, g)}, tmplNotes...),
 			engines(false, false, prefixes)...))
@@ -203,7 +204,7 @@ func runActiveRedCheck(c call, f *redFlags, host string, kinds, leftOut []findin
 	}
 	prefixes, err := g.Prefixes()
 	if err != nil {
-		return Result{}, out.NeedsPerson("the saved permission for %s allows no address; a person must set its scope again", host)
+		return Result{}, noAddress(host)
 	}
 	budget := activeBudget(f.rate)
 	if budget == nil {
@@ -277,17 +278,31 @@ func templateNotes(tmpls []*template.Template, l template.Loaded, kinds []findin
 	return notes
 }
 
-// grantFor reads the saved permission for host, if there is one.
+// grantFor reads the saved permission for host, if there is one. One that
+// cops would not save, such as one edited by hand, is refused, with what is
+// wrong with it.
 func grantFor(host string) (grant.Grant, bool, *out.Error) {
 	dir, err := home.Dir()
 	if err != nil {
 		return grant.Grant{}, false, homeErr(err)
 	}
 	g, found, err := grant.Open(dir).For(host)
+	var bad *grant.EntryError
+	if errors.As(err, &bad) {
+		if _, serr := bad.Grant.Prefixes(); serr != nil {
+			return grant.Grant{}, false, noAddress(host)
+		}
+		return grant.Grant{}, false, out.NeedsPerson("the saved permission for %s cannot be used: %v; a person must save it again with cops red grant add", host, bad.Err)
+	}
 	if err != nil {
 		return grant.Grant{}, false, homeErr(err)
 	}
 	return g, found, nil
+}
+
+// noAddress refuses a saved permission whose scope is empty or not addresses.
+func noAddress(host string) *out.Error {
+	return out.NeedsPerson("the saved permission for %s allows no address; a person must set its scope again", host)
 }
 
 // grantNote says, in the answer, that the check ran inside a saved permission.

@@ -155,7 +155,9 @@ over by Cops itself, counted as `installed` and named in
    does not yet stop one that opens a terminal of its own and answers; an
    OS-level person check is coming. Never work around it, and never check a host
    the person does not own or may not test in writing. Where there is no
-   permission, ask the human to save one or to run it themselves.
+   permission, ask the human to save one or to run it themselves. Where the
+   answer says that a saved permission cannot be used, or `cops red grant list`
+   shows a `problem` for it, tell the human what is wrong; do not edit the file.
 5. **Do not fetch on your own.** `cops update --data` is allowed when the
    gate fails for lack of data or the human asks. A check never fetches by
    itself.

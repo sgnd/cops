@@ -6,7 +6,26 @@ import (
 	"net"
 	"net/netip"
 	"testing"
+	"time"
 )
+
+// The base dialer opens a connection to the address it is given. The listener
+// is on this machine.
+func TestDialerConnects(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	c, err := Dialer(5*time.Second)(context.Background(), "tcp", l.Addr().String())
+	if err != nil {
+		t.Fatalf("dial %s: %v", l.Addr(), err)
+	}
+	defer c.Close()
+	if got := c.RemoteAddr().String(); got != l.Addr().String() {
+		t.Errorf("connected to %s, want %s", got, l.Addr())
+	}
+}
 
 // never is a dialer that fails the test if it is ever called: it stands for
 // the packet that must not leave for an address outside the scope.
@@ -29,10 +48,13 @@ func TestGuardRefusesOutsideTheScope(t *testing.T) {
 		}
 	}
 	// A host inside the range reaches the base dialer.
-	reached := false
-	ok := func(context.Context, string, string) (net.Conn, error) { reached = true; return nil, errStub }
-	if _, err := Guard(ok, allow)(context.Background(), "tcp", "203.0.113.9:443"); err != errStub || !reached {
-		t.Errorf("dial inside the scope = %v, reached %v", err, reached)
+	reached := ""
+	ok := func(_ context.Context, network, address string) (net.Conn, error) {
+		reached = network + " " + address
+		return nil, errStub
+	}
+	if _, err := Guard(ok, allow)(context.Background(), "tcp", "203.0.113.9:443"); err != errStub || reached != "tcp 203.0.113.9:443" {
+		t.Errorf("dial inside the scope = %v, reached %q", err, reached)
 	}
 }
 

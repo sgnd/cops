@@ -6,7 +6,9 @@
 # internal/grant/lock_windows.go is not in the list: it is built on Windows
 # only, so no change to it can be tested on Linux or macOS.
 
-# the saved permissions
+# the saved permissions; the first line writes once, as a second write would
+# wait for ever on a lock that is never released
+internal/grant/grant.go|internal/grant|^TestLevellessGrantReadsAsPassive$
 internal/grant/grant.go|internal/grant|.
 internal/grant/grant.go|internal/cli|^Test(Active|AgentCannot|Person|Grant)
 internal/grant/lock_unix.go|internal/grant|.

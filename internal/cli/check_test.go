@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -15,7 +17,10 @@ import (
 	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/engine/exposure"
 	"github.com/sgnd/cops/internal/engine/template"
+	"github.com/sgnd/cops/internal/engine/web"
+	"github.com/sgnd/cops/internal/engine/webactive"
 	"github.com/sgnd/cops/internal/finding"
+	"github.com/sgnd/cops/internal/grant"
 	"github.com/sgnd/cops/internal/out"
 )
 
@@ -415,6 +420,177 @@ func TestRedCheckSendsNothingWithoutTheYes(t *testing.T) {
 	}
 }
 
+// redEngines are the settings a red check built its engines with.
+type redEngines struct {
+	exposure []exposure.Config
+	web      []web.Config
+	active   []webactive.Config
+	template []template.Config
+}
+
+// holdRedEngines records the settings of every engine a red check builds. The
+// engine that runs in its place has no scope, so it reaches nothing.
+func holdRedEngines(t *testing.T) *redEngines {
+	t.Helper()
+	got := &redEngines{}
+	newExposure = func(c exposure.Config) *exposure.Engine {
+		got.exposure = append(got.exposure, c)
+		return exposure.New(exposure.Config{})
+	}
+	newWeb = func(c web.Config) *web.Engine {
+		got.web = append(got.web, c)
+		return web.New(web.Config{})
+	}
+	newWebActive = func(c webactive.Config, b webactive.Budget) *webactive.Engine {
+		got.active = append(got.active, c)
+		return webactive.New(webactive.Config{Active: true}, b)
+	}
+	newTemplate = func(c template.Config) *template.Engine {
+		got.template = append(got.template, c)
+		return template.New(template.Config{Templates: c.Templates})
+	}
+	t.Cleanup(func() {
+		newExposure, newWeb, newWebActive, newTemplate = exposure.New, web.New, webactive.New, template.New
+	})
+	return got
+}
+
+// redAnswer is what a red check that ran says it checked, in one line, and
+// its notes.
+func redAnswer(t *testing.T, r Result, err *out.Error) (string, []string) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("the check did not run: %v", err)
+	}
+	d, ok := r.Data.(checkData)
+	if !ok {
+		t.Fatalf("the answer is a %T, want the answer of a check", r.Data)
+	}
+	var kinds []string
+	for _, k := range d.Kinds {
+		kinds = append(kinds, fmt.Sprintf("%s %s", k.Kind, k.Status))
+	}
+	return fmt.Sprintf("%s: %s; left out %v; coming soon %v", d.Team, strings.Join(kinds, ", "), d.LeftOut, d.ComingSoon), d.Notes
+}
+
+// A saved permission lets an agent's check run, inside the saved scope and
+// nothing wider. The answer names the permission it ran under.
+func TestRedCheckUnderASavedPermission(t *testing.T) {
+	for _, tt := range []struct{ name, grant, note string }{
+		{"owned", `[{"target":"203.0.113.7","scope":["203.0.113.0/24","192.0.2.9"],"basis":"owned","granted":"2026-01-01T00:00:00Z","by":"person"}]`,
+			"red: ran under the saved permission for 203.0.113.7, marked owned"},
+		{"authorised", `[{"target":"203.0.113.7","scope":["203.0.113.0/24","192.0.2.9"],"basis":"authorised","until":"2999-01-01T00:00:00Z","granted":"2026-01-01T00:00:00Z","by":"person"}]`,
+			"red: ran under the saved permission for 203.0.113.7, authorised until 2999-01-01T00:00:00Z"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			grantsFile(t, tt.grant)
+			got := holdRedEngines(t)
+			r, err := runRedCheck(call{rest: []string{"203.0.113.7", "--skip", "tls", "--timeout", "1m"}, agent: true})
+			answer, notes := redAnswer(t, r, err)
+			if want := "red: web ok, service ok; left out [tls]; coming soon []"; answer != want {
+				t.Errorf("answer = %q, want %q", answer, want)
+			}
+			if !slices.Contains(notes, tt.note) {
+				t.Errorf("notes = %q, want %q among them", notes, tt.note)
+			}
+			allow := []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("192.0.2.9/32")}
+			want := &redEngines{exposure: []exposure.Config{{Allow: allow}}, web: []web.Config{{Allow: allow}}}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("the engines got %+v, want only the saved scope: %+v", got, want)
+			}
+		})
+	}
+}
+
+// With no saved permission, a yes at the terminal allows one run, held to the
+// addresses of the host. It saves nothing.
+func TestRedCheckOnceAPersonSaidYes(t *testing.T) {
+	grantsFile(t, "[]")
+	got := holdRedEngines(t)
+	question := ""
+	confirm := func(_, q string) bool { question = q; return true }
+	r, err := runRedCheck(call{rest: []string{"203.0.113.7", "--skip", "tls"}, confirm: confirm})
+	answer, notes := redAnswer(t, r, err)
+	if want := "red: web ok, service ok; left out [tls]; coming soon []"; answer != want {
+		t.Errorf("answer = %q, want %q", answer, want)
+	}
+	if slices.ContainsFunc(notes, func(n string) bool { return strings.Contains(n, "saved permission") }) {
+		t.Errorf("notes = %q, but there is no saved permission", notes)
+	}
+	want := &redEngines{exposure: []exposure.Config{{ScopeToTarget: true}}, web: []web.Config{{ScopeToTarget: true}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the engines got %+v, want only the addresses of the host: %+v", got, want)
+	}
+	if ask := fmt.Sprintf("one connection to each of %d ports of 203.0.113.7 and ask", len(exposure.Ports())); !strings.Contains(question, ask) {
+		t.Errorf("the question is %q, want %q in it", question, ask)
+	}
+	if _, found, err := grantFor("203.0.113.7"); found || err != nil {
+		t.Errorf("after one run: found %v, err %v; want no saved permission", found, err)
+	}
+}
+
+// A saved permission that has ended, allows nothing or cannot be read stops
+// the check before an engine is built, for an agent and for a person. The
+// person is not asked for a yes in its place.
+func TestRedCheckRefusesAPermissionItCannotUse(t *testing.T) {
+	const (
+		ended   = `[{"target":"203.0.113.7","scope":["203.0.113.7"],"level":"active","basis":"authorised","until":"2020-01-01T00:00:00Z","granted":"2019-01-01T00:00:00Z","by":"person"}]`
+		noScope = `[{"target":"203.0.113.7","scope":[],"level":"active","basis":"owned","granted":"2026-01-01T00:00:00Z","by":"person"}]`
+		passive = `[{"target":"203.0.113.7","scope":["203.0.113.7"],"basis":"owned","granted":"2026-01-01T00:00:00Z","by":"person"}]`
+		noBasis = `[{"target":"203.0.113.7","scope":["203.0.113.7"],"level":"active","basis":"authorized","until":"2999-01-01T00:00:00Z","granted":"2026-01-01T00:00:00Z","by":"person"}]`
+		noDate  = `[{"target":"203.0.113.7","scope":["203.0.113.7"],"level":"active","basis":"authorised","granted":"2026-01-01T00:00:00Z","by":"person"}]`
+		damaged = `{not json`
+	)
+	for _, tt := range []struct{ name, grants, mode, want string }{
+		{"ended", ended, modePassive, "NEEDS_PERSON: the saved permission for 203.0.113.7 ended on 2020-01-01T00:00:00Z; a person must authorise it again before another check"},
+		{"ended, active", ended, modeActive, "NEEDS_PERSON: the saved permission for 203.0.113.7 ended on 2020-01-01T00:00:00Z; a person must authorise it again"},
+		{"no scope", noScope, modePassive, "NEEDS_PERSON: the saved permission for 203.0.113.7 allows no address; a person must set its scope again"},
+		{"no scope, active", noScope, modeActive, "NEEDS_PERSON: the saved permission for 203.0.113.7 allows no address; a person must set its scope again"},
+		{"passive, active asked", passive, modeActive, "NEEDS_PERSON: the saved permission for 203.0.113.7 does not allow active web proof; a person must grant it with cops red grant add --active"},
+		{"unknown basis", noBasis, modePassive, `NEEDS_PERSON: the saved permission for 203.0.113.7 cannot be used: a grant is owned or authorised, not "authorized"; a person must save it again with cops red grant add`},
+		{"unknown basis, active", noBasis, modeActive, `NEEDS_PERSON: the saved permission for 203.0.113.7 cannot be used: a grant is owned or authorised, not "authorized"; a person must save it again with cops red grant add`},
+		{"no end date", noDate, modePassive, "NEEDS_PERSON: the saved permission for 203.0.113.7 cannot be used: an authorised grant needs an end date; a person must save it again with cops red grant add"},
+		{"damaged", damaged, modePassive, "HOME: the grants file in the cops folder is not the JSON cops wrote"},
+		{"damaged, active", damaged, modeActive, "HOME: the grants file in the cops folder is not the JSON cops wrote"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			grantsFile(t, tt.grants)
+			got := holdRedEngines(t)
+			withActiveBudget(t)
+			asked := false
+			confirm := func(string, string) bool { asked = true; return true }
+			for _, c := range []call{{agent: true}, {confirm: confirm}} {
+				c.rest = []string{"203.0.113.7", "--mode", tt.mode}
+				if _, err := runRedCheck(c); err == nil || err.Error() != tt.want {
+					t.Errorf("agent %v: err = %v, want %s", c.agent, err, tt.want)
+				}
+			}
+			if asked || !reflect.DeepEqual(got, &redEngines{}) {
+				t.Errorf("asked %v, engines %+v; want no question and no engine", asked, got)
+			}
+		})
+	}
+}
+
+// When the saved permissions cannot be read, none is found.
+func TestGrantForFindsNothingItCannotRead(t *testing.T) {
+	for _, tt := range []struct{ name, home, want string }{
+		{"no folder", "not-absolute", "HOME: COPS_HOME is not an absolute path"},
+		{"a damaged file", "", "HOME: the grants file in the cops folder is not the JSON cops wrote"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			grantsFile(t, "{not json")
+			if tt.home != "" {
+				t.Setenv("COPS_HOME", tt.home)
+			}
+			g, found, err := grantFor("203.0.113.7")
+			if err == nil || err.Error() != tt.want || found || !reflect.DeepEqual(g, grant.Grant{}) {
+				t.Errorf("grantFor = %+v, %v, %v; want nothing and %s", g, found, err, tt.want)
+			}
+		})
+	}
+}
+
 // This machine itself needs no yes.
 func TestRedCheckOfThisMachine(t *testing.T) {
 	var got []exposure.Config
@@ -476,6 +652,35 @@ func TestRedCheckTemplatesWiring(t *testing.T) {
 	}
 }
 
+// The template engine is told whether a person is at the terminal. An agent's
+// run never is a person's, also when there is a terminal to ask at.
+func TestRedCheckTellsTheTemplatesWhoRuns(t *testing.T) {
+	dir := tree(t, map[string]string{
+		"http.yaml": "id: header-probe\ninfo:\n  name: Header probe\n  severity: info\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/\"\n    matchers:\n      - type: word\n        words:\n          - \"cops\"\n",
+	})
+	for _, tt := range []struct {
+		name          string
+		c             call
+		person, agent bool
+	}{
+		{"a person at a terminal", call{confirm: yes}, true, false},
+		{"no terminal", call{}, false, false},
+		{"an agent", call{agent: true}, false, true},
+		{"an agent with a terminal", call{agent: true, confirm: yes}, false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := holdRedEngines(t)
+			tt.c.rest = []string{"127.0.0.1", "--templates", dir}
+			if _, err := runRedCheck(tt.c); err != nil {
+				t.Fatal(err)
+			}
+			if len(got.template) != 1 || got.template[0].Person != tt.person || got.template[0].Agent != tt.agent {
+				t.Errorf("the template engine got %+v, want person %v and agent %v", got.template, tt.person, tt.agent)
+			}
+		})
+	}
+}
+
 // Without --templates no template engine is built, so an existing red check is
 // unchanged.
 func TestRedCheckWithoutTemplatesBuildsNoTemplateEngine(t *testing.T) {
@@ -492,7 +697,8 @@ func TestRedCheckWithoutTemplatesBuildsNoTemplateEngine(t *testing.T) {
 // run, is a plain error, not a silent run with nothing to run.
 func TestRedCheckTemplatesFolderErrors(t *testing.T) {
 	r := run(t, true, "red", "check", "127.0.0.1", "--templates", filepath.Join(t.TempDir(), "nope"))
-	if e := decode(t, r.stdout); e.Error == nil || e.Error.Code != "NOT_FOUND" {
+	if e := decode(t, r.stdout); e.Error == nil || e.Error.Code != "NOT_FOUND" ||
+		e.Error.Message != "the templates folder could not be read" || e.Error.Hint != "give a folder of template files that can be read" {
 		t.Errorf("missing folder: %+v", r)
 	}
 	// A code template is refused by the parser, so the folder has nothing to run.
@@ -531,6 +737,38 @@ func TestTemplateNotesCleanTheNames(t *testing.T) {
 	got = templateNotes(nil, template.Loaded{Files: 1, Refused: 1, RefusedFiles: []template.Refusal{{Name: strings.Repeat("é", 101), Reason: "why"}}}, redKinds)
 	if len(got) != 1 || !strings.Contains(got[0], ": "+strings.Repeat("é", 100)+"... (why)") {
 		t.Errorf("a long name: %q", got)
+	}
+}
+
+// The notes count the refused files that are not named, and name each kind
+// once that the templates check when none of them ran.
+func TestTemplateNotesCountFilesAndKinds(t *testing.T) {
+	http := &template.Template{HTTP: []template.HTTPRequest{{}}}
+	scripted := &template.Template{Scripted: true}
+	named := []template.Refusal{{Name: "a.yaml", Reason: "why"}, {Name: "b.yaml", Reason: "because"}}
+	name100 := strings.Repeat("n", 100)
+	for _, tt := range []struct {
+		name   string
+		tmpls  []*template.Template
+		loaded template.Loaded
+		kinds  []finding.Kind
+		want   []string
+	}{
+		{"none refused", []*template.Template{http}, template.Loaded{Files: 1}, redKinds, nil},
+		{"all refused files named", nil, template.Loaded{Files: 2, Refused: 2, RefusedFiles: named}, redKinds,
+			[]string{"templates: 2 refused, so not run: a.yaml (why), b.yaml (because)"}},
+		{"five refused files not named", nil, template.Loaded{Files: 7, Refused: 7, RefusedFiles: named}, redKinds,
+			[]string{"templates: 7 refused, so not run: a.yaml (why), b.yaml (because) and 5 more"}},
+		{"a name of 100 characters", nil, template.Loaded{Files: 1, Refused: 1, RefusedFiles: []template.Refusal{{Name: name100, Reason: "why"}}}, redKinds,
+			[]string{"templates: 1 refused, so not run: " + name100 + " (why)"}},
+		{"a scripted template checks nothing", []*template.Template{scripted, http, http}, template.Loaded{Files: 3}, []finding.Kind{finding.KindTLS},
+			[]string{"templates: no template ran, as --only or --skip leaves out every kind they check: web"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := templateNotes(tt.tmpls, tt.loaded, tt.kinds); !slices.Equal(got, tt.want) {
+				t.Errorf("notes = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 
