@@ -501,7 +501,7 @@ func (m cargoManifest) excludes(rel string) bool {
 
 // lists says whether "members" names the folder rel, by its path or by a
 // pattern. A path dependency of a member is a member as well, and is not
-// listed: the lock names it (cargoLocal).
+// listed: the lock names it (cargoLock.local).
 func (m cargoManifest) lists(rel string) bool {
 	return slices.Contains(m.members, rel) || slices.ContainsFunc(m.patterns, func(p string) bool {
 		return cargoGlob(strings.Split(p, "/"), strings.Split(rel, "/"))
@@ -534,25 +534,61 @@ func cargoGlob(pattern, name []string) bool {
 	return at[len(name)]
 }
 
-// cargoLocal are the names of the packages in a Cargo.lock that have no
-// source: the members of the workspace and the crates they have by path. It is
-// empty for a lock that does not parse, which fails the scan where it is read.
-func cargoLocal(src []byte) map[string]bool {
-	names := map[string]bool{}
+// cargoLock is what a Cargo.lock says of the manifests below it.
+type cargoLock struct {
+	local   map[string]bool // the names of the packages without a source: the members of the workspace and the crates they have by path
+	sourced map[string]bool // the packages with a source, by cargoAt
+}
+
+// cargoAt is a package by its name and version, neither of which holds a space.
+func cargoAt(name, version string) string { return name + " " + version }
+
+// readCargoLock reads a Cargo.lock. It is empty for a lock that does not
+// parse, which fails the scan where it is read.
+func readCargoLock(src []byte) cargoLock {
+	l := cargoLock{local: map[string]bool{}, sourced: map[string]bool{}}
 	text, ok := cargoText(src)
 	if !ok {
-		return names
+		return l
 	}
 	entries, err := cargoEntries(text)
 	if err != nil {
-		return names
+		return l
 	}
 	for _, e := range entries {
-		if e.source == nil && e.name != nil {
-			names[*e.name] = true
+		switch {
+		case e.name == nil || e.version == nil:
+		case e.source == nil:
+			l.local[*e.name] = true
+		default:
+			l.sourced[cargoAt(*e.name, *e.version)] = true
 		}
 	}
-	return names
+	return l
+}
+
+// cargoPackage is the name and version in the [package] of a Cargo.toml, ""
+// for one that is not there as a plain string. It reads no further than both:
+// the manifest of a published crate starts with them, and may hold keys with an
+// escape, which this reader does not read, further down.
+func cargoPackage(src []byte) (name, version string) {
+	p, ok := cargoTOML(src)
+	if !ok {
+		return "", ""
+	}
+	p.tables(func([]string, bool) bool { return true }, func(table, key []string) bool {
+		at := slices.Concat(table, key)
+		if q := *p; len(at) == 2 && at[0] == "package" && (q.at('"') || q.at('\'')) {
+			switch at[1] {
+			case "name":
+				name, _ = q.str()
+			case "version":
+				version, _ = q.str()
+			}
+		}
+		return name == "" || version == ""
+	})
+	return name, version
 }
 
 // pathUnder says whether the clean path p is dir or below it.

@@ -319,7 +319,8 @@ func TestGoAdvisoriesThatNameAPackage(t *testing.T) {
 
 // A range without an end that names a path below a module is not reported: no
 // upgrade clears it, and the path may be another module. It is counted. When
-// the advisory says where the known affected versions end, that is the end.
+// the advisory says where the known affected versions end, it is reported up to
+// there; after a last version known to be affected it is counted again.
 func TestGoPackagePathWithoutAnEnd(t *testing.T) {
 	const mod = "example.invalid/fake/otel"
 	about := func(id, name, events, known string) string {
@@ -344,7 +345,11 @@ func TestGoPackagePathWithoutAnEnd(t *testing.T) {
 		{"an end known, at it", "v0.26.0", about("GHSA-a", below, endless, before), 0, 0},
 		{"an end known, below it", "v0.25.0", about("GHSA-a", below, endless, before), 1, 0},
 		{"a last version, at it", "v0.26.0", about("GHSA-a", below, endless, upTo), 1, 0},
-		{"a last version, after it", "v0.26.1", about("GHSA-a", below, endless, upTo), 0, 0},
+		{"a last version, after it", "v0.26.1", about("GHSA-a", below, endless, upTo), 0, 1},
+		{"a last version, before it begins", "v0.20.0", about("GHSA-a", below, endless, upTo), 0, 0},
+		{"a last version, two parts, between them", "v0.6.0", about("GHSA-a", below, two, upTo), 0, 0},
+		{"a last version, two parts, after it", "v0.27.0", about("GHSA-a", below, two, upTo), 0, 1},
+		{"a last version below a fix", "v1.48.0", about("GHSA-a", below, `{"introduced": "0"}, {"fixed": "0.5.0"}`, upTo), 0, 0},
 		{"an end known before it begins", "v1.48.0", about("GHSA-a", below, endless, `"last_known_affected_version_range": "< 0.1.0", `), 0, 1},
 		{"an end in another form", "v1.48.0", about("GHSA-a", below, endless, `"last_known_affected_version_range": "about 0.26", `), 0, 1},
 		{"two parts, in the closed one", "v0.4.0", about("GHSA-a", below, two, ""), 1, 0},

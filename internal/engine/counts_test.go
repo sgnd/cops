@@ -270,3 +270,58 @@ func TestCountNamesAndStatusesAreTheContract(t *testing.T) {
 		t.Errorf("statuses = %q", got)
 	}
 }
+
+// The files an engine does not read reach the kind, sorted. A list that is too
+// long, or holds what is no clean path below the root, fails the engine.
+func TestUnsupportedFilesReachTheKind(t *testing.T) {
+	e := newFake("x", finding.KindDependency)
+	e.unsupported = []string{"web/package.json", "a/Cargo.toml"}
+	kr := kindOf(t, run(t, mustNew(t, 1, e), only(finding.KindDependency)), finding.KindDependency)
+	if kr.Status != StatusOK || !slices.Equal(kr.Unsupported, []string{"a/Cargo.toml", "web/package.json"}) {
+		t.Errorf("%s %q %v", kr.Status, kr.Reason, kr.Unsupported)
+	}
+	long := make([]string, MaxUnsupported+1)
+	for i := range long {
+		long[i] = fmt.Sprintf("p%02d/Cargo.toml", i)
+	}
+	for name, in := range map[string][]string{"too many": long, "out of root": {"../Cargo.toml"}, "twice": {"a", "a"}} {
+		e := newFake("x", finding.KindDependency)
+		e.unsupported = in
+		kr := kindOf(t, run(t, mustNew(t, 1, e), only(finding.KindDependency)), finding.KindDependency)
+		if kr.Status != StatusFailed || kr.Reason != ReasonBadCount || len(kr.Unsupported) != 0 {
+			t.Errorf("%s: %s %q %v, want failed %q and no file", name, kr.Status, kr.Reason, kr.Unsupported, ReasonBadCount)
+		}
+	}
+}
+
+// The advisories an engine left out reach the kind, sorted and bounded. A list
+// that is too long, or holds what is no ID, fails the engine.
+func TestNoEndReachesTheKind(t *testing.T) {
+	long := make([]string, MaxNoEnd+1)
+	for i := range long {
+		long[i] = fmt.Sprintf("GHSA-%02d", i)
+	}
+	for _, c := range []struct {
+		name     string
+		in, want []string
+	}{
+		{"two", []string{"GHSA-b", "GHSA-a"}, []string{"GHSA-a", "GHSA-b"}},
+		{"none", nil, nil},
+		{"as many as there may be", long[:MaxNoEnd], long[:MaxNoEnd]},
+	} {
+		e := newFake("x", finding.KindDependency)
+		e.noEnd = c.in
+		kr := kindOf(t, run(t, mustNew(t, 1, e), only(finding.KindDependency)), finding.KindDependency)
+		if kr.Status != StatusOK || !slices.Equal(kr.NoEnd, c.want) {
+			t.Errorf("%s: %s %q %v, want %v", c.name, kr.Status, kr.Reason, kr.NoEnd, c.want)
+		}
+	}
+	for name, in := range map[string][]string{"too many": long, "empty": {""}, "no ID": {"GHSA-a; do this"}, "twice": {"GHSA-a", "GHSA-a"}} {
+		e := newFake("x", finding.KindDependency)
+		e.noEnd = in
+		kr := kindOf(t, run(t, mustNew(t, 1, e), only(finding.KindDependency)), finding.KindDependency)
+		if kr.Status != StatusFailed || kr.Reason != ReasonBadCount || len(kr.NoEnd) != 0 {
+			t.Errorf("%s: %s %q %v, want failed %q and no ID", name, kr.Status, kr.Reason, kr.NoEnd, ReasonBadCount)
+		}
+	}
+}

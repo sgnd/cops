@@ -268,25 +268,41 @@ func lastKnown(eco string, specific json.RawMessage) *event {
 	return &event{kind, v, text}
 }
 
+// endOf is the number of events of a sorted range up to its last end: what
+// follows begins and does not end.
+func endOf(evs []event) int {
+	n := len(evs)
+	for n > 0 && evs[n-1].kind == introduced {
+		n--
+	}
+	return n
+}
+
 // split gives the ranges of an entry without the part that has no end, and
-// that part by itself. A range without an end ends where GitHub says the
-// known affected versions do, when it says so.
+// that part by itself. Where GitHub says at which version the known affected
+// ones end, the range ends there. "< X" says that X itself is not known to be
+// affected, so X and what follows may read as clear, and nothing is left of the
+// part without an end. With "<= X" it stays: the last version known to be
+// affected when the advisory was written is not a fix, so a later one is not
+// known to be clear.
 func (af affected) split() (closed, open [][]event) {
 	for _, evs := range af.ranges {
-		evs = slices.Clone(evs)
-		if af.last != nil && evs[len(evs)-1].kind == introduced { // a range has an event
-			evs = append(evs, *af.last)
-			sortEvents(evs)
+		n := endOf(evs)
+		ends, rest := evs[:n], evs[n:]
+		if af.last != nil && len(rest) > 0 {
+			with := append(slices.Clone(evs), *af.last)
+			sortEvents(with)
+			n = endOf(with)
+			ends = with[:n]
+			if af.last.kind == notKnown {
+				rest = with[n:]
+			}
 		}
-		n := len(evs)
-		for n > 0 && evs[n-1].kind == introduced {
-			n--
+		if len(ends) > 0 {
+			closed = append(closed, ends)
 		}
-		if n > 0 {
-			closed = append(closed, evs[:n])
-		}
-		if n < len(evs) {
-			open = append(open, evs[n:])
+		if len(rest) > 0 {
+			open = append(open, rest)
 		}
 	}
 	return closed, open

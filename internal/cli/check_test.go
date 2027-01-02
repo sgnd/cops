@@ -1420,10 +1420,66 @@ func TestAnAdvisoryWithoutAnEndIsSaid(t *testing.T) {
 	root := tree(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.22\n\nrequire example.com/x v0.9.0\n"})
 	data := tree(t, map[string]string{"a.json": `{"id":"GHSA-1","affected":[{"package":{"ecosystem":"Go","name":"example.com/x/pkg"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"}]}]}]}`})
 	code, a, stdout := check(t, "blue", "check", root, "--only", "dependency", "--advisories", data)
-	if code != out.ExitOK || !a.Gate.Passed || len(a.Findings) != 0 || !strings.Contains(stdout, `"no_end":1`) || !strings.Contains(stdout, "dependency: 1 advisory names a path below a Go module used here") {
+	if code != out.ExitOK || !a.Gate.Passed || len(a.Findings) != 0 || !strings.Contains(stdout, `"no_end":1`) || !strings.Contains(stdout, "dependency: 1 advisory names a path below a Go module used here, and no version that fixes the flaw: GHSA-1;") {
 		t.Errorf("exit %d, gate %+v: %s", code, a.Gate, stdout)
 	}
-	if got := noEndNote(2); !strings.Contains(got, "2 advisories name a path") {
+	if got := noEndNote(12, []string{"GHSA-1", "GHSA-2"}); !strings.Contains(got, "12 advisories name a path") || !strings.Contains(got, ": GHSA-1, GHSA-2 and 10 more;") {
 		t.Errorf("note = %q", got)
+	}
+}
+
+// Of eleven advisories that were left out, the note names ten.
+func TestElevenAdvisoriesWithoutAnEndAreSaid(t *testing.T) {
+	root := tree(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.22\n\nrequire example.com/x v0.9.0\n"})
+	files := map[string]string{}
+	var ids []string
+	for i := range 11 {
+		id := fmt.Sprintf("GHSA-%02d", i)
+		files[id+".json"] = `{"id":"` + id + `","affected":[{"package":{"ecosystem":"Go","name":"example.com/x/pkg"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"}]}]}]}`
+		ids = append(ids, id)
+	}
+	code, a, stdout := check(t, "blue", "check", root, "--only", "dependency", "--advisories", tree(t, files))
+	want := "dependency: 11 advisories name a path below a Go module used here, and no version that fixes the flaw: " + strings.Join(ids[:10], ", ") + " and 1 more;"
+	if code != out.ExitOK || !a.Gate.Passed || !strings.Contains(stdout, `"no_end":11`) || !strings.Contains(stdout, want) {
+		t.Errorf("exit %d, gate %+v, want %q: %s", code, a.Gate, want, stdout)
+	}
+}
+
+// The files whose packages were not checked are named in a note, with what to
+// do for each sort that is there and for no other.
+func TestUnsupportedFilesAreSaid(t *testing.T) {
+	const cargo, lockless, other = "list the crate in the members of its workspace", "needs the lockfile of its package manager beside it", "does not read yet"
+	for _, c := range []struct {
+		files map[string]string
+		named string
+		want  []string
+		not   []string
+	}{
+		{map[string]string{"web/bun.lock": "{}\n"}, "1 file were not checked: web/bun.lock;", []string{other}, []string{cargo, lockless}},
+		{map[string]string{"web/package.json": "{}\n"}, "1 file were not checked: web/package.json;", []string{lockless}, []string{cargo, other}},
+		{map[string]string{"y/Cargo.toml": "[package]\nname = \"fake\"\n", "z/Cargo.toml": "[package]\nname = \"fake\"\n"},
+			"2 files were not checked: y/Cargo.toml, z/Cargo.toml;", []string{cargo, "have the same name, rename or remove the copy"}, []string{lockless, other}},
+	} {
+		c.files["go.mod"] = "module example.com/m\n\ngo 1.27.5\n"
+		code, a, stdout := check(t, "blue", "check", tree(t, c.files), "--only", "dependency", "--advisories", advisories(t))
+		if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || !strings.Contains(stdout, c.named) {
+			t.Errorf("exit %d, gate %+v, want %q: %s", code, a.Gate, c.named, stdout)
+		}
+		for _, w := range c.want {
+			if !strings.Contains(stdout, w) {
+				t.Errorf("%s: the note lacks %q: %s", c.named, w, stdout)
+			}
+		}
+		for _, w := range c.not {
+			if strings.Contains(stdout, w) {
+				t.Errorf("%s: the note holds %q, which is for another sort", c.named, w)
+			}
+		}
+	}
+	if got := unsupportedNote(12, []string{"a/uv.lock"}); !strings.Contains(got, "12 files were not checked: a/uv.lock and 11 more;") {
+		t.Errorf("note = %q", got)
+	}
+	if got := unsupportedNote(1, nil); !strings.Contains(got, "1 file were not checked; ") || !strings.Contains(got, other) {
+		t.Errorf("a file that is not named: %q", got)
 	}
 }

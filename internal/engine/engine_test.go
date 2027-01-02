@@ -17,21 +17,23 @@ import (
 
 // fake is a test engine. What it does is set by its fields.
 type fake struct {
-	spec     Spec
-	findings []finding.Finding
-	counts   map[Count]int
-	folders  []string // Result.Installed
-	err      error
-	panics   bool
-	goexit   bool
-	block    bool          // waits for ctx.Done, then returns ctx.Err
-	ignore   chan struct{} // ignores ctx and waits for this channel
-	delay    time.Duration // slow but returns before its timeout
-	running  *atomic.Int32 // counts engines running at once, if set
-	peak     *atomic.Int32
-	gotRoot  string
-	gotKinds []finding.Kind
-	calls    atomic.Int32
+	spec        Spec
+	findings    []finding.Finding
+	counts      map[Count]int
+	folders     []string // Result.Installed
+	noEnd       []string // Result.NoEnd
+	unsupported []string // Result.Unsupported
+	err         error
+	panics      bool
+	goexit      bool
+	block       bool          // waits for ctx.Done, then returns ctx.Err
+	ignore      chan struct{} // ignores ctx and waits for this channel
+	delay       time.Duration // slow but returns before its timeout
+	running     *atomic.Int32 // counts engines running at once, if set
+	peak        *atomic.Int32
+	gotRoot     string
+	gotKinds    []finding.Kind
+	calls       atomic.Int32
 }
 
 func (f *fake) Spec() Spec { return f.spec }
@@ -67,7 +69,7 @@ func (f *fake) Run(ctx context.Context, t Target) (Result, error) {
 			return Result{}, ctx.Err()
 		}
 	}
-	return Result{Findings: f.findings, Counts: f.counts, Installed: f.folders}, f.err
+	return Result{Findings: f.findings, Counts: f.counts, Installed: f.folders, NoEnd: f.noEnd, Unsupported: f.unsupported}, f.err
 }
 
 func newFake(name string, kinds ...finding.Kind) *fake {
