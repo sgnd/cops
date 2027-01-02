@@ -1019,11 +1019,43 @@ func TestParseHost(t *testing.T) {
 		{"https://example.com", "", false, false}, {"example.com:80", "", false, false},
 		{"user@example.com", "", false, false}, {"example.com/x", "", false, false},
 		{"a\r\nb", "", false, false}, {"exаmple.com", "", false, false}, {"", "", false, false},
+		// The Kelvin sign and the capital I with a dot have a small letter in ASCII.
+		{"\u212a.example", "", false, false}, {"\u0130.example", "", false, false}, {"b\u00fccher.example", "", false, false}, {"\xff.example", "", false, false},
+		{"xn--bcher-kva.example", "xn--bcher-kva.example", false, true}, {"XN--P1AI.", "xn--p1ai", false, true},
 	} {
 		host, own, ok := parseHost(tt.in)
 		if host != tt.host || own != tt.own || ok != tt.ok {
 			t.Errorf("parseHost(%q) = %q, %v, %v; want %q, %v, %v", tt.in, host, own, ok, tt.host, tt.own, tt.ok)
 		}
+	}
+}
+
+// Every command that takes a host says how to write a name that is not ASCII,
+// and takes it in that form. It repeats no word that was typed.
+func TestRedCommandsTakeANameInASCII(t *testing.T) {
+	const typed = "b\u00fccher.example"
+	no := func(string, string) bool { return false }
+	for _, tt := range []struct {
+		name string
+		run  handler
+	}{
+		{"check", runRedCheck}, {"discover", runRedDiscover}, {"grant add", runRedGrantAdd}, {"grant remove", runRedGrantRemove},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			grantsFile(t, "")
+			_, err := tt.run(call{rest: []string{typed}, confirm: no})
+			if want := "USAGE: the target has a character that is not ASCII; give such a name in its xn-- form, such as xn--bcher-kva.example"; errText(err) != want {
+				t.Errorf("%s: err = %q, want %q", typed, errText(err), want)
+			}
+			if _, err = tt.run(call{rest: []string{"a.example/x"}, confirm: no}); errText(err) != "USAGE: the target is not one host name or address; give it without a scheme, a port, a path or a range" {
+				t.Errorf("a path: err = %q", errText(err))
+			}
+			asked := ""
+			_, err = tt.run(call{rest: []string{"XN--Bcher-Kva.example"}, confirm: func(h, _ string) bool { asked = h; return false }})
+			if asked != "xn--bcher-kva.example" || err == nil || err.Code != "NEEDS_PERSON" {
+				t.Errorf("the xn-- form: asked about %q, err = %v; want the question for it", asked, err)
+			}
+		})
 	}
 }
 

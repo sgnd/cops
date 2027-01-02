@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -117,11 +118,22 @@ func (g Grant) Prefixes() ([]netip.Prefix, error) {
 	for _, s := range g.Scope {
 		p, err := ParsePrefix(s)
 		if err != nil {
-			return nil, fmt.Errorf("the egress scope entry %q is not an address or a CIDR", s)
+			return nil, fmt.Errorf("the egress scope entry %s is not an address or a CIDR", quoted(s))
 		}
 		ps = append(ps, p)
 	}
 	return ps, nil
+}
+
+// maxShown is how many characters of a word of the grants file an error gives.
+const maxShown = 100
+
+// quoted is s for an error: in quotes, and cut when it is long.
+func quoted(s string) string {
+	if r := []rune(s); len(r) > maxShown {
+		return strconv.Quote(string(r[:maxShown])) + "..."
+	}
+	return strconv.Quote(s)
 }
 
 // ParsePrefix reads one egress scope entry: an address (becoming a
@@ -201,8 +213,8 @@ func (e *EntryError) Error() string {
 func (e *EntryError) Unwrap() error { return e.Err }
 
 // For returns the grant for target, if there is one. An entry that Validate
-// refuses is an [*EntryError], never a grant. List and Remove still read such
-// an entry, so a person can see it and take it away.
+// refuses is an [*EntryError], never a grant. List and RemoveFunc still read
+// such an entry, so a person can see it and take it away.
 func (s *Store) For(target string) (Grant, bool, error) {
 	gs, err := s.load()
 	if err != nil {
@@ -237,10 +249,10 @@ func (s *Store) Put(g Grant) error {
 	})
 }
 
-// Remove deletes the grant for target. ok is false when there was none. The
-// whole read-modify-write runs under the store lock, so a revoke is never
-// lost to a write that overlaps it.
-func (s *Store) Remove(target string) (ok bool, err error) {
+// RemoveFunc deletes every grant whose target, as it is in the file, match
+// takes, and returns how many there were. The whole read-modify-write runs
+// under the store lock, so a revoke is never lost to a write that overlaps it.
+func (s *Store) RemoveFunc(match func(target string) bool) (removed int, err error) {
 	err = s.locked(func() error {
 		gs, e := s.load()
 		if e != nil {
@@ -248,21 +260,21 @@ func (s *Store) Remove(target string) (ok bool, err error) {
 		}
 		kept := make([]Grant, 0, len(gs))
 		for _, g := range gs {
-			if g.Target == target {
-				ok = true
+			if match(g.Target) {
+				removed++
 				continue
 			}
 			kept = append(kept, g)
 		}
-		if !ok {
+		if removed == 0 {
 			return nil
 		}
 		return s.write(kept)
 	})
 	if err != nil {
-		return false, err
+		return 0, err
 	}
-	return ok, nil
+	return removed, nil
 }
 
 // load reads the grants file. A file other users can read, one that is not a
@@ -340,7 +352,7 @@ func Validate(g Grant) error {
 			return errors.New("an authorised grant needs an end date")
 		}
 	default:
-		return fmt.Errorf("a grant is owned or authorised, not %q", g.Basis)
+		return fmt.Errorf("a grant is owned or authorised, not %s", quoted(string(g.Basis)))
 	}
 	if _, err := g.Prefixes(); err != nil {
 		return err

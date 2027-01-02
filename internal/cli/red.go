@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/engine/exposure"
@@ -118,7 +119,7 @@ func runRedCheck(c call) (Result, *out.Error) {
 	}
 	host, own, ok := parseHost(target)
 	if !ok {
-		return Result{}, out.Usage("the target is not one host name or address; give it without a scheme, a port, a path or a range")
+		return Result{}, notAHost(target)
 	}
 	if f.mode == modeActive {
 		return runActiveRedCheck(c, f, host, kinds, leftOut)
@@ -332,9 +333,26 @@ var hostRe = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-
 // as an address in an old notation, so it is not what it looks like.
 var numberish = regexp.MustCompile(`(^|\.)(0x[0-9a-f]*|[0-9]+)$`)
 
+// notAHost is the error for a target that parseHost refuses. It does not
+// repeat the target.
+func notAHost(target string) *out.Error {
+	if !isASCII(target) {
+		return out.Usage("the target has a character that is not ASCII; give such a name in its xn-- form, such as xn--bcher-kva.example")
+	}
+	return out.Usage("the target is not one host name or address; give it without a scheme, a port, a path or a range")
+}
+
+func isASCII(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool { return r > unicode.MaxASCII })
+}
+
 // parseHost reads one host name or address. own is true for this machine's
-// loopback; the engine holds the connection to that.
+// loopback; the engine holds the connection to that. A name that is not ASCII
+// is refused as it was typed: ToLower makes an ASCII letter of a few others.
 func parseHost(s string) (host string, own, ok bool) {
+	if !isASCII(s) {
+		return "", false, false
+	}
 	if a, err := netip.ParseAddr(s); err == nil {
 		a = a.Unmap()
 		if a.IsUnspecified() || a.IsMulticast() || a.Zone() != "" || a == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {

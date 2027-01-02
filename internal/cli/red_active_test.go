@@ -71,7 +71,7 @@ func saveGrant(t *testing.T, g grant.Grant) {
 func removeGrant(t *testing.T, host string) {
 	t.Helper()
 	dir, _ := home.Dir()
-	_, _ = grant.Open(dir).Remove(host)
+	_, _ = grant.Open(dir).RemoveFunc(func(t string) bool { return t == host })
 }
 
 func activeGrant(host string) grant.Grant {
@@ -395,6 +395,112 @@ func TestGrantListShowsWhatIsWrong(t *testing.T) {
 	}
 	if _, found, err := grantFor("192.0.2.3"); found || err != nil {
 		t.Errorf("after remove: found %v, err %v; want none", found, err)
+	}
+}
+
+// editedGrants is a file edited by hand: only the first entry of b.example and
+// the one of d.example can be used.
+const editedGrants = `[
+{"target":"","scope":["192.0.2.1"],"basis":"owned","by":"person"},
+{"target":"Example.com","scope":["192.0.2.2"],"basis":"owned","by":"person"},
+{"target":"b.example","scope":["192.0.2.3"],"basis":"owned","by":"person"},
+{"target":"b.example","scope":["192.0.2.4"],"basis":"owned","by":"person"},
+{"target":"d.example","scope":["192.0.2.7"],"basis":"owned","by":"person"},
+{"target":"example.com","scope":["192.0.2.5"],"basis":"","by":"person"},
+{"target":"example.com.","scope":["192.0.2.8"],"basis":"owned","by":"person"},
+{"target":"https://c.example","scope":["192.0.2.6"],"basis":"owned","by":"person"}]`
+
+// A list names every entry that no check uses, and how to delete one whose
+// host is the trouble.
+func TestGrantListNamesEveryEntryNoCheckUses(t *testing.T) {
+	const noHost = "its host is blank or not a host name or address; delete the entry from grants.json in ~/.cops (or the folder COPS_HOME names)"
+	grantsFile(t, editedGrants)
+	r, err := runRedGrantList(call{agent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, g := range r.Data.(map[string]any)["grants"].([]listedGrant) {
+		got = append(got, g.Scope[0]+" "+g.Problem)
+	}
+	want := []string{
+		"192.0.2.1 " + noHost,
+		"192.0.2.2 its host is not written as example.com; cops red grant remove example.com deletes every entry of that host",
+		"192.0.2.3 ",
+		"192.0.2.4 it is not the first entry of its host; cops red grant remove b.example deletes them all",
+		"192.0.2.7 ",
+		`192.0.2.5 a grant is owned or authorised, not ""`,
+		"192.0.2.8 its host is not written as example.com; cops red grant remove example.com deletes every entry of that host",
+		"192.0.2.6 " + noHost,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("list =\n%q\nwant\n%q", got, want)
+	}
+}
+
+// Remove takes every entry of a host, in each form it is written in, and keeps
+// all others. The question and the answer say how many when there is more than
+// one.
+func TestGrantRemoveOfEntriesEditedByHand(t *testing.T) {
+	for _, tt := range []struct {
+		name, host, what string
+		left             []string
+	}{
+		{"another form", "example.com", "3 saved permissions", []string{"192.0.2.1", "192.0.2.3", "192.0.2.4", "192.0.2.7", "192.0.2.6"}},
+		{"two entries", "b.example", "2 saved permissions", []string{"192.0.2.1", "192.0.2.2", "192.0.2.7", "192.0.2.5", "192.0.2.8", "192.0.2.6"}},
+		{"one entry", "d.example", "the saved permission", []string{"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5", "192.0.2.8", "192.0.2.6"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			grantsFile(t, editedGrants)
+			left := func() []string {
+				r, err := runRedGrantList(call{agent: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var ss []string
+				for _, g := range r.Data.(map[string]any)["grants"].([]listedGrant) {
+					ss = append(ss, g.Scope[0])
+				}
+				return ss
+			}
+			if _, err := runRedGrantRemove(call{rest: []string{tt.host}, agent: true, confirm: yes}); err == nil || err.Code != "NEEDS_PERSON" {
+				t.Errorf("an agent: err = %v, want NEEDS_PERSON", err)
+			}
+			host, question := "", ""
+			no := func(h, q string) bool { host, question = h, q; return false }
+			if _, err := runRedGrantRemove(call{rest: []string{tt.host}, confirm: no}); errText(err) != "NEEDS_PERSON: not confirmed, so nothing was removed" {
+				t.Errorf("a person says no: err = %q", errText(err))
+			}
+			if want := "cops will delete " + tt.what + " for " + tt.host + ": later red checks of this host will ask again."; host != tt.host || question != want {
+				t.Errorf("asked about %q: %q, want %q", host, question, want)
+			}
+			if got := left(); len(got) != 8 {
+				t.Fatalf("without a yes %q are left, want all eight", got)
+			}
+			r, err := runRedGrantRemove(call{rest: []string{tt.host}, confirm: yes})
+			if want := "removed " + tt.what + " for " + tt.host + "\n"; err != nil || r.Text != want {
+				t.Errorf("text = %q, err = %q; want %q", r.Text, errText(err), want)
+			}
+			if got := left(); !slices.Equal(got, tt.left) {
+				t.Errorf("left = %q, want %q", got, tt.left)
+			}
+		})
+	}
+}
+
+// A permission that could not be removed is an error of the cops folder. The
+// answer never says that there is none. A folder stands where the lockfile goes.
+func TestGrantRemoveThatCannotWrite(t *testing.T) {
+	grantsFile(t, twoGrants)
+	if err := os.Mkdir(filepath.Join(os.Getenv("COPS_HOME"), "grants.json.lock"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := runRedGrantRemove(call{rest: []string{"192.0.2.1"}, confirm: yes})
+	if err == nil || err.Code != "HOME" || strings.Contains(err.Message, "no saved permission") {
+		t.Errorf("err = %v, want HOME", err)
+	}
+	if _, found, err := grantFor("192.0.2.1"); !found || err != nil {
+		t.Errorf("after it: found %v, err %v; want the permission", found, err)
 	}
 }
 
@@ -754,7 +860,11 @@ func TestGrantCommandsNeedAFolderTheyCanRead(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			grantsFile(t, "{")
-			_, err := tt.run(call{rest: tt.args, confirm: yes})
+			asked := false
+			_, err := tt.run(call{rest: tt.args, confirm: func(string, string) bool { asked = true; return true }})
+			if tt.name == "remove" && asked {
+				t.Error("a person was asked to remove from a file that cannot be read")
+			}
 			if want := "HOME: the grants file in the cops folder is not the JSON cops wrote"; errText(err) != want {
 				t.Errorf("damaged file: err = %q, want %q", errText(err), want)
 			}

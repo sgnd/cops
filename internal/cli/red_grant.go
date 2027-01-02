@@ -55,7 +55,7 @@ func runRedGrantAdd(c call) (Result, *out.Error) {
 	}
 	host, _, ok := parseHost(target)
 	if !ok {
-		return Result{}, out.Usage("the target is not one host name or address; give it without a scheme, a port, a path or a range")
+		return Result{}, notAHost(target)
 	}
 	if !c.confirm(host, grantAddQuestion(host)) {
 		return Result{}, out.NeedsPerson("not confirmed, so nothing was saved")
@@ -110,10 +110,7 @@ func runRedGrantList(c call) (Result, *out.Error) {
 	}
 	ls := make([]listedGrant, len(gs))
 	for i, g := range gs {
-		ls[i].Grant = g
-		if err := grant.Validate(g); err != nil {
-			ls[i].Problem = err.Error()
-		}
+		ls[i] = listedGrant{Grant: g, Problem: problem(g, i > 0 && gs[i-1].Target == g.Target)}
 	}
 	return Result{Data: map[string]any{"grants": ls}, Text: listText(ls)}, nil
 }
@@ -126,8 +123,27 @@ type listedGrant struct {
 	Problem string `json:"problem,omitempty"`
 }
 
+// problem says why no check can use g, or "". again is true for an entry after
+// the first one of its host: a check reads the first only.
+func problem(g grant.Grant, again bool) string {
+	host, _, ok := parseHost(g.Target)
+	switch {
+	case !ok:
+		return "its host is blank or not a host name or address; delete the entry from grants.json in ~/.cops (or the folder COPS_HOME names)"
+	case host != g.Target:
+		return fmt.Sprintf("its host is not written as %s; cops red grant remove %s deletes every entry of that host", host, host)
+	case again:
+		return fmt.Sprintf("it is not the first entry of its host; cops red grant remove %s deletes them all", host)
+	}
+	if err := grant.Validate(g); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
 // runRedGrantRemove deletes the saved permission for a target. Removing it
-// takes the permission away, so it is person-only too.
+// takes the permission away, so it is person-only too. It takes every entry of
+// the host, in whatever form a file edited by hand has it.
 func runRedGrantRemove(c call) (Result, *out.Error) {
 	target, uerr := targetThenFlags(flag.NewFlagSet("remove", flag.ContinueOnError), c.rest, "remove")
 	if uerr != nil {
@@ -138,23 +154,35 @@ func runRedGrantRemove(c call) (Result, *out.Error) {
 	}
 	host, _, ok := parseHost(target)
 	if !ok {
-		return Result{}, out.Usage("the target is not one host name or address; give it without a scheme, a port, a path or a range")
-	}
-	if !c.confirm(host, grantRemoveQuestion(host)) {
-		return Result{}, out.NeedsPerson("not confirmed, so nothing was removed")
+		return Result{}, notAHost(target)
 	}
 	dir, herr := homeDir()
 	if herr != nil {
 		return Result{}, herr
 	}
-	removed, err := grant.Open(dir).Remove(host)
+	store := grant.Open(dir)
+	gs, err := store.List()
 	if err != nil {
 		return Result{}, homeErr(err)
 	}
-	if !removed {
+	ofHost := func(t string) bool { h, _, ok := parseHost(t); return ok && h == host }
+	entries := 0
+	for _, g := range gs {
+		if ofHost(g.Target) {
+			entries++
+		}
+	}
+	if !c.confirm(host, grantRemoveQuestion(host, entries)) {
+		return Result{}, out.NeedsPerson("not confirmed, so nothing was removed")
+	}
+	removed, err := store.RemoveFunc(ofHost)
+	if err != nil {
+		return Result{}, homeErr(err)
+	}
+	if removed == 0 {
 		return Result{}, out.Errf(out.ExitNotFound, "NOT_FOUND", "run cops red grant list to see the saved permissions", "there is no saved permission for %s", host)
 	}
-	return Result{Data: map[string]any{"removed": host}, Text: "removed the saved permission for " + host + "\n"}, nil
+	return Result{Data: map[string]any{"removed": host}, Text: fmt.Sprintf("removed %s for %s\n", savedPermissions(removed), host)}, nil
 }
 
 // homeDir is cops's folder, or the HOME error.
@@ -256,8 +284,17 @@ func grantAddQuestion(host string) string {
 }
 
 // grantRemoveQuestion is what cops asks before it deletes a saved permission.
-func grantRemoveQuestion(host string) string {
-	return fmt.Sprintf("cops will delete the saved permission for %s: later red checks of this host will ask again.", host)
+func grantRemoveQuestion(host string, entries int) string {
+	return fmt.Sprintf("cops will delete %s for %s: later red checks of this host will ask again.", savedPermissions(entries), host)
+}
+
+// savedPermissions names the n entries of one host. A file edited by hand may
+// have more than one.
+func savedPermissions(n int) string {
+	if n > 1 {
+		return fmt.Sprintf("%d saved permissions", n)
+	}
+	return "the saved permission"
 }
 
 func addText(g grant.Grant) string {

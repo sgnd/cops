@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +20,12 @@ func ownedGrant(target string, scope ...string) Grant {
 		scope = []string{"127.0.0.1"}
 	}
 	return Grant{Target: target, Scope: scope, Basis: Owned, Granted: time.Now().UTC().Format(time.RFC3339), By: Person}
+}
+
+// remove takes the grants of target away and says whether there were any.
+func remove(s *Store, target string) (bool, error) {
+	n, err := s.RemoveFunc(func(t string) bool { return t == target })
+	return n > 0, err
 }
 
 // A grant that allows nothing cannot be saved and yields no ranges: an empty
@@ -119,11 +126,11 @@ func TestGrantStoreRoundTrip(t *testing.T) {
 	if gs, _ := s.List(); len(gs) != 2 {
 		t.Fatalf("after a replace the store holds %d grants, want 2", len(gs))
 	}
-	ok, err = s.Remove("a.example")
+	ok, err = remove(s, "a.example")
 	if err != nil || !ok {
 		t.Fatalf("Remove(a.example) = %v, %v", ok, err)
 	}
-	if ok, _ := s.Remove("a.example"); ok {
+	if ok, _ := remove(s, "a.example"); ok {
 		t.Error("Remove reported removing a grant that was gone")
 	}
 	if gs, _ := s.List(); len(gs) != 1 || gs[0].Target != "b.example" {
@@ -271,7 +278,7 @@ func TestGrantForRefusesAnEntryThatIsNotValid(t *testing.T) {
 			if gs, err := s.List(); err != nil || len(gs) != 1 {
 				t.Errorf("List = %v, %v; want the entry", gs, err)
 			}
-			if removed, err := s.Remove("a.example"); err != nil || !removed {
+			if removed, err := remove(s, "a.example"); err != nil || !removed {
 				t.Errorf("Remove = %v, %v; want it gone", removed, err)
 			}
 		})
@@ -281,7 +288,7 @@ func TestGrantForRefusesAnEntryThatIsNotValid(t *testing.T) {
 // Removing a grant that is not there writes nothing.
 func TestGrantRemoveOfNothingWritesNothing(t *testing.T) {
 	dir := t.TempDir()
-	if ok, err := Open(dir).Remove("example.com"); ok || err != nil {
+	if ok, err := remove(Open(dir), "example.com"); ok || err != nil {
 		t.Errorf("Remove = %v, %v; want false and no error", ok, err)
 	}
 	if _, err := os.Lstat(filepath.Join(dir, file)); !errors.Is(err, fs.ErrNotExist) {
@@ -413,7 +420,7 @@ func TestGrantDamagedFileIsRefused(t *testing.T) {
 	if err := s.Put(ownedGrant("example.com")); err == nil || err.Error() != want {
 		t.Errorf("Put: err = %v, want %s", err, want)
 	}
-	if ok, err := s.Remove("example.com"); err == nil || err.Error() != want || ok {
+	if ok, err := remove(s, "example.com"); err == nil || err.Error() != want || ok {
 		t.Errorf("Remove = %v, %v; want false and %s", ok, err, want)
 	}
 	if b, err := os.ReadFile(p); err != nil || string(b) != text {
@@ -485,7 +492,7 @@ func TestGrantRemoveIsNeverLostUnderConcurrency(t *testing.T) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			if _, err := s.Remove("victim.example"); err != nil {
+			if _, err := remove(s, "victim.example"); err != nil {
 				t.Errorf("iter %d: Remove: %v", i, err)
 			}
 		}()
@@ -521,7 +528,7 @@ func TestGrantLeftoverLockfileDoesNotBlock(t *testing.T) {
 	if err := s.Put(ownedGrant("net.example")); err != nil {
 		t.Fatalf("Put with a leftover lockfile: %v", err)
 	}
-	if removed, err := s.Remove("net.example"); err != nil || !removed {
+	if removed, err := remove(s, "net.example"); err != nil || !removed {
 		t.Fatalf("Remove after it = %v, %v", removed, err)
 	}
 }
@@ -585,6 +592,9 @@ func TestValidate(t *testing.T) {
 		{"authorised, no date", func(g *Grant) { g.Until = "" }, "an authorised grant needs an end date"},
 		{"authorised, a day only", func(g *Grant) { g.Until = "2999-01-01" }, "an authorised grant needs an end date"},
 		{"unknown basis", func(g *Grant) { g.Basis = "borrowed" }, `a grant is owned or authorised, not "borrowed"`},
+		{"a basis of 100 characters", func(g *Grant) { g.Basis = Basis(strings.Repeat("é", 100)) }, `a grant is owned or authorised, not "` + strings.Repeat("é", 100) + `"`},
+		{"a longer basis is cut", func(g *Grant) { g.Basis = Basis(strings.Repeat("é", 101)) }, `a grant is owned or authorised, not "` + strings.Repeat("é", 100) + `"...`},
+		{"a longer scope entry is cut", func(g *Grant) { g.Scope = []string{strings.Repeat("x", 101)} }, `the egress scope entry "` + strings.Repeat("x", 100) + `"... is not an address or a CIDR`},
 		{"no scope", func(g *Grant) { g.Scope = nil }, "a grant must allow at least one address or range"},
 		{"by an agent", func(g *Grant) { g.By = "agent" }, "a grant is a person's decision; it cannot be saved for an agent"},
 		{"by a script", func(g *Grant) { g.By = "script" }, "a grant is a person's decision; it cannot be saved for an agent"},
