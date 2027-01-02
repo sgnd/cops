@@ -380,7 +380,7 @@ func (r *run) sendHTTP(ctx context.Context, req *HTTPRequest, path, host string,
 	if err := conn.HandshakeContext(ctx); err != nil {
 		return response{}, false
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, req.Method, r.scheme+"://"+host+path, nil)
+	httpReq, err := http.NewRequestWithContext(ctx, req.Method, r.scheme+"://"+urlHost(host)+path, nil)
 	if err != nil {
 		return response{}, false
 	}
@@ -405,7 +405,8 @@ func (r *run) sendHTTP(ctx context.Context, req *HTTPRequest, path, host string,
 }
 
 // runNet sends a tcp or dns request's inputs over one guarded connection and
-// matches the reply.
+// matches the reply. When a name got no reply and nothing matched, what was
+// asked is not known, so the request counts as not seen.
 func (r *run) runNet(t *Template, network string, kind finding.Kind, req *NetRequest, v vars) error {
 	if r.stopped != "" || r.ctx.Err() != nil {
 		return nil
@@ -414,28 +415,30 @@ func (r *run) runNet(t *Template, network string, kind finding.Kind, req *NetReq
 	if !ok {
 		return nil
 	}
-	resp, reached := r.sendNet(reqCtx, network, req, v)
+	send := r.sendTCP
+	if network == "dns" {
+		send = r.sendDNS
+	}
+	resp, reached := send(reqCtx, req, v)
 	release()
 	r.counts[engine.CountRequests]++
 	if !reached {
 		r.counts[engine.CountNotSeen]++
 		return nil
 	}
-	if matches(req.MatchersCondition, req.Matchers, resp) {
+	switch judge(req.MatchersCondition, req.Matchers, resp) {
+	case unsure:
+		r.counts[engine.CountNotSeen]++
+	case yes:
 		r.record(t, kind, req.Matchers, req.Extractors, resp, r.scheme+"://"+hostURL(r.host, r.port), network)
 	}
 	return nil
 }
 
-// sendNet dials the resolved address over tcp or udp through the guard,
-// writes the inputs and reads the reply, bounded.
-func (r *run) sendNet(ctx context.Context, network string, req *NetRequest, v vars) (response, bool) {
-	net4 := "tcp"
-	port := r.port
-	if network == "dns" {
-		net4, port = "udp", r.dnsPort
-	}
-	conn, err := r.guard(ctx, net4, net.JoinHostPort(r.addr.String(), strconv.Itoa(port)))
+// sendTCP dials the resolved address through the guard, writes the inputs and
+// reads the reply, bounded.
+func (r *run) sendTCP(ctx context.Context, req *NetRequest, v vars) (response, bool) {
+	conn, err := r.guard(ctx, "tcp", net.JoinHostPort(r.addr.String(), strconv.Itoa(r.port)))
 	if err != nil {
 		return response{}, false
 	}
@@ -448,13 +451,7 @@ func (r *run) sendNet(ctx context.Context, network string, req *NetRequest, v va
 		if iv, ok := interpolate(in, v); ok {
 			payload = iv
 		}
-		var out []byte
-		if network == "dns" {
-			out = dnsQuery(payload)
-		} else {
-			out = []byte(payload)
-		}
-		if _, err := conn.Write(out); err != nil {
+		if _, err := conn.Write([]byte(payload)); err != nil {
 			return response{}, false
 		}
 	}
@@ -463,6 +460,56 @@ func (r *run) sendNet(ctx context.Context, network string, req *NetRequest, v va
 		return response{}, false
 	}
 	return response{Body: buf}, true
+}
+
+// sendDNS dials the resolved address over udp through the guard, asks for
+// every name and reads until each question has its reply, or to the deadline.
+// A datagram that answers no open question, such as a second copy of a reply,
+// counts for nothing. When a question has no reply, the body is Broken.
+func (r *run) sendDNS(ctx context.Context, req *NetRequest, v vars) (response, bool) {
+	conn, err := r.guard(ctx, "udp", net.JoinHostPort(r.addr.String(), strconv.Itoa(r.dnsPort)))
+	if err != nil {
+		return response{}, false
+	}
+	defer conn.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	}
+	resp := response{Cut: reply.Whole}
+	open := map[uint16]bool{} // the questions with no reply yet
+	for _, name := range req.Inputs {
+		if iv, ok := interpolate(name, v); ok {
+			name = iv
+		}
+		id, ok := newDNSID(open)
+		query := dnsQuery(id, name)
+		if !ok || query == nil {
+			resp.Cut = reply.Broken // this name cannot be asked for
+			continue
+		}
+		if _, err := conn.Write(query); err != nil {
+			return response{}, false
+		}
+		open[id] = true
+	}
+	buf := make([]byte, maxDatagram) // a smaller one would cut a reply without a word
+	for len(open) > 0 && len(resp.Body) < MaxResponse {
+		n, err := conn.Read(buf)
+		if err != nil {
+			break
+		}
+		id, ok := dnsReplyID(buf[:n])
+		if !ok || !open[id] {
+			continue
+		}
+		delete(open, id)
+		buf[0], buf[1] = 0, 0 // the ID is random: no matcher may hit it by chance
+		resp.Body = append(resp.Body, buf[:n]...)
+	}
+	if len(open) > 0 {
+		resp.Cut = reply.Broken
+	}
+	return resp, len(resp.Body) > 0
 }
 
 // runSSL does the TLS handshake through the guard and matches against the
@@ -556,7 +603,8 @@ func (r *run) record(t *Template, kind finding.Kind, ms []Matcher, exs []Extract
 // requestPath reads the path and query of an interpolated URL, and the host
 // it names, refusing a URL whose scheme, host or port is not the target's: the
 // engine dials only the one granted address and port, so a template cannot aim
-// it elsewhere.
+// it elsewhere. An IPv6 address may stand with or without its brackets, as
+// {{BaseURL}} has them and {{Host}} does not.
 func requestPath(urlStr, host, scheme string, port int) (path, named string, ok bool) {
 	s := urlStr
 	if i := strings.Index(s, "://"); i >= 0 {
@@ -578,24 +626,29 @@ func requestPath(urlStr, host, scheme string, port int) (path, named string, ok 
 		hostport = s[:slash]
 		path = s[slash:]
 	}
-	h := hostport
-	if i := strings.LastIndexByte(hostport, ':'); i >= 0 {
-		h = hostport[:i]
-		if hostport[i+1:] != strconv.Itoa(port) {
-			return "", "", false
+	h := strings.TrimSuffix(hostport, ":"+strconv.Itoa(port))
+	for _, own := range []string{host, urlHost(host)} {
+		// The whole text first: an IPv6 address can end as the port does.
+		if strings.EqualFold(hostport, own) || strings.EqualFold(h, own) {
+			return path, host, true
 		}
 	}
-	if !strings.EqualFold(h, host) {
-		return "", "", false
+	return "", "", false
+}
+
+// urlHost is the host as it stands in a URL: an IPv6 address in brackets.
+func urlHost(host string) string {
+	if strings.Contains(host, ":") {
+		return "[" + host + "]"
 	}
-	return path, host, true
+	return host
 }
 
 // hostURL is the host for a location, with the port only when it is not the
 // default HTTPS port.
 func hostURL(host string, port int) string {
 	if port == httpsPort {
-		return host
+		return urlHost(host)
 	}
 	return net.JoinHostPort(host, strconv.Itoa(port))
 }

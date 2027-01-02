@@ -95,7 +95,7 @@ type response struct {
 	Status int
 	Header []byte
 	Body   []byte
-	Cut    reply.Cut // whether an http body is whole and can be read
+	Cut    reply.Cut // whether the body is whole and can be read; Broken for dns when a name got no reply
 }
 
 // part returns the bytes of the named part of the response. A template with a
