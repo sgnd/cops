@@ -34,11 +34,11 @@ func dnsReplyID(msg []byte) (id uint16, ok bool) {
 	return binary.BigEndian.Uint16(msg), true
 }
 
-// dnsQuery builds a minimal DNS query with this ID for one name, type A, class IN. The
-// engine sends it over the guarded UDP connection and matches the reply's raw
-// bytes. It encodes only what a template's dns block needs to ask a question;
-// the reply is read as bytes, so a template's matchers judge it. A name that
-// cannot be encoded gives nil.
+// dnsQuery builds a minimal DNS query with this ID for one name, type A, class
+// IN. The engine sends it over the guarded UDP connection and matches the
+// reply's raw bytes. It encodes only what a template's dns block needs to ask
+// a question; the reply is read as bytes, so a template's matchers judge it. A
+// name that cannot be encoded gives nil.
 func dnsQuery(id uint16, name string) []byte {
 	name = strings.TrimSuffix(strings.TrimSpace(name), ".")
 	if name == "" {
