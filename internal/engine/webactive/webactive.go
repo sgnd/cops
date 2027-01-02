@@ -280,7 +280,7 @@ func (c *checker) exchange(reqCtx context.Context, method, path, query string) (
 	if err != nil {
 		return nil, err
 	}
-	req.Host = c.host
+	req.Host = weburl.Host(c.host)
 	req.Header.Set("User-Agent", "cops")
 	req.Header.Set("Accept-Encoding", "identity") // without it a server may compress
 	req.Close = true
