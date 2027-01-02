@@ -33,11 +33,16 @@ import (
 // connections, so a test can prove a host was or was not reached.
 func serveTLS(t *testing.T, h http.Handler) (int, *atomic.Int32) {
 	t.Helper()
-	cert := selfSigned(t)
 	base, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	return serveTLSOn(t, base, h)
+}
+
+func serveTLSOn(t *testing.T, base net.Listener, h http.Handler) (int, *atomic.Int32) {
+	t.Helper()
+	cert := selfSigned(t)
 	n := &atomic.Int32{}
 	l := tls.NewListener(countConns{base, n}, &tls.Config{Certificates: []tls.Certificate{cert}})
 	srv := &http.Server{Handler: h}
@@ -1162,56 +1167,49 @@ func TestRequestPathOfAnIPv6Address(t *testing.T) {
 func TestAnIPv6AddressGetsEveryPath(t *testing.T) {
 	const paths = `["{{BaseURL}}/a", "{{RootURL}}/b", "https://{{Hostname}}/c", "https://{{Host}}/d", "https://{{Host}}:{{Port}}/e", "/f"]`
 	tmpl := mustParse(t, keysHead+"http:\n  - path: "+paths+"\n    matchers:\n      - type: status\n        status: [200]\n")
-	for host, want := range map[string]struct{ header, place string }{
-		"127.0.0.1": {"127.0.0.1", "https://127.0.0.1"},
-		"::1":       {"[::1]", "https://[::1]"},
+	for _, tt := range []struct{ host, header, place string }{
+		{"127.0.0.1", "127.0.0.1", "https://127.0.0.1"},
+		{"::1", "[::1]", "https://[::1]"},
 	} {
 		for _, port := range []int{443, 8443} {
-			asked := make(chan string, 6)
-			fixture, _ := serveTLS(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { asked <- r.Host + r.RequestURI }))
-			e := withBudget(&stepBudget{}, tmpl)
-			// Not every machine has ::1, so the fixture stands in for it.
-			dial, address := e.dial, net.JoinHostPort(host, strconv.Itoa(port))
-			e.dial = func(ctx context.Context, network, got string) (net.Conn, error) {
-				if got != address {
-					t.Errorf("connects to %s, want %s", got, address)
+			t.Run(tt.host+" port "+strconv.Itoa(port), func(t *testing.T) {
+				l, err := net.Listen("tcp", net.JoinHostPort(tt.host, "0"))
+				if err != nil && tt.host == "::1" {
+					t.Skipf("this system has no address ::1: %v", err)
 				}
-				return dial(ctx, network, "127.0.0.1:"+strconv.Itoa(fixture))
-			}
-			res := runOn(t, e, port, host)
-			place := want.place
-			if port != 443 {
-				place += ":" + strconv.Itoa(port)
-			}
-			var got, places, wantGot, wantPlaces []string
-			for len(asked) > 0 {
-				got = append(got, <-asked)
-			}
-			for _, f := range res.Findings {
-				places = append(places, f.Locations[0].URL)
-			}
-			slices.Sort(places)
-			for _, path := range []string{"/a", "/b", "/c", "/d", "/e", "/f"} {
-				wantGot, wantPlaces = append(wantGot, want.header+path), append(wantPlaces, place+path)
-			}
-			if !slices.Equal(got, wantGot) || !slices.Equal(places, wantPlaces) || res.Counts[engine.CountUnsupported] != 0 || res.Counts[engine.CountNotSeen] != 0 {
-				t.Errorf("%s port %d: asked %q, places %q, counts %v; want %q and %q", host, port, got, places, res.Counts, wantGot, wantPlaces)
-			}
-		}
-	}
-}
-
-// The port stands in a place only when it is not the one of HTTPS.
-func TestHostURL(t *testing.T) {
-	for _, tt := range []struct {
-		host string
-		port int
-		want string
-	}{
-		{"h.example", 443, "h.example"}, {"h.example", 80, "h.example:80"}, {"h.example", 8443, "h.example:8443"}, {"::1", 443, "[::1]"}, {"::1", 8443, "[::1]:8443"},
-	} {
-		if got := hostURL(tt.host, tt.port); got != tt.want {
-			t.Errorf("hostURL(%s, %d) = %s, want %s", tt.host, tt.port, got, tt.want)
+				if err != nil {
+					t.Fatal(err)
+				}
+				asked := make(chan string, 6)
+				serveTLSOn(t, l, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { asked <- r.Host + r.RequestURI }))
+				e := withBudget(&stepBudget{}, tmpl)
+				dial, address := e.dial, net.JoinHostPort(tt.host, strconv.Itoa(port))
+				e.dial = func(ctx context.Context, network, got string) (net.Conn, error) {
+					if got != address {
+						t.Errorf("connects to %s, want %s", got, address)
+					}
+					return dial(ctx, network, l.Addr().String()) // a test cannot listen on 443
+				}
+				res := runOn(t, e, port, tt.host)
+				place := tt.place
+				if port != 443 {
+					place += ":" + strconv.Itoa(port)
+				}
+				var got, places, wantGot, wantPlaces []string
+				for len(asked) > 0 {
+					got = append(got, <-asked)
+				}
+				for _, f := range res.Findings {
+					places = append(places, f.Locations[0].URL)
+				}
+				slices.Sort(places)
+				for _, path := range []string{"/a", "/b", "/c", "/d", "/e", "/f"} {
+					wantGot, wantPlaces = append(wantGot, tt.header+path), append(wantPlaces, place+path)
+				}
+				if !slices.Equal(got, wantGot) || !slices.Equal(places, wantPlaces) || res.Counts[engine.CountUnsupported] != 0 || res.Counts[engine.CountNotSeen] != 0 {
+					t.Errorf("asked %q, places %q, counts %v; want %q and %q", got, places, res.Counts, wantGot, wantPlaces)
+				}
+			})
 		}
 	}
 }

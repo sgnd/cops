@@ -9,20 +9,12 @@ import (
 // maxDatagram is the most one UDP datagram can hold.
 const maxDatagram = 65535
 
-// newDNSID is a random ID for a question that none of open has, so that a
-// reply names its question and nobody else can guess the ID. ok is false when
-// every ID is taken.
-func newDNSID(open map[uint16]bool) (id uint16, ok bool) {
-	if len(open) > 0xffff {
-		return 0, false
-	}
+// newDNSID is a random ID for a question, so that nobody else can guess it and
+// answer in place of the host.
+func newDNSID() uint16 {
 	var b [2]byte
-	for {
-		_, _ = rand.Read(b[:])
-		if id = binary.BigEndian.Uint16(b[:]); !open[id] {
-			return id, true
-		}
-	}
+	_, _ = rand.Read(b[:])
+	return binary.BigEndian.Uint16(b[:])
 }
 
 // dnsReplyID is the ID of a datagram that is a reply. ok is false for one that

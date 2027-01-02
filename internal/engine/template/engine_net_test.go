@@ -142,27 +142,23 @@ func dnsReply(question []byte, text string) []byte {
 	return r
 }
 
-// dnsConn is a UDP connection. When the first read comes, answer says which
-// datagrams arrive for the questions sent until then. After them the deadline
-// passes.
+// dnsConn is a UDP connection for one question. The datagrams that answer
+// gives for it arrive, and after them the deadline passes.
 type dnsConn struct {
-	net.Conn  // nil: a method that is not below is not expected
-	answer    func(questions [][]byte) [][]byte
-	questions [][]byte
-	replies   [][]byte
-	answered  bool
-	waited    bool // a read came when no datagram was left
+	net.Conn // nil: a method that is not below is not expected
+	answer   func(question []byte) [][]byte
+	question []byte
+	replies  [][]byte
+	waited   bool // a read came when no datagram was left
 }
 
 func (c *dnsConn) Write(p []byte) (int, error) {
-	c.questions = append(c.questions, bytes.Clone(p))
+	c.question = bytes.Clone(p)
+	c.replies = c.answer(c.question)
 	return len(p), nil
 }
 
 func (c *dnsConn) Read(p []byte) (int, error) {
-	if !c.answered {
-		c.answered, c.replies = true, c.answer(c.questions)
-	}
 	if len(c.replies) == 0 {
 		c.waited = true
 		return 0, os.ErrDeadlineExceeded
@@ -175,64 +171,88 @@ func (c *dnsConn) Read(p []byte) (int, error) {
 func (c *dnsConn) SetDeadline(time.Time) error { return nil }
 func (c *dnsConn) Close() error                { return nil }
 
-// runDNS runs one dns template against a host that answers with answer.
-func runDNS(t *testing.T, tmpl *Template, answer func([][]byte) [][]byte) (engine.Result, *dnsConn) {
+// askDNS runs one dns template. The first question gets the datagrams of the
+// first answer, and so on.
+func askDNS(t *testing.T, b *stepBudget, tmpl *Template, answers ...func([]byte) [][]byte) (engine.Result, []*dnsConn) {
 	t.Helper()
-	conn := &dnsConn{answer: answer}
-	e := withBudget(&stepBudget{}, tmpl)
-	e.dial = func(context.Context, string, string) (net.Conn, error) { return conn, nil }
-	return runOn(t, e, 8443, "127.0.0.1"), conn
+	var conns []*dnsConn
+	e := withBudget(b, tmpl)
+	e.dial = func(context.Context, string, string) (net.Conn, error) {
+		if b.held != 1 {
+			t.Errorf("question %d is sent with %d slots of the budget, want 1", len(conns)+1, b.held)
+		}
+		conns = append(conns, &dnsConn{answer: answers[len(conns)]})
+		return conns[len(conns)-1], nil
+	}
+	return runOn(t, e, 8443, "127.0.0.1"), conns
 }
 
-// A dns request ends when each of its names has a reply, and no sooner. Only a
-// reply with the ID of a question that is still open counts. With a name left
-// at the deadline, what was found stands, and nothing found is not seen.
-func TestDNSWaitsForOneReplyToEachName(t *testing.T) {
-	const mark = "cops-mark"
-	const names = "dns:\n  - name: [\"a.example\", \"b.example\"]\n    matchers:\n      - type: word\n        words: [\"" + mark + "\"]\n"
-	const without = names + "        negative: true\n"
-	otherID := func(q [][]byte, msg []byte) []byte {
-		msg = bytes.Clone(msg)
-		for bytes.Equal(msg[:2], q[0][:2]) || bytes.Equal(msg[:2], q[1][:2]) {
-			msg[1]++
+// says answers a question with one reply for each text.
+func says(texts ...string) func([]byte) [][]byte {
+	return func(q []byte) (msgs [][]byte) {
+		for _, text := range texts {
+			msgs = append(msgs, dnsReply(q, text))
 		}
-		return msg
+		return msgs
 	}
-	long := strings.Repeat(".", 400)
+}
+
+const (
+	dnsMark = "cops-mark"
+	twoDNS  = keysHead + "dns:\n  - name: [\"a.example\", \"b.example\"]\n    matchers:\n      - type: word\n        words: [\"" + dnsMark + "\"]\n"
+)
+
+// Each name of a dns request is a request of its own to the budget, and ends
+// with the reply to it. Only a reply with its ID counts. The matchers read all
+// replies together. Of a name with no reply, what was found stands, and
+// nothing found is not seen.
+func TestDNSAsksForEachNameAndWaitsForItsReply(t *testing.T) {
+	const without = twoDNS + "        negative: true\n"
+	silent := says()
 	for _, tt := range []struct {
 		name, tmpl        string
-		answer            func(q [][]byte) [][]byte
+		first, second     func([]byte) [][]byte
 		findings, notSeen int
-		waited            bool
+		waits             int // how many names waited for the deadline
 	}{
-		{"both, a match in the second", names, func(q [][]byte) [][]byte { return [][]byte{dnsReply(q[0], ""), dnsReply(q[1], mark)} }, 1, 0, false},
-		{"both, in another order", names, func(q [][]byte) [][]byte { return [][]byte{dnsReply(q[1], ""), dnsReply(q[0], mark)} }, 1, 0, false},
-		{"both, no match", names, func(q [][]byte) [][]byte { return [][]byte{dnsReply(q[0], ""), dnsReply(q[1], "")} }, 0, 0, false},
-		{"both, a word that is absent", without, func(q [][]byte) [][]byte { return [][]byte{dnsReply(q[0], ""), dnsReply(q[1], "")} }, 1, 0, false},
-		{"both, and long", names, func(q [][]byte) [][]byte {
-			return [][]byte{dnsReply(q[0], long), dnsReply(q[1], strings.Repeat(".", 60000)+mark)}
-		}, 1, 0, false},
-		{"a copy of the first before the second", names, func(q [][]byte) [][]byte {
-			return [][]byte{dnsReply(q[0], ""), dnsReply(q[0], ""), dnsReply(q[1], mark)}
-		}, 1, 0, false},
-		{"the first twice and no second", names, func(q [][]byte) [][]byte { return [][]byte{dnsReply(q[0], ""), dnsReply(q[0], "")} }, 0, 1, true},
-		{"no second, a match in the first", names, func(q [][]byte) [][]byte { return [][]byte{dnsReply(q[0], mark)} }, 1, 0, true},
-		{"no second, a word that is absent", without, func(q [][]byte) [][]byte { return [][]byte{dnsReply(q[0], "")} }, 0, 1, true},
-		{"none", without, func([][]byte) [][]byte { return nil }, 0, 1, true},
-		{"an unknown ID", names, func(q [][]byte) [][]byte {
-			return [][]byte{otherID(q, dnsReply(q[0], mark)), dnsReply(q[0], ""), dnsReply(q[1], "")}
-		}, 0, 0, false},
-		{"a question", names, func(q [][]byte) [][]byte {
-			return [][]byte{append(bytes.Clone(q[0]), mark...), dnsReply(q[0], ""), dnsReply(q[1], "")}
-		}, 0, 0, false},
-		{"less than a header", without, func(q [][]byte) [][]byte {
-			return [][]byte{dnsReply(q[0], "")[:11], {}, dnsReply(q[0], mark), dnsReply(q[1], "")}
-		}, 0, 0, false},
+		{"a match in the first", twoDNS, says(dnsMark), says(""), 1, 0, 0},
+		{"a match in the second", twoDNS, says(""), says(dnsMark), 1, 0, 0},
+		{"no match", twoDNS, says(""), says(""), 0, 0, 0},
+		{"a word that is absent", without, says(""), says(""), 1, 0, 0},
+		{"a word that is absent in one only", without, says(""), says(dnsMark), 0, 0, 0},
+		{"long replies", twoDNS, says(strings.Repeat(".", 400)), says(strings.Repeat(".", 60000) + dnsMark), 1, 0, 0},
+		{"a second reply is not waited for", twoDNS, says("", dnsMark), says(""), 0, 0, 0},
+		{"no second, a match in the first", twoDNS, says(dnsMark), silent, 1, 0, 1},
+		{"no second, no match", twoDNS, says(""), silent, 0, 1, 1},
+		{"no second, a word that is absent", without, says(""), silent, 0, 1, 1},
+		{"no first, a match in the second", twoDNS, silent, says(dnsMark), 1, 0, 1},
+		{"none", without, silent, silent, 0, 2, 2},
+		{"another ID", twoDNS, func(q []byte) [][]byte {
+			other := dnsReply(q, dnsMark)
+			other[1]++
+			return [][]byte{other, dnsReply(q, "")}
+		}, says(""), 0, 0, 0},
+		{"a question", twoDNS, func(q []byte) [][]byte {
+			return [][]byte{append(bytes.Clone(q), dnsMark...), dnsReply(q, "")}
+		}, says(""), 0, 0, 0},
+		{"less than a header", without, func(q []byte) [][]byte {
+			return [][]byte{dnsReply(q, "")[:11], {}, dnsReply(q, dnsMark)}
+		}, says(""), 0, 0, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			res, conn := runDNS(t, mustParse(t, keysHead+tt.tmpl), tt.answer)
-			if len(res.Findings) != tt.findings || res.Counts[engine.CountNotSeen] != tt.notSeen || res.Counts[engine.CountRequests] != 1 || conn.waited != tt.waited {
-				t.Errorf("%d findings, counts %v, waited %v; want %d, not seen %d and %v", len(res.Findings), res.Counts, conn.waited, tt.findings, tt.notSeen, tt.waited)
+			b := &stepBudget{}
+			res, conns := askDNS(t, b, mustParse(t, tt.tmpl), tt.first, tt.second)
+			waits := 0
+			for _, c := range conns {
+				if c.waited {
+					waits++
+				}
+			}
+			if len(res.Findings) != tt.findings || res.Counts[engine.CountNotSeen] != tt.notSeen || waits != tt.waits {
+				t.Errorf("%d findings, counts %v, %d waits; want %d, not seen %d and %d", len(res.Findings), res.Counts, waits, tt.findings, tt.notSeen, tt.waits)
+			}
+			if res.Stopped != "" || res.Counts[engine.CountRequests] != 2 || len(conns) != 2 || b.asked != 2 || b.held != 0 {
+				t.Errorf("stopped %q, counts %v, %d questions, the budget was asked %d times and misses %d slots; want 2 requests", res.Stopped, res.Counts, len(conns), b.asked, b.held)
 			}
 			if tt.findings == 1 && len(res.Findings) == 1 {
 				wantPlace(t, res.Findings[0], "https://127.0.0.1:8443")
@@ -241,18 +261,54 @@ func TestDNSWaitsForOneReplyToEachName(t *testing.T) {
 	}
 }
 
-// A name that makes no question is not seen, and the other names are still
-// asked for. The parser refuses such a name where it can tell.
+// A limit stops a dns request between two names. The run names it, keeps a
+// match, and takes nothing else for an answer.
+func TestDNSStopsAtALimit(t *testing.T) {
+	for _, tt := range []struct {
+		name, tmpl, reply string
+		findings          int
+	}{
+		{"a match before it", twoDNS, dnsMark, 1},
+		{"no match before it", twoDNS, "", 0},
+		{"a word that is absent", twoDNS + "        negative: true\n", "", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := &stepBudget{refuse: 2}
+			res, conns := askDNS(t, b, mustParse(t, tt.tmpl), says(tt.reply))
+			if len(res.Findings) != tt.findings || res.Stopped != engine.StopTarget || res.Counts[engine.CountRequests] != 1 || res.Counts[engine.CountNotSeen] != 0 || len(conns) != 1 || b.asked != 2 {
+				t.Errorf("%d findings, stopped %q, counts %v, %d questions, asked the budget %d times; want %d findings, %q and one question", len(res.Findings), res.Stopped, res.Counts, len(conns), b.asked, tt.findings, engine.StopTarget)
+			}
+		})
+	}
+}
+
+// A run that is canceled asks for no further name.
+func TestDNSStopsWhenTheRunIsCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b := &stepBudget{done: cancel}
+	e := withBudget(b, mustParse(t, twoDNS))
+	e.dial = func(context.Context, string, string) (net.Conn, error) { return &dnsConn{answer: says("")}, nil }
+	res, err := e.Run(ctx, engine.Target{Root: "127.0.0.1", Kinds: allKinds})
+	if err != nil || res.Stopped != engine.StopCanceled || b.asked != 1 {
+		t.Errorf("stopped %q, %v, asked the budget %d times; want %q and once", res.Stopped, err, b.asked, engine.StopCanceled)
+	}
+}
+
+// A name that makes no question is counted as unsupported and takes no slot,
+// and the other names are still asked for. The parser refuses such a name
+// where it can tell.
 func TestDNSNameThatMakesNoQuestion(t *testing.T) {
-	tmpl := &Template{ID: "k", DNS: []NetRequest{{Inputs: []string{"a..example", "{{Host}}.example"}, Matchers: []Matcher{{Type: "word", Words: []string{"mark"}}}}}}
-	for text, want := range map[string][2]int{"mark": {1, 0}, "": {0, 1}} {
-		res, conn := runDNS(t, tmpl, func(q [][]byte) [][]byte { return [][]byte{dnsReply(q[0], text)} })
-		const question = "\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03127\x010\x010\x011\x07example\x00\x00\x01\x00\x01"
-		if len(conn.questions) != 1 || string(conn.questions[0][2:]) != question {
-			t.Errorf("questions = %q, want one, with %q after its ID", conn.questions, question)
+	const question = "\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03127\x010\x010\x011\x07example\x00\x00\x01\x00\x01"
+	for _, bad := range []string{"a..example", "{{nope}}.example"} {
+		tmpl := &Template{ID: "k", DNS: []NetRequest{{Inputs: []string{bad, "{{Host}}.example"}, Matchers: []Matcher{{Type: "word", Words: []string{"mark"}, Negative: true}}}}}
+		b := &stepBudget{}
+		res, conns := askDNS(t, b, tmpl, says(""))
+		if len(conns) != 1 || string(conns[0].question[2:]) != question || b.asked != 1 {
+			t.Fatalf("%s: %d questions, asked the budget %d times; want one of each, for the second name", bad, len(conns), b.asked)
 		}
-		if len(res.Findings) != want[0] || res.Counts[engine.CountNotSeen] != want[1] || conn.waited {
-			t.Errorf("reply with %q: %d findings, counts %v, waited %v; want %d, not seen %d and no wait", text, len(res.Findings), res.Counts, conn.waited, want[0], want[1])
+		if len(res.Findings) != 0 || res.Counts[engine.CountUnsupported] != 1 || res.Counts[engine.CountNotSeen] != 0 || res.Counts[engine.CountRequests] != 1 {
+			t.Errorf("%s: %d findings, counts %v; want none, one unsupported and one request", bad, len(res.Findings), res.Counts)
 		}
 	}
 }
@@ -260,39 +316,26 @@ func TestDNSNameThatMakesNoQuestion(t *testing.T) {
 // The matchers see zero in place of the ID, so that a random one is no match.
 func TestDNSMatchersDoNotSeeTheID(t *testing.T) {
 	tmpl := mustParse(t, keysDNS+"    matchers:\n      - type: binary\n        binary: [\"0000810000010000\"]\n")
-	if res, _ := runDNS(t, tmpl, func(q [][]byte) [][]byte { return [][]byte{dnsReply(q[0], "")} }); len(res.Findings) != 1 {
+	if res, _ := askDNS(t, &stepBudget{}, tmpl, says("")); len(res.Findings) != 1 {
 		t.Errorf("%d findings, counts %v; want 1", len(res.Findings), res.Counts)
 	}
 }
 
-// No two open questions have the same ID, and one ID does not tell the next.
-// 2000 random IDs of 65536 would hold about thirty pairs.
+// One ID does not tell the next. 2000 random IDs of 65536 hold about thirty
+// that came before.
 func TestDNSIDs(t *testing.T) {
-	open := map[uint16]bool{}
+	seen := map[uint16]bool{}
 	var last uint16
 	next := 0
 	for range 2000 {
-		id, ok := newDNSID(open)
-		if !ok || open[id] {
-			t.Fatalf("newDNSID = %d, %v with %d open; want a new one", id, ok, len(open))
-		}
+		id := newDNSID()
 		if id-last == 1 {
 			next++
 		}
-		open[id], last = true, id
+		seen[id], last = true, id
 	}
-	if next > 20 {
-		t.Errorf("%d of 2000 IDs follow the one before", next)
-	}
-	for id := range 1 << 16 {
-		open[uint16(id)] = true
-	}
-	if id, ok := newDNSID(open); ok {
-		t.Errorf("newDNSID = %d with every ID taken", id)
-	}
-	delete(open, 7)
-	if id, ok := newDNSID(open); !ok || id != 7 {
-		t.Errorf("newDNSID = %d, %v; want 7, the last one", id, ok)
+	if len(seen) < 1850 || next > 20 {
+		t.Errorf("of 2000 IDs %d differ and %d follow the one before", len(seen), next)
 	}
 }
 

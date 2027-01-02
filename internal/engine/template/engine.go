@@ -17,6 +17,7 @@ import (
 	"github.com/sgnd/cops/internal/egress"
 	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/engine/reply"
+	"github.com/sgnd/cops/internal/engine/weburl"
 	"github.com/sgnd/cops/internal/finding"
 	"github.com/sgnd/cops/internal/ratebudget"
 )
@@ -240,7 +241,7 @@ func (r *run) runTemplate(t *Template) error {
 	}
 	if slices.Contains(r.kinds, finding.KindService) {
 		for i := range t.TCP {
-			if err := r.runNet(t, "tcp", finding.KindService, &t.TCP[i], v); err != nil {
+			if err := r.runTCP(t, &t.TCP[i], v); err != nil {
 				return err
 			}
 		}
@@ -254,7 +255,7 @@ func (r *run) runTemplate(t *Template) error {
 	}
 	if slices.Contains(r.kinds, finding.KindService) {
 		for i := range t.DNS {
-			if err := r.runNet(t, "dns", finding.KindService, &t.DNS[i], v); err != nil {
+			if err := r.runDNS(t, &t.DNS[i], v); err != nil {
 				return err
 			}
 		}
@@ -340,7 +341,7 @@ func (r *run) runHTTP(t *Template, req *HTTPRequest, v vars) error {
 				r.counts[engine.CountNotSeen]++
 			}
 		case yes:
-			r.record(t, finding.KindWeb, req.Matchers, req.Extractors, resp, r.scheme+"://"+hostURL(host, r.port)+path, path)
+			r.record(t, finding.KindWeb, req.Matchers, req.Extractors, resp, r.scheme+"://"+weburl.HostPort(host, r.port)+path, path)
 			if req.StopAtFirstMatch {
 				return nil
 			}
@@ -380,7 +381,7 @@ func (r *run) sendHTTP(ctx context.Context, req *HTTPRequest, path, host string,
 	if err := conn.HandshakeContext(ctx); err != nil {
 		return response{}, false
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, req.Method, r.scheme+"://"+urlHost(host)+path, nil)
+	httpReq, err := http.NewRequestWithContext(ctx, req.Method, r.scheme+"://"+weburl.Host(host)+path, nil)
 	if err != nil {
 		return response{}, false
 	}
@@ -404,10 +405,9 @@ func (r *run) sendHTTP(ctx context.Context, req *HTTPRequest, path, host string,
 	return response{Status: resp.StatusCode, Header: []byte(hdr.String()), Body: body, Cut: cut}, true
 }
 
-// runNet sends a tcp or dns request's inputs over one guarded connection and
-// matches the reply. When a name got no reply and nothing matched, what was
-// asked is not known, so the request counts as not seen.
-func (r *run) runNet(t *Template, network string, kind finding.Kind, req *NetRequest, v vars) error {
+// runTCP sends the inputs of a tcp request over one guarded connection and
+// matches the reply. It is one request, however many inputs it has.
+func (r *run) runTCP(t *Template, req *NetRequest, v vars) error {
 	if r.stopped != "" || r.ctx.Err() != nil {
 		return nil
 	}
@@ -415,22 +415,15 @@ func (r *run) runNet(t *Template, network string, kind finding.Kind, req *NetReq
 	if !ok {
 		return nil
 	}
-	send := r.sendTCP
-	if network == "dns" {
-		send = r.sendDNS
-	}
-	resp, reached := send(reqCtx, req, v)
+	resp, reached := r.sendTCP(reqCtx, req, v)
 	release()
 	r.counts[engine.CountRequests]++
 	if !reached {
 		r.counts[engine.CountNotSeen]++
 		return nil
 	}
-	switch judge(req.MatchersCondition, req.Matchers, resp) {
-	case unsure:
-		r.counts[engine.CountNotSeen]++
-	case yes:
-		r.record(t, kind, req.Matchers, req.Extractors, resp, r.scheme+"://"+hostURL(r.host, r.port), network)
+	if matches(req.MatchersCondition, req.Matchers, resp) {
+		r.record(t, finding.KindService, req.Matchers, req.Extractors, resp, r.scheme+"://"+weburl.HostPort(r.host, r.port), "tcp")
 	}
 	return nil
 }
@@ -462,54 +455,80 @@ func (r *run) sendTCP(ctx context.Context, req *NetRequest, v vars) (response, b
 	return response{Body: buf}, true
 }
 
-// sendDNS dials the resolved address over udp through the guard, asks for
-// every name and reads until each question has its reply, or to the deadline.
-// A datagram that answers no open question, such as a second copy of a reply,
-// counts for nothing. When a question has no reply, the body is Broken.
-func (r *run) sendDNS(ctx context.Context, req *NetRequest, v vars) (response, bool) {
+// runDNS asks for the names of a dns request, one after the other, and matches
+// their replies together. Each question is a request of its own to the budget,
+// as each path of an http request is. When a name got no reply, the body is
+// Broken: a match stands, and without one the name counts as not seen.
+func (r *run) runDNS(t *Template, req *NetRequest, v vars) error {
+	resp := response{Cut: reply.Whole}
+	silent := 0 // the questions with no reply
+	for _, in := range req.Inputs {
+		if r.stopped != "" || r.ctx.Err() != nil {
+			resp.Cut = reply.Broken
+			break
+		}
+		name, ok := interpolate(in, v)
+		id := newDNSID()
+		query := dnsQuery(id, name)
+		if !ok || query == nil {
+			r.counts[engine.CountUnsupported]++
+			resp.Cut = reply.Broken
+			continue
+		}
+		reqCtx, release, ok := r.acquire()
+		if !ok {
+			resp.Cut = reply.Broken
+			break
+		}
+		msg, reached := r.sendDNS(reqCtx, id, query)
+		release()
+		r.counts[engine.CountRequests]++
+		if !reached {
+			silent++
+			resp.Cut = reply.Broken
+			continue
+		}
+		resp.Body = append(resp.Body, msg...)
+	}
+	said := unsure
+	if len(resp.Body) > 0 {
+		said = judge(req.MatchersCondition, req.Matchers, resp)
+	}
+	switch said {
+	case unsure:
+		r.counts[engine.CountNotSeen] += silent
+	case yes:
+		r.record(t, finding.KindService, req.Matchers, req.Extractors, resp, r.scheme+"://"+weburl.HostPort(r.host, r.port), "dns")
+	}
+	return nil
+}
+
+// sendDNS dials the resolved address over udp through the guard, sends one
+// question and reads until its reply comes, or to the deadline. A datagram
+// that is no reply to it counts for nothing.
+func (r *run) sendDNS(ctx context.Context, id uint16, query []byte) ([]byte, bool) {
 	conn, err := r.guard(ctx, "udp", net.JoinHostPort(r.addr.String(), strconv.Itoa(r.dnsPort)))
 	if err != nil {
-		return response{}, false
+		return nil, false
 	}
 	defer conn.Close()
 	if dl, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
 	}
-	resp := response{Cut: reply.Whole}
-	open := map[uint16]bool{} // the questions with no reply yet
-	for _, name := range req.Inputs {
-		if iv, ok := interpolate(name, v); ok {
-			name = iv
-		}
-		id, ok := newDNSID(open)
-		query := dnsQuery(id, name)
-		if !ok || query == nil {
-			resp.Cut = reply.Broken // this name cannot be asked for
-			continue
-		}
-		if _, err := conn.Write(query); err != nil {
-			return response{}, false
-		}
-		open[id] = true
+	if _, err := conn.Write(query); err != nil {
+		return nil, false
 	}
 	buf := make([]byte, maxDatagram) // a smaller one would cut a reply without a word
-	for len(open) > 0 && len(resp.Body) < MaxResponse {
+	for {
 		n, err := conn.Read(buf)
 		if err != nil {
-			break
+			return nil, false
 		}
-		id, ok := dnsReplyID(buf[:n])
-		if !ok || !open[id] {
-			continue
+		if got, ok := dnsReplyID(buf[:n]); ok && got == id {
+			buf[0], buf[1] = 0, 0 // the ID is random: no matcher may hit it by chance
+			return buf[:n], true
 		}
-		delete(open, id)
-		buf[0], buf[1] = 0, 0 // the ID is random: no matcher may hit it by chance
-		resp.Body = append(resp.Body, buf[:n]...)
 	}
-	if len(open) > 0 {
-		resp.Cut = reply.Broken
-	}
-	return resp, len(resp.Body) > 0
 }
 
 // runSSL does the TLS handshake through the guard and matches against the
@@ -530,7 +549,7 @@ func (r *run) runSSL(t *Template, req *SSLRequest, v vars) error {
 		return nil
 	}
 	if matches(req.MatchersCondition, req.Matchers, resp) {
-		r.record(t, finding.KindTLS, req.Matchers, req.Extractors, resp, r.scheme+"://"+hostURL(r.host, r.port), "ssl")
+		r.record(t, finding.KindTLS, req.Matchers, req.Extractors, resp, r.scheme+"://"+weburl.HostPort(r.host, r.port), "ssl")
 	}
 	return nil
 }
@@ -627,28 +646,11 @@ func requestPath(urlStr, host, scheme string, port int) (path, named string, ok 
 		path = s[slash:]
 	}
 	h := strings.TrimSuffix(hostport, ":"+strconv.Itoa(port))
-	for _, own := range []string{host, urlHost(host)} {
+	for _, own := range []string{host, weburl.Host(host)} {
 		// The whole text first: an IPv6 address can end as the port does.
 		if strings.EqualFold(hostport, own) || strings.EqualFold(h, own) {
 			return path, host, true
 		}
 	}
 	return "", "", false
-}
-
-// urlHost is the host as it stands in a URL: an IPv6 address in brackets.
-func urlHost(host string) string {
-	if strings.Contains(host, ":") {
-		return "[" + host + "]"
-	}
-	return host
-}
-
-// hostURL is the host for a location, with the port only when it is not the
-// default HTTPS port.
-func hostURL(host string, port int) string {
-	if port == httpsPort {
-		return urlHost(host)
-	}
-	return net.JoinHostPort(host, strconv.Itoa(port))
 }

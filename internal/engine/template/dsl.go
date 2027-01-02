@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/sgnd/cops/internal/engine/weburl"
 )
 
 // vars are the values a template refers to with {{...}}. They are set once
@@ -24,7 +26,7 @@ type vars map[string]string
 // and the rest only shape the request line, never where the packet goes. An
 // IPv6 address has brackets where a port may follow it, and none in {{Host}}.
 func baseVars(scheme, host string, port int) vars {
-	hostport := urlHost(host)
+	hostport := weburl.Host(host)
 	if !(scheme == "https" && port == 443) && !(scheme == "http" && port == 80) {
 		hostport = fmt.Sprintf("%s:%d", hostport, port)
 	}
