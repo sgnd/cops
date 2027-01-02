@@ -119,7 +119,7 @@
 // package.json with no npm lockfile in its folder or a folder above it, each
 // Cargo.toml that no Cargo.lock covers (as above),
 // each composer.json with no composer.lock beside it, and each virtual
-// environment with no requirements file in it, beside it or above it
+// environment that no requirements file speaks for (copies.speaksFor)
 // are counted as unsupported. When no lockfile was read and some are
 // unsupported, the engine fails: zero findings there would look clean. A
 // requirements file that is not UTF-8 is counted as unsupported too.

@@ -485,7 +485,7 @@ func unsupportedNote(n int, files []string, root string) string {
 		s += "; a crate with a .cargo-checksum.json beside its Cargo.toml was written by cargo vendor, and no Cargo.lock in a folder above it gives that version: put the vendor folder below the folder that holds the Cargo.lock and run cargo vendor again, or remove the vendor folder when no project uses it"
 	}
 	if env {
-		s += "; the packages in a Python virtual environment are checked through a requirements file in it, beside it or in a folder above it: write one with pip freeze > requirements.txt in that environment, and check again"
+		s += "; the packages in a Python virtual environment are checked through a requirements file of the project, in the folder of the environment or above it, or anywhere below the folder that holds it: write one with pip freeze > requirements.txt in that environment, and check again"
 	}
 	if lockless {
 		s += "; a package.json, a composer.json or a node_modules folder needs the lockfile of its package manager beside it"

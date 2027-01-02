@@ -31,7 +31,7 @@ type copies struct {
 
 	isEnv    map[string]bool   // by folder: whether it is a virtual environment
 	envs     map[string]string // the environments of which a folder was passed over, and the name each has in a report
-	required map[string]bool   // the folders whose environments a requirements file speaks for
+	required map[string]bool   // the folders with a requirements file
 }
 
 func newCopies(sib *siblings, root string) *copies {
@@ -66,9 +66,8 @@ func (c *copies) folder(p, rel string) bool {
 	return true
 }
 
-// requirements keeps that there is a requirements file at rel: it speaks for
-// the environments in its folder and below. One in a folder named requirements
-// speaks for the folder that holds that one.
+// requirements keeps that there is a requirements file at rel (speaksFor). One
+// in a folder named requirements stands for the folder that holds that one.
 func (c *copies) requirements(rel string) {
 	dir := path.Dir(rel)
 	for d := dir; d != "."; d = path.Dir(d) {
@@ -79,15 +78,15 @@ func (c *copies) requirements(rel string) {
 	c.required[dir] = true
 }
 
-// count adds to sum and m what was passed over. An environment without a
-// requirements file beside it, in it or above it holds packages that nothing
+// count adds to sum and m what was passed over, when the walk is done. An
+// environment that no requirements file speaks for holds packages that nothing
 // gives, and counts as unsupported, as a node_modules folder does.
 func (c *copies) count(sum *Summary, m *met) {
 	m.copies = c.passed
 	for _, env := range sortedKeys(c.envs) {
-		given := c.required["."]
-		for d := env; d != "." && !given; d = path.Dir(d) {
-			given = c.required[d]
+		given := false
+		for dir := range c.required {
+			given = given || c.speaksFor(dir, env)
 		}
 		if given {
 			m.envs = append(m.envs, c.envs[env])
@@ -97,6 +96,26 @@ func (c *copies) count(sum *Summary, m *met) {
 		}
 	}
 	sum.Installed += len(m.copies) + len(m.envs)
+}
+
+// speaksFor says whether a requirements file in dir may give the packages of
+// the environment env: it is in the folder of the environment or above it, or
+// anywhere below the folder that holds the environment, but not inside an
+// environment there. A project often has its environment at the top and its
+// requirements file further down.
+func (c *copies) speaksFor(dir, env string) bool {
+	if pathUnder(env, dir) {
+		return true
+	}
+	if !pathUnder(dir, path.Dir(env)) {
+		return false
+	}
+	for d := dir; d != path.Dir(env) && d != "."; d = path.Dir(d) {
+		if c.environment(d) {
+			return false
+		}
+	}
+	return env != "." // what is below a scan root that is one is inside it
 }
 
 // envOf is the folder that is a virtual environment when rel is one of those
