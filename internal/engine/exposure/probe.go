@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sgnd/cops/internal/egress"
+	"github.com/sgnd/cops/internal/engine/weburl"
 	"github.com/sgnd/cops/internal/finding"
 )
 
@@ -222,7 +223,7 @@ func holds(values []string, s string) bool {
 // HTTP and none at all are possible signs that the port speaks TLS.
 func askHTTP(path string, matches ...match) func(net.Conn, string) (state, service) {
 	return func(c net.Conn, host string) (state, service) {
-		req, err := http.NewRequest(http.MethodGet, "http://"+bracket(host)+path, nil)
+		req, err := http.NewRequest(http.MethodGet, "http://"+weburl.Host(host)+path, nil)
 		if err != nil {
 			return unknown, service{}
 		}
@@ -367,12 +368,4 @@ func readSome(r io.Reader, n int) []byte {
 	b := make([]byte, max(n, 0))
 	got, _ := io.ReadFull(r, b) // a short answer is judged by its length
 	return b[:got]
-}
-
-// bracket writes an IPv6 address the way a URL wants it.
-func bracket(host string) string {
-	if a, err := netip.ParseAddr(host); err == nil && a.Is6() {
-		return "[" + a.WithZone("").String() + "]"
-	}
-	return host
 }

@@ -751,17 +751,41 @@ func TestAnAnswerToNoRequestIsNone(t *testing.T) {
 	}
 }
 
-// The port stands in a URL only when it is not the one of HTTPS.
-func TestHostURL(t *testing.T) {
-	for _, tt := range []struct {
-		host string
-		port int
-		want string
-	}{
-		{"h.example", 443, "h.example"}, {"h.example", 80, "h.example:80"}, {"h.example", 8443, "h.example:8443"}, {"::1", 8443, "[::1]:8443"},
-	} {
-		if got := hostURL(tt.host, tt.port); got != tt.want {
-			t.Errorf("hostURL(%s, %d) = %s, want %s", tt.host, tt.port, got, tt.want)
+// An IPv6 address gets the same requests as any other, and a finding names it
+// as a URL does.
+func TestAnIPv6AddressIsProbed(t *testing.T) {
+	l, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Skipf("this system has no address ::1: %v", err)
+	}
+	var mu sync.Mutex
+	var hosts []string
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hosts = append(hosts, r.Host)
+		mu.Unlock()
+		reflectHandler(w, r)
+	}))
+	_ = srv.Listener.Close()
+	srv.Listener = l
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	c := checkerWith(context.Background(), "::1", func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address != "[::1]:443" {
+			t.Errorf("connects to %s, want [::1]:443", address)
 		}
+		return egress.Dialer(5*time.Second)(ctx, network, l.Addr().String()) // a test cannot listen on 443
+	})
+	c.addr, c.budget = netip.MustParseAddr("::1"), newTestBudget(100)
+	if err := c.run(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(c.findings) != 1 || c.findings[0].Rule != "web-xss-reflected" || c.findings[0].Locations[0].URL != "https://[::1]" {
+		t.Errorf("findings = %+v, want the reflection at https://[::1]", c.findings)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := slices.Repeat([]string{"[::1]"}, len(probeParams)+1); !slices.Equal(hosts, want) {
+		t.Errorf("hosts = %q, want %q", hosts, want)
 	}
 }

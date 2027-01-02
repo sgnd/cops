@@ -51,6 +51,7 @@ import (
 	"github.com/sgnd/cops/internal/egress"
 	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/engine/reply"
+	"github.com/sgnd/cops/internal/engine/weburl"
 	"github.com/sgnd/cops/internal/finding"
 )
 
@@ -210,7 +211,7 @@ func (c *checker) run() error {
 // scoped literal address (dialAddr), never by resolving this URL, so the
 // egress guard always sees a literal it can check.
 func (c *checker) url(path, query string) string {
-	u := "https://" + hostURL(c.host, c.port) + path
+	u := "https://" + weburl.HostPort(c.host, c.port) + path
 	if query != "" {
 		u += "?" + query
 	}
@@ -306,7 +307,7 @@ type response struct {
 // finding is raised by this deterministic check; nothing the target returned
 // is put in its text.
 func (c *checker) add(rule, title, fix string, sev finding.Severity, cwe, owasp string) error {
-	loc := "https://" + hostURL(c.host, c.port)
+	loc := "https://" + weburl.HostPort(c.host, c.port)
 	id, err := finding.ID(finding.KindWeb, rule, c.host, "")
 	if err != nil {
 		return err
@@ -318,11 +319,4 @@ func (c *checker) add(rule, title, fix string, sev finding.Severity, cwe, owasp 
 		Title:     title, Fix: fix, Reachable: finding.ReachableYes, Status: finding.StatusNew,
 	})
 	return nil
-}
-
-func hostURL(host string, port int) string {
-	if port == httpsPort {
-		return host
-	}
-	return net.JoinHostPort(host, strconv.Itoa(port))
 }
