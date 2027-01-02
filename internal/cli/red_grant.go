@@ -55,7 +55,7 @@ func runRedGrantAdd(c call) (Result, *out.Error) {
 	}
 	host, _, ok := parseHost(target)
 	if !ok {
-		return Result{}, out.Usage("the target is not one host name or address; give it without a scheme, a port, a path or a range")
+		return Result{}, notAHost(target)
 	}
 	if !c.confirm(host, grantAddQuestion(host)) {
 		return Result{}, out.NeedsPerson("not confirmed, so nothing was saved")
@@ -154,7 +154,7 @@ func runRedGrantRemove(c call) (Result, *out.Error) {
 	}
 	host, _, ok := parseHost(target)
 	if !ok {
-		return Result{}, out.Usage("the target is not one host name or address; give it without a scheme, a port, a path or a range")
+		return Result{}, notAHost(target)
 	}
 	dir, herr := homeDir()
 	if herr != nil {
@@ -179,10 +179,10 @@ func runRedGrantRemove(c call) (Result, *out.Error) {
 	if err != nil {
 		return Result{}, homeErr(err)
 	}
-	if !removed {
+	if removed == 0 {
 		return Result{}, out.Errf(out.ExitNotFound, "NOT_FOUND", "run cops red grant list to see the saved permissions", "there is no saved permission for %s", host)
 	}
-	return Result{Data: map[string]any{"removed": host}, Text: "removed the saved permission for " + host + "\n"}, nil
+	return Result{Data: map[string]any{"removed": host}, Text: fmt.Sprintf("removed %s for %s\n", savedPermissions(removed), host)}, nil
 }
 
 // homeDir is cops's folder, or the HOME error.
@@ -284,13 +284,17 @@ func grantAddQuestion(host string) string {
 }
 
 // grantRemoveQuestion is what cops asks before it deletes a saved permission.
-// A file edited by hand may have more than one entry for host.
 func grantRemoveQuestion(host string, entries int) string {
-	what := "the saved permission"
-	if entries > 1 {
-		what = fmt.Sprintf("%d saved permissions", entries)
+	return fmt.Sprintf("cops will delete %s for %s: later red checks of this host will ask again.", savedPermissions(entries), host)
+}
+
+// savedPermissions names the n entries of one host. A file edited by hand may
+// have more than one.
+func savedPermissions(n int) string {
+	if n > 1 {
+		return fmt.Sprintf("%d saved permissions", n)
 	}
-	return fmt.Sprintf("cops will delete %s for %s: later red checks of this host will ask again.", what, host)
+	return "the saved permission"
 }
 
 func addText(g grant.Grant) string {

@@ -46,7 +46,7 @@ func runRedDiscover(c call) (Result, *out.Error) {
 	}
 	host, own, ok := parseHost(target)
 	if !ok {
-		return Result{}, out.Usage("the target is not one host name or address; give it without a scheme, a port, a path or a range")
+		return Result{}, notAHost(target)
 	}
 	if own {
 		return runCheck(TeamRed, host, false, f, kinds, leftOut, discoverComingSoon, nil,

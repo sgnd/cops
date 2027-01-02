@@ -213,8 +213,8 @@ func (e *EntryError) Error() string {
 func (e *EntryError) Unwrap() error { return e.Err }
 
 // For returns the grant for target, if there is one. An entry that Validate
-// refuses is an [*EntryError], never a grant. List and Remove still read such
-// an entry, so a person can see it and take it away.
+// refuses is an [*EntryError], never a grant. List and RemoveFunc still read
+// such an entry, so a person can see it and take it away.
 func (s *Store) For(target string) (Grant, bool, error) {
 	gs, err := s.load()
 	if err != nil {
@@ -249,15 +249,10 @@ func (s *Store) Put(g Grant) error {
 	})
 }
 
-// Remove deletes the grant for target. ok is false when there was none.
-func (s *Store) Remove(target string) (ok bool, err error) {
-	return s.RemoveFunc(func(t string) bool { return t == target })
-}
-
 // RemoveFunc deletes every grant whose target, as it is in the file, match
-// takes. ok is false when there was none. The whole read-modify-write runs under the store lock, so a revoke is never
-// lost to a write that overlaps it.
-func (s *Store) RemoveFunc(match func(target string) bool) (ok bool, err error) {
+// takes, and returns how many there were. The whole read-modify-write runs
+// under the store lock, so a revoke is never lost to a write that overlaps it.
+func (s *Store) RemoveFunc(match func(target string) bool) (removed int, err error) {
 	err = s.locked(func() error {
 		gs, e := s.load()
 		if e != nil {
@@ -266,20 +261,20 @@ func (s *Store) RemoveFunc(match func(target string) bool) (ok bool, err error) 
 		kept := make([]Grant, 0, len(gs))
 		for _, g := range gs {
 			if match(g.Target) {
-				ok = true
+				removed++
 				continue
 			}
 			kept = append(kept, g)
 		}
-		if !ok {
+		if removed == 0 {
 			return nil
 		}
 		return s.write(kept)
 	})
 	if err != nil {
-		return false, err
+		return 0, err
 	}
-	return ok, nil
+	return removed, nil
 }
 
 // load reads the grants file. A file other users can read, one that is not a
