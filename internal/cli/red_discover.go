@@ -65,7 +65,7 @@ func runRedDiscover(c call) (Result, *out.Error) {
 		}
 		prefixes, err := g.Prefixes()
 		if err != nil {
-			return Result{}, out.NeedsPerson("the saved permission for %s allows no address; a person must set its scope again", host)
+			return Result{}, noAddress(host)
 		}
 		return runCheck(TeamRed, host, false, f, kinds, leftOut, discoverComingSoon, []string{grantNote(host, g)},
 			newSurface(surface.Config{Allow: prefixes}))

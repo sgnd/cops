@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/sgnd/cops/internal/finding"
+	"github.com/sgnd/cops/internal/openfile"
 )
 
 // The scan's errors. They are fixed text: no path, no content.
@@ -32,6 +33,10 @@ var (
 	errUnsupported   = errors.New("dependency engine: no lockfile was read, and the scan root has manifests or lockfiles the engine does not read")
 	errSkipped       = errors.New("dependency engine: no lockfile was read, and lockfiles were skipped for their size or as links")
 	errPackEcosystem = errors.New("dependency engine: the advisory data pack has no advisory for the ecosystem of a lockfile that was read")
+
+	// ErrPackMixed is for a file of the advisories of one ecosystem of which
+	// fewer than half of the entries name it.
+	ErrPackMixed = errors.New("dependency engine: fewer than half of the entries of an advisory file name its ecosystem")
 )
 
 // lockfileNames are the files the walk reads by their name, and the ecosystem
@@ -173,7 +178,7 @@ func (e *Engine) scan(ctx context.Context, root string) (_ []finding.Finding, _ 
 	if sum.Files == 0 {
 		return nil, sum, "", nil // no package to look up
 	}
-	p, err := e.load(ctx, pkgs, &sum)
+	p, err := e.load(ctx, pkgs, met.goMods, &sum)
 	if err != nil {
 		return nil, Summary{}, "", err
 	}
@@ -187,56 +192,99 @@ func (e *Engine) scan(ctx context.Context, root string) (_ []finding.Finding, _ 
 		if err := ctx.Err(); err != nil {
 			return nil, Summary{}, "", err
 		}
-		if err := p.match(pkg, &set); err != nil {
+		match := p.match
+		switch {
+		case pkg.Ecosystem == ecosystemGo && pkg.Name == goStdlib:
+			match = p.matchGo // for both packages of Go itself
+		case pkg.Ecosystem == ecosystemGo && pkg.Name == goToolchain:
+			continue
+		}
+		if err := match(pkg, &set); err != nil {
 			return nil, Summary{}, "", err
 		}
 	}
+	sum.Unreadable += len(p.unclear)
+	sum.NoEnd = len(p.endless)
 	return set.List(), sum, "", nil
 }
 
 // hit is an advisory that covers a package, and the version that fixes it.
 type hit struct {
-	a   *advisory
-	fix string
+	a     *advisory
+	fix   string
+	below bool // only an entry about a package of the module covers it
 }
 
 // match adds a finding for each advisory that covers pkg.
 func (p *pack) match(pkg Package, set *finding.Set) error {
-	v, err := parseVersionIn(pkg.Ecosystem, pkg.Version)
+	hits, err := p.hits(pkg)
 	if err != nil {
-		return errRead // the readers have checked it; this does not happen
-	}
-	var hits []hit
-	for _, a := range p.index[key(pkg.Ecosystem, pkg.Name)] {
-		h := hit{a: a}
-		covers := false
-		for _, af := range a.affected {
-			if af.ecosystem != pkg.Ecosystem || af.name != pkg.Name {
-				continue
-			}
-			in, f := af.affects(v)
-			covers = covers || in
-			if in && f != "" && (h.fix == "" || compareVersion(mustParseIn(pkg.Ecosystem, f), mustParseIn(pkg.Ecosystem, h.fix)) < 0) {
-				h.fix = f
-			}
-		}
-		if covers {
-			hits = append(hits, h)
-		}
+		return err
 	}
 	for _, h := range hits {
-		if slices.ContainsFunc(hits, func(o hit) bool { return told(h.a, o.a) }) {
-			continue
-		}
 		f, err := p.newFinding(pkg, h.a, h.fix)
 		if err != nil {
 			return err
+		}
+		if h.below {
+			f.Confidence = finding.ConfidenceMedium
 		}
 		if err := set.Add(f); err != nil {
 			return errMerge
 		}
 	}
 	return nil
+}
+
+// hits are the advisories that cover pkg, without those another one tells.
+func (p *pack) hits(pkg Package) ([]hit, error) {
+	v, err := parseVersionIn(pkg.Ecosystem, pkg.Version)
+	if err != nil {
+		return nil, errRead // the readers have checked it; this does not happen
+	}
+	var all []hit
+	for _, a := range p.index[key(pkg.Ecosystem, pkg.Name)] {
+		h := hit{a: a, below: true}
+		covers, unclear, endless := false, false, false
+		for _, af := range a.affected {
+			if af.ecosystem != pkg.Ecosystem || af.name != pkg.Name {
+				continue
+			}
+			in, f := af.affects(v)
+			switch {
+			case in && af.endless:
+				endless = true
+				continue
+			case in && af.unclear:
+				unclear = true
+				continue
+			}
+			covers = covers || in
+			h.below = h.below && (af.below || !in)
+			if in && f != "" && (h.fix == "" || compareVersion(mustParseIn(pkg.Ecosystem, f), mustParseIn(pkg.Ecosystem, h.fix)) < 0) {
+				h.fix = f
+			}
+		}
+		switch {
+		case covers:
+			all = append(all, h)
+		case unclear:
+			p.unclear[a.id] = true
+		case endless:
+			p.endless[a.id] = true
+		}
+	}
+	var out []hit
+	for _, h := range all {
+		if slices.ContainsFunc(all, func(o hit) bool { return told(h.a, o.a) }) {
+			continue
+		}
+		// Another entry that names the module itself, and is told by this one,
+		// makes it as sure.
+		h.below = h.below && !slices.ContainsFunc(all, func(o hit) bool { return !o.below && told(o.a, h.a) })
+		out = append(out, h)
+	}
+	return out, nil
 }
 
 // told says whether GitHub's advisory o tells the same as a, so that a need
@@ -290,6 +338,7 @@ type met struct {
 	failed      string            // the lockfile or folder that stopped the walk
 	skipped     string            // a lockfile that is a link or over the size limit
 	unsupported string            // a manifest or lockfile that is not read
+	goMods      map[string]bool   // the Go modules the go.mod files name
 }
 
 // first sets at to rel when it names nothing yet.
@@ -309,7 +358,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		return nil, m, errRoot
 	}
 	clean := filepath.Clean(root)
-	below, err := os.OpenRoot(clean)
+	below, err := openfile.Root(clean)
 	if err != nil {
 		return nil, m, errRoot
 	}
@@ -317,6 +366,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 	rr := rootReader{below, max}
 	sib := newSiblings(rr.read)
 	sib.kind = rr.kind
+	m.goMods = sib.goMods
 	var pkgs []Package
 	installed := newInstalled(sib)
 	lockDirs := map[string]bool{}     // folders, relative to root, with an npm lockfile
@@ -325,6 +375,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 	var composerManifests []string    // folders, relative to root, with a composer.json
 	cargoDirs := map[string]bool{}    // folders, relative to root, with a Cargo.lock
 	var cargoManifests []string       // folders, relative to root, with a Cargo.toml
+	var cargoConfigs []string         // folders, relative to root, with a .cargo folder, or a link of that name
 	// A pom is read after the walk: which .mvn folders count for it depends on
 	// every pom that may build it as a module (mavenUserOf).
 	var poms []walked
@@ -362,6 +413,9 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		}
 		if rerr != nil {
 			return errPath
+		}
+		if d.Name() == ".cargo" && (d.IsDir() || d.Type()&fs.ModeSymlink != 0) {
+			cargoConfigs = append(cargoConfigs, path.Dir(rel))
 		}
 		if d.IsDir() {
 			// node_modules and the root's .git are skipped. testdata
@@ -481,16 +535,32 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		if !seen {
 			var counted Summary // the manifest itself is counted as unsupported, not as skipped
 			if src, ok := sib.read(path.Join(dir, "Cargo.toml"), &counted); ok {
-				m.declared, m.exclude, m.known = cargoWorkspace(src)
+				m = cargoWorkspace(src)
 			}
 			workspaces[dir] = m
 		}
 		return m
 	}
+	locals := map[string]map[string]bool{} // by the folder of a Cargo.lock
+	local := func(lock, name string) bool {
+		names, seen := locals[lock]
+		if !seen {
+			var counted Summary // the walk has counted the lock
+			src, _ := sib.read(path.Join(lock, "Cargo.lock"), &counted)
+			names = cargoLocal(src)
+			locals[lock] = names
+		}
+		return names[name]
+	}
 	for _, dir := range cargoManifests {
-		if !cargoCovered(dir, cargoDirs, manifestDirs, workspaceOf) {
+		if !cargoCovered(dir, cargoDirs, manifestDirs, workspaceOf, local) {
 			sum.Unsupported++
 			first(&m.unsupported, path.Join(dir, "Cargo.toml"))
+		}
+	}
+	for _, dir := range cargoConfigs {
+		if cargoConfigUnclear(dir, cargoDirs, sib) {
+			sum.Unresolved++
 		}
 	}
 	slices.SortFunc(pkgs, comparePackage)
@@ -543,29 +613,27 @@ func locked(dir string, lockDirs map[string]bool) bool {
 	}
 }
 
-// cargoManifest is the one fact read from a Cargo.toml (cargoWorkspace).
-type cargoManifest struct {
-	declared, exclude, known bool
-}
-
 // cargoCovered says whether the Cargo.toml in dir is covered by a Cargo.lock:
 // the one beside it, whatever the manifest says; or, when the manifest
 // declares no [workspace], the one beside the nearest manifest above it that
-// declares [workspace] and has no "exclude". A manifest on the way whose
-// workspace is not known covers nothing. dir is relative to the root, "." for
-// the root; locks and manifests are the folders with a Cargo.lock and with a
-// Cargo.toml.
-func cargoCovered(dir string, locks, manifests map[string]bool, workspaceOf func(string) cargoManifest) bool {
+// declares [workspace], when dir is a member there: its "exclude" does not leave
+// it out, and its "members" lists it or that lock names its package as one
+// without a source (local). Cargo does not build another crate there, so the
+// lock says nothing of it. A manifest on the way whose workspace is not known
+// covers nothing. dir is relative to the root, "." for the root; locks and
+// manifests are the folders with a Cargo.lock and with a Cargo.toml.
+func cargoCovered(dir string, locks, manifests map[string]bool, workspaceOf func(string) cargoManifest, local func(lock, name string) bool) bool {
 	if locks[dir] {
 		return true
 	}
-	for {
+	for from := dir; ; {
 		if manifests[dir] {
 			switch m := workspaceOf(dir); {
 			case !m.known:
 				return false
 			case m.declared:
-				return !m.exclude && locks[dir]
+				rel := strings.TrimPrefix(from, dir+"/")
+				return locks[dir] && !m.excludes(rel) && (m.lists(rel) || local(dir, workspaceOf(from).name))
 			}
 		}
 		if dir == "." {
@@ -573,6 +641,32 @@ func cargoCovered(dir string, locks, manifests map[string]bool, workspaceOf func
 		}
 		dir = path.Dir(dir)
 	}
+}
+
+// cargoConfigUnclear says whether the settings files in the .cargo folder of
+// dir may make Cargo use other crates than a Cargo.lock gives. Cargo reads the
+// .cargo folder of the folder it is started in and of every folder above it,
+// so they count for a lock in dir, below it or above it; locks are the
+// folders with one. A settings file that cannot be read counts as well.
+func cargoConfigUnclear(dir string, locks map[string]bool, sib *siblings) bool {
+	near := false
+	for lock := range locks {
+		near = near || pathUnder(lock, dir) || pathUnder(dir, lock)
+	}
+	if !near {
+		return false
+	}
+	for _, name := range []string{"config.toml", "config"} { // the second is its name before Cargo 1.39
+		rel := path.Join(dir, ".cargo", name)
+		if sib.kindOf(rel) == kindNone {
+			continue
+		}
+		var counted Summary // it is counted as unresolved, not as skipped
+		if src, ok := sib.read(rel, &counted); !ok || !cargoConfigPlain(src) {
+			return true
+		}
+	}
+	return false
 }
 
 func comparePackage(a, b Package) int {
@@ -646,7 +740,10 @@ func readLockfile(p, rel, eco string, d fs.DirEntry, max int64, sib *siblings, s
 			return nil, errGoSum
 		}
 	}
-	return goPackages(mf, goSum, rel, sum), nil
+	for _, p := range goModules(mf, goSum) {
+		sib.goMods[p] = true
+	}
+	return append(goPackages(mf, goSum, rel, sum), goItself(mf, rel, sum)...), nil
 }
 
 // readGoSum reads the go.sum file at p, if there is one. A go.sum that is
@@ -684,7 +781,7 @@ func readRegular(p string, info fs.FileInfo, max int64) ([]byte, bool, error) {
 	if again, err := os.Lstat(p); err != nil || !again.Mode().IsRegular() || !os.SameFile(info, again) {
 		return nil, false, errRead
 	}
-	f, err := os.Open(p)
+	f, err := openfile.Open(p)
 	if err != nil {
 		return nil, false, errRead
 	}
@@ -726,7 +823,7 @@ func (r rootReader) read(rel string, s *Summary) ([]byte, bool) {
 		s.NotRegular++
 		return nil, false
 	}
-	f, err := r.root.Open(name)
+	f, err := openfile.In(r.root, name)
 	if err != nil {
 		return nil, false
 	}

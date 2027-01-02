@@ -220,6 +220,12 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, co
 		if n := k.Counts[engine.CountUnresolved]; k.Kind == finding.KindDependency && n > 0 {
 			d.Notes = append(d.Notes, unresolvedNote(n))
 		}
+		if n := k.Counts[engine.CountGoUnknown]; k.Kind == finding.KindDependency && n > 0 {
+			d.Notes = append(d.Notes, goUnknownNote(n))
+		}
+		if n := k.Counts[engine.CountNoEnd]; k.Kind == finding.KindDependency && n > 0 {
+			d.Notes = append(d.Notes, noEndNote(n))
+		}
 		if k.Kind == finding.KindSecret && k.Counts[engine.CountUnreadable] > 0 {
 			d.Notes = append(d.Notes, "secret: some text files have a NUL byte, so they were not checked")
 		}
@@ -380,6 +386,8 @@ func failedDependencyNote(k engine.KindReport, given bool) string {
 		}
 	case engine.ReasonDataDamaged:
 		why = "a file of " + data + " is missing or damaged; " + fix
+	case engine.ReasonDataMixed:
+		why = "a file of " + data + " is damaged: fewer than half of its entries name the package manager it is for; " + fix
 	case engine.ReasonDataEmpty:
 		why = data + " holds no advisory cops can use; " + fix
 	case engine.ReasonDataOther:
@@ -412,7 +420,26 @@ func unresolvedNote(n int) string {
 		who, was = fmt.Sprintf("%d dependencies have", n), "they were"
 	}
 	return "dependency: " + who + " no version cops can tell, so " + was +
-		" not checked: a requirement that is not pinned with ==, a version range, a branch, a property that is not defined, or a file that a requirements file or a pom names and that is not in this folder; pin the version to check it"
+		" not checked: a requirement that is not pinned with ==, a version range, a branch, a property that is not defined, a file that a requirements file or a pom names and that is not in this folder, or a settings file that may make the package manager use other packages than its lockfile gives; pin the version to check it"
+}
+
+// noEndNote says that n advisories were left out, and why.
+func noEndNote(n int) string {
+	what := "1 advisory names"
+	if n != 1 {
+		what = fmt.Sprintf("%d advisories name", n)
+	}
+	return "dependency: " + what + " a path below a Go module used here, and no version where the flaw ends; cops cannot tell whether that is a package of the module or another module, so this is not reported as a finding"
+}
+
+// goUnknownNote says that Go itself was not checked for n go.mod files.
+func goUnknownNote(n int) string {
+	what := "1 go.mod file, which names"
+	if n != 1 {
+		what = fmt.Sprintf("%d go.mod files, which name", n)
+	}
+	return "dependency: the Go standard library and toolchain were not checked for " + what +
+		" no Go release; a go line with three numbers, such as go 1.27.5, or a toolchain line names one"
 }
 
 func venvNote(n int) string {

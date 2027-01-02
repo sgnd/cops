@@ -18,6 +18,8 @@ type siblings struct {
 	reqs  map[string]*sibling[*reqFile]
 	mvn   map[string]*mavenUser // by project folder
 
+	goMods map[string]bool // the Go modules the go.mod files read name (goModules)
+
 	// pomFiles are the files named pom.xml the walk met, read or not, in
 	// order: the poms that may build another as a module.
 	pomFiles []string
@@ -48,7 +50,7 @@ type sibling[T any] struct {
 
 func newSiblings(read readSibling) *siblings {
 	return &siblings{read: read, kinds: map[string]fileKind{}, poms: map[string]*sibling[*pomDoc]{},
-		reqs: map[string]*sibling[*reqFile]{}, mvn: map[string]*mavenUser{},
+		reqs: map[string]*sibling[*reqFile]{}, mvn: map[string]*mavenUser{}, goMods: map[string]bool{},
 		starts: map[string]*mavenUser{}, wrappers: map[string]bool{}}
 }
 

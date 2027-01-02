@@ -1,16 +1,27 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"flag"
+	"net"
+	"net/netip"
+	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/engine/exposure"
+	"github.com/sgnd/cops/internal/engine/surface"
+	"github.com/sgnd/cops/internal/engine/web"
 	"github.com/sgnd/cops/internal/engine/webactive"
+	"github.com/sgnd/cops/internal/finding"
 	"github.com/sgnd/cops/internal/grant"
 	"github.com/sgnd/cops/internal/home"
 	"github.com/sgnd/cops/internal/out"
@@ -146,6 +157,74 @@ func TestActiveRateReachesTheBudget(t *testing.T) {
 	}
 }
 
+// An active check under an active permission builds every engine with the
+// saved scope and nothing wider, and keeps to the kinds asked for.
+func TestActiveUnderAnActivePermission(t *testing.T) {
+	grantsFile(t, `[{"target":"203.0.113.7","scope":["203.0.113.7"],"level":"active","basis":"owned","granted":"2026-01-01T00:00:00Z","by":"person"}]`)
+	got := holdRedEngines(t)
+	withActiveBudget(t)
+	r, err := runRedCheck(call{rest: []string{"203.0.113.7", "--mode", "active", "--skip", "tls"}, agent: true})
+	answer, notes := redAnswer(t, r, err)
+	if want := "red: web ok, service ok; left out [tls]; coming soon []"; answer != want {
+		t.Errorf("answer = %q, want %q", answer, want)
+	}
+	for _, want := range []string{
+		"red: ran under the saved permission for 203.0.113.7, marked owned",
+		"red: active web proof ran proof-only, inside the saved scope and the shared rate budget",
+	} {
+		if !slices.Contains(notes, want) {
+			t.Errorf("notes = %q, want %q among them", notes, want)
+		}
+	}
+	allow := []netip.Prefix{netip.MustParsePrefix("203.0.113.7/32")}
+	want := &redEngines{
+		exposure: []exposure.Config{{Allow: allow}},
+		web:      []web.Config{{Allow: allow}},
+		active:   []webactive.Config{{Allow: allow, Active: true}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the engines got %+v, want only the saved scope: %+v", got, want)
+	}
+}
+
+// Without a request budget an active check does not run: no engine is built.
+func TestActiveWithoutABudgetIsRefused(t *testing.T) {
+	grantsFile(t, `[{"target":"203.0.113.7","scope":["203.0.113.7"],"level":"active","basis":"owned","granted":"2026-01-01T00:00:00Z","by":"person"}]`)
+	got := holdRedEngines(t)
+	prev := activeBudget
+	activeBudget = func(int) webactive.Budget { return nil }
+	t.Cleanup(func() { activeBudget = prev })
+	_, err := runRedCheck(call{rest: []string{"203.0.113.7", "--mode", "active"}, agent: true})
+	want := out.Error{Code: "INTERNAL", Message: "the active request budget could not be built", Hint: "report this bug in cops", Exit: out.ExitError}
+	if err == nil || *err != want {
+		t.Errorf("err = %+v, want %+v", err, want)
+	}
+	if !reflect.DeepEqual(got, &redEngines{}) {
+		t.Errorf("engines were built without a budget: %+v", got)
+	}
+}
+
+// The budget of an active check has the limits of the active level, and the
+// rate the person asked for when it is lower.
+func TestActiveBudgetHasTheActiveLimits(t *testing.T) {
+	want, ok := ratebudget.LimitsFor(ratebudget.Active)
+	if !ok {
+		t.Fatal("the active level has no limits")
+	}
+	for _, rate := range []int{0, 1} {
+		if rate > 0 {
+			want.Rate = float64(rate)
+		}
+		b := activeBudget(rate)
+		if b == nil {
+			t.Fatalf("rate %d: no budget was built", rate)
+		}
+		if got := b.Limits(); got != want {
+			t.Errorf("rate %d: limits = %+v, want %+v", rate, got, want)
+		}
+	}
+}
+
 // --templates and --mode active together are refused by name, before the
 // folder is read, a budget is made or an engine is built, with or without an
 // active grant.
@@ -199,9 +278,19 @@ func TestRedCheckRefusesAFlagItWouldDrop(t *testing.T) {
 
 // An unknown --mode is a usage error, not a silent passive run.
 func TestUnknownModeIsRefused(t *testing.T) {
-	_, err := runRedCheck(call{rest: []string{"x.example", "--mode", "aggressive"}, agent: true})
-	if err == nil || err.Code != "USAGE" {
-		t.Fatalf("an unknown --mode: err = %v, want USAGE", err)
+	for _, mode := range []string{"aggressive", "abrupt", "zealous", "Active", ""} {
+		_, err := runRedCheck(call{rest: []string{"x.example", "--mode", mode}, agent: true})
+		if err == nil || err.Error() != "USAGE: --mode is passive or active" {
+			t.Errorf("--mode %q: err = %v, want USAGE that names the two modes", mode, err)
+		}
+	}
+}
+
+// A red check without a host asks for one.
+func TestRedCheckAsksForTheHost(t *testing.T) {
+	_, err := runRedCheck(call{agent: true})
+	if want := "USAGE: give the host to look at: a name or an address"; err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %s", err, want)
 	}
 }
 
@@ -286,6 +375,44 @@ func TestGrantRemoveRefusesWhenNotConfirmed(t *testing.T) {
 	}
 }
 
+// For a program too, a list names what is wrong with an entry no check can
+// use. Such an entry can be removed.
+func TestGrantListShowsWhatIsWrong(t *testing.T) {
+	grantsFile(t, `[{"target":"192.0.2.3","scope":["192.0.2.3"],"basis":"","until":"2999-01-01T00:00:00Z","by":"person"},
+{"target":"192.0.2.4","scope":["192.0.2.4"],"basis":"owned","by":"person"}]`)
+	r, err := runRedGrantList(call{agent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, merr := json.Marshal(r.Data)
+	wantJSON := `{"grants":[{"target":"192.0.2.3","scope":["192.0.2.3"],"basis":"","until":"2999-01-01T00:00:00Z","granted":"","by":"person","problem":"a grant is owned or authorised, not \"\""},` +
+		`{"target":"192.0.2.4","scope":["192.0.2.4"],"basis":"owned","granted":"","by":"person"}]}`
+	if merr != nil || string(b) != wantJSON {
+		t.Errorf("data = %s (%v), want %s", b, merr, wantJSON)
+	}
+	if _, err := runRedGrantRemove(call{rest: []string{"192.0.2.3"}, confirm: yes}); err != nil {
+		t.Errorf("remove: %v", err)
+	}
+	if _, found, err := grantFor("192.0.2.3"); found || err != nil {
+		t.Errorf("after remove: found %v, err %v; want none", found, err)
+	}
+}
+
+// The last day --until takes is the last whose end can be stored.
+func TestGrantAddLastDate(t *testing.T) {
+	grantsFile(t, "")
+	_, err := runRedGrantAdd(call{rest: []string{"203.0.113.7", "--until", "9999-12-31"}, confirm: yes})
+	if want := "USAGE: --until is too late; the last date it takes is 9999-12-30"; err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %s", err, want)
+	}
+	if _, err := runRedGrantAdd(call{rest: []string{"203.0.113.7", "--until", "9999-12-30"}, confirm: yes}); err != nil {
+		t.Fatal(err)
+	}
+	if g, found, err := grantFor("203.0.113.7"); !found || g.Until != "9999-12-31T00:00:00Z" {
+		t.Errorf("saved %+v (found %v, err %v), want it to end at 9999-12-31T00:00:00Z", g, found, err)
+	}
+}
+
 // spentBudget refuses every request as a host that had its share.
 type spentBudget struct{ recordBudget }
 
@@ -325,5 +452,411 @@ func TestDocsSayWhoMayRunTheActiveChecks(t *testing.T) {
 				t.Errorf("%s says %q, which the code does not do", file, wrong)
 			}
 		}
+	}
+}
+
+// testHost is an address of the range kept for documents: no machine has it.
+const testHost = "203.0.113.7"
+
+// grantsFile gives the test a cops folder of its own, in which text is the
+// file of the saved permissions.
+func grantsFile(t *testing.T, text string) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("COPS_HOME", dir)
+	if err := os.WriteFile(filepath.Join(dir, "grants.json"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// errText is the code and the message of err, or "" without an error.
+func errText(err *out.Error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// withSurface records the settings discovery gives its engine. The engine it
+// gets instead stops at any address that is not this machine's.
+func withSurface(t *testing.T) *[]surface.Config {
+	t.Helper()
+	got := new([]surface.Config)
+	newSurface = func(c surface.Config) *surface.Engine {
+		*got = append(*got, c)
+		return surface.New(surface.Config{OnlyLoopback: true})
+	}
+	t.Cleanup(func() { newSurface = surface.New })
+	return got
+}
+
+// wantDiscovery checks that one discovery ran, held to want.
+func wantDiscovery(t *testing.T, r Result, got []surface.Config, want surface.Config) {
+	t.Helper()
+	if !reflect.DeepEqual(got, []surface.Config{want}) {
+		t.Errorf("the engine got %+v, want one with %+v", got, want)
+	}
+	d, ok := r.Data.(checkData)
+	if !ok || d.Team != "red" || len(d.LeftOut) != 0 || len(d.Kinds) != 1 || d.Kinds[0].Kind != finding.KindDomain {
+		t.Fatalf("answer = %+v, want the red team and the domain kind alone", r.Data)
+	}
+	if d.Kinds[0].Reason == engine.ReasonOffline {
+		t.Error("discovery was left out as if it may not use the network")
+	}
+}
+
+// Without a saved permission only a person who says yes lets discovery reach
+// another machine. An agent is refused, also when there is a person to ask.
+func TestRedDiscoverOfAnotherMachineNeedsAPerson(t *testing.T) {
+	const needsPerson = "NEEDS_PERSON: discovering another domain's surface needs a person: save a scoped permission with cops red grant add, or run this at a terminal"
+	for _, tt := range []struct {
+		name   string
+		agent  bool
+		answer string // of the person; "" is no person to ask
+		asked  bool
+		want   string
+	}{
+		{"an agent", true, "", false, needsPerson},
+		{"an agent beside a person", true, "yes", false, needsPerson},
+		{"no terminal", false, "", false, needsPerson},
+		{"a person says no", false, "no", true, "NEEDS_PERSON: not confirmed, so nothing was sent"},
+		{"a person says yes", false, "yes", true, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			grantsFile(t, "")
+			got := withSurface(t)
+			c := call{rest: []string{testHost}, agent: tt.agent}
+			asked, host, question := false, "", ""
+			if tt.answer != "" {
+				c.confirm = func(h, q string) bool {
+					asked, host, question = true, h, q
+					return tt.answer == "yes"
+				}
+			}
+			r, err := runRedDiscover(c)
+			if errText(err) != tt.want || asked != tt.asked {
+				t.Fatalf("err = %q, asked %v; want %q, %v", errText(err), asked, tt.want, tt.asked)
+			}
+			if asked && (host != testHost || !strings.HasPrefix(question, "cops will resolve "+testHost+", open one connection to read its TLS certificate") ||
+				!strings.HasSuffix(question, "\nGo on only when the domain is yours, or its owner allowed this in writing.")) {
+				t.Errorf("asked about %q: %q", host, question)
+			}
+			if tt.want != "" {
+				if len(*got) != 0 {
+					t.Error("an engine was made for a refused run")
+				}
+				return
+			}
+			wantDiscovery(t, r, *got, surface.Config{ScopeToTarget: true})
+		})
+	}
+}
+
+// A saved permission lets an agent discover inside its scope. One that ended,
+// that allows nothing or that cannot be read does not.
+func TestRedDiscoverUnderAGrant(t *testing.T) {
+	for _, tt := range []struct {
+		name, file, want string
+	}{
+		{"owned", `[{"target":"203.0.113.7","scope":["203.0.113.0/28"],"basis":"owned","by":"person"}]`, ""},
+		{"ended", `[{"target":"203.0.113.7","scope":["203.0.113.7"],"basis":"authorised","until":"2020-01-02T00:00:00Z","by":"person"}]`,
+			"NEEDS_PERSON: the saved permission for 203.0.113.7 ended on 2020-01-02T00:00:00Z; a person must authorise it again before discovery"},
+		{"no scope", `[{"target":"203.0.113.7","scope":[],"basis":"owned","by":"person"}]`,
+			"NEEDS_PERSON: the saved permission for 203.0.113.7 allows no address; a person must set its scope again"},
+		{"unknown basis", `[{"target":"203.0.113.7","scope":["203.0.113.7"],"basis":"authorized","until":"2999-01-01T00:00:00Z","by":"person"}]`,
+			`NEEDS_PERSON: the saved permission for 203.0.113.7 cannot be used: a grant is owned or authorised, not "authorized"; a person must save it again with cops red grant add`},
+		{"damaged file", `{`, "HOME: the grants file in the cops folder is not the JSON cops wrote"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			grantsFile(t, tt.file)
+			got := withSurface(t)
+			r, err := runRedDiscover(call{rest: []string{testHost}, agent: true})
+			if errText(err) != tt.want {
+				t.Fatalf("err = %q, want %q", errText(err), tt.want)
+			}
+			if tt.want != "" {
+				if len(*got) != 0 {
+					t.Error("an engine was made for a refused run")
+				}
+				return
+			}
+			wantDiscovery(t, r, *got, surface.Config{Allow: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/28")}})
+			if want := "note: red: ran under the saved permission for 203.0.113.7, marked owned\n"; !strings.Contains(r.Text, want) {
+				t.Errorf("the answer does not say %q:\n%s", want, r.Text)
+			}
+		})
+	}
+}
+
+// This machine itself needs no yes, and discovery is held to it.
+func TestRedDiscoverOfThisMachine(t *testing.T) {
+	got := withSurface(t)
+	r, err := runRedDiscover(call{rest: []string{"127.0.0.1"}, agent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDiscovery(t, r, *got, surface.Config{OnlyLoopback: true})
+}
+
+func TestRedDiscoverUsageErrors(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"flag", []string{testHost, "--timeout", "0s"}, "USAGE: --timeout is not above zero"},
+		{"kinds", []string{testHost, "--skip", "domain"}, "USAGE: --only and --skip leave nothing to check"},
+		{"no target", nil, "USAGE: give the domain to discover: a name or an address"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := runRedDiscover(call{rest: tt.args, agent: true}); errText(err) != tt.want {
+				t.Errorf("err = %q, want %q", errText(err), tt.want)
+			}
+		})
+	}
+}
+
+// What a person typed is what is saved, and what the answer says.
+func TestGrantAddSavesWhatWasTyped(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+		want grant.Grant
+		text string
+	}{
+		{"owned", []string{testHost},
+			grant.Grant{Scope: []string{testHost}, Basis: grant.Owned},
+			"saved: may test 203.0.113.7, marked owned\negress scope: 203.0.113.7\nlevel: passive\n"},
+		// The named day is still allowed, so the end is the start of the next.
+		{"authorised with a reference", []string{"--", testHost, "--until", "2031-01-31", "--ref", " T-1 ", "--scope", "203.0.113.7, ,198.51.100.0/24,"},
+			grant.Grant{Scope: []string{testHost, "198.51.100.0/24"}, Basis: grant.Authorised, Until: "2031-02-01T00:00:00Z", Ref: "T-1"},
+			"saved: may test 203.0.113.7, authorised until 2031-02-01T00:00:00Z (ref T-1)\negress scope: 203.0.113.7, 198.51.100.0/24\nlevel: passive\n"},
+		{"authorised and active", []string{testHost, "--until", "2031-01-31", "--active"},
+			grant.Grant{Scope: []string{testHost}, Basis: grant.Authorised, Until: "2031-02-01T00:00:00Z", Level: grant.Active},
+			"saved: may test 203.0.113.7, authorised until 2031-02-01T00:00:00Z\negress scope: 203.0.113.7\nlevel: active (proof checks allowed)\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			grantsFile(t, "")
+			r, err := runRedGrantAdd(call{rest: tt.args, confirm: yes})
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, found, _ := grantFor(testHost)
+			if !found || !reflect.DeepEqual(r.Data, saved) {
+				t.Fatalf("saved %+v, answered %+v", saved, r.Data)
+			}
+			if _, err := time.Parse(time.RFC3339, saved.Granted); err != nil {
+				t.Errorf("the time it was saved: %v", err)
+			}
+			saved.Granted = ""
+			tt.want.Target, tt.want.By = testHost, "person"
+			if !reflect.DeepEqual(saved, tt.want) {
+				t.Errorf("saved %+v, want %+v", saved, tt.want)
+			}
+			if r.Text != tt.text {
+				t.Errorf("text = %q, want %q", r.Text, tt.text)
+			}
+		})
+	}
+}
+
+// Without --scope the addresses a name has now are saved.
+func TestGrantAddSavesTheAddressesOfAName(t *testing.T) {
+	grantsFile(t, "")
+	if _, err := runRedGrantAdd(call{rest: []string{"localhost"}, confirm: yes}); err != nil {
+		t.Fatal(err)
+	}
+	g, _, _ := grantFor("localhost")
+	if len(g.Scope) == 0 {
+		t.Fatal("no address was saved")
+	}
+	for _, s := range g.Scope {
+		if a, err := netip.ParseAddr(s); err != nil || !a.IsLoopback() {
+			t.Errorf("saved %q for localhost, want an address of this machine", s)
+		}
+	}
+}
+
+// A name without an address saves nothing. The resolver here has no name
+// server to ask, so the test sends nothing.
+func TestGrantAddOfANameWithoutAnAddress(t *testing.T) {
+	grantsFile(t, "")
+	prev := net.DefaultResolver
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) { return nil, errNoSend }}
+	t.Cleanup(func() { net.DefaultResolver = prev })
+	_, err := runRedGrantAdd(call{rest: []string{"no-address.example"}, confirm: yes})
+	if want := "USAGE: cops could not resolve no-address.example to pin an egress scope; give --scope with the addresses or CIDRs you authorise"; errText(err) != want {
+		t.Errorf("err = %q, want %q", errText(err), want)
+	}
+	if _, found, _ := grantFor("no-address.example"); found {
+		t.Error("a permission without an address was saved")
+	}
+}
+
+func TestGrantAddRefusesWhatItCannotRead(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"date", []string{testHost, "--until", "31-01-2031"}, "--until is not a date of the form YYYY-MM-DD"},
+		{"reference without a date", []string{testHost, "--ref", "T-1"}, "--ref is for an authorisation; give --until as well, or leave both out for a target you own"},
+		{"scope", []string{testHost, "--scope", "203.0.113.7,nope"}, `--scope entry "nope" is not an address or a CIDR`},
+		{"empty scope", []string{testHost, "--scope", " , "}, "--scope is empty; give the addresses and CIDRs a check may reach"},
+		{"no target", nil, "give the target first: cops red grant add HOST"},
+		{"flag before the target", []string{"--active", testHost}, "give the target first: cops red grant add HOST"},
+		{"two targets", []string{testHost, "203.0.113.8"}, "more than one target; give one"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			grantsFile(t, "")
+			if _, err := runRedGrantAdd(call{rest: tt.args, confirm: yes}); errText(err) != "USAGE: "+tt.want {
+				t.Errorf("err = %q, want USAGE: %s", errText(err), tt.want)
+			}
+			if _, found, _ := grantFor(testHost); found {
+				t.Error("a permission was saved")
+			}
+		})
+	}
+}
+
+// The person is asked about the host that is saved or removed, by name.
+func TestGrantQuestionsNameTheHost(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		run  handler
+		want string
+	}{
+		{"add", runRedGrantAdd, "cops will save a standing permission to test example.com: later red checks of this host will run without asking again, inside the saved egress scope.\nSave it only when the host is yours, or its owner allowed this test in writing."},
+		{"remove", runRedGrantRemove, "cops will delete the saved permission for example.com: later red checks of this host will ask again."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			grantsFile(t, "")
+			var host, question string
+			_, _ = tt.run(call{rest: []string{"Example.COM"}, confirm: func(h, q string) bool { host, question = h, q; return false }})
+			if host != "example.com" || question != tt.want {
+				t.Errorf("asked about %q: %q, want %q", host, question, tt.want)
+			}
+		})
+	}
+}
+
+// A cops folder that is not known, and a damaged file of permissions, are
+// errors. Neither reads as no permission, or as done.
+func TestGrantCommandsNeedAFolderTheyCanRead(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		run  handler
+		args []string
+	}{
+		{"add", runRedGrantAdd, []string{testHost}},
+		{"list", runRedGrantList, nil},
+		{"remove", runRedGrantRemove, []string{testHost}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			grantsFile(t, "{")
+			_, err := tt.run(call{rest: tt.args, confirm: yes})
+			if want := "HOME: the grants file in the cops folder is not the JSON cops wrote"; errText(err) != want {
+				t.Errorf("damaged file: err = %q, want %q", errText(err), want)
+			}
+			t.Setenv("COPS_HOME", "not-absolute")
+			_, err = tt.run(call{rest: tt.args, confirm: yes})
+			if want := "HOME: COPS_HOME is not an absolute path"; errText(err) != want {
+				t.Errorf("no folder: err = %q, want %q", errText(err), want)
+			}
+		})
+	}
+}
+
+const twoGrants = `[
+{"target":"192.0.2.1","scope":["192.0.2.1"],"basis":"owned","by":"person"},
+{"target":"192.0.2.2","scope":["192.0.2.2","198.51.100.0/24"],"level":"active","basis":"authorised","until":"2031-02-01T00:00:00Z","by":"person"}]`
+
+func TestGrantList(t *testing.T) {
+	grantsFile(t, "")
+	for _, args := range [][]string{nil, {"--"}} {
+		r, err := runRedGrantList(call{rest: args, agent: true})
+		if err != nil {
+			t.Fatalf("%q: %v", args, err)
+		}
+		// A list, never null, for the program that reads it.
+		if b, err := json.Marshal(r.Data); err != nil || string(b) != `{"grants":[]}` {
+			t.Errorf("%q: data = %s, %v", args, b, err)
+		}
+		if r.Text != "no saved permissions\n" {
+			t.Errorf("%q: text = %q", args, r.Text)
+		}
+	}
+
+	grantsFile(t, twoGrants)
+	r, err := runRedGrantList(call{agent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "192.0.2.1                      passive  owned                192.0.2.1\n" +
+		"192.0.2.2                      active   until 2031-02-01T00:00:00Z 192.0.2.2, 198.51.100.0/24\n"
+	if r.Text != want {
+		t.Errorf("text =\n%swant\n%s", r.Text, want)
+	}
+
+	// An entry without a valid basis is not shown as owned.
+	grantsFile(t, `[{"target":"192.0.2.3","scope":["192.0.2.3"],"basis":"","until":"2031-02-01T00:00:00Z","by":"person"}]`)
+	r, err = runRedGrantList(call{agent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "192.0.2.3                      passive  cannot be used: a grant is owned or authorised, not \"\" 192.0.2.3\n"; r.Text != want {
+		t.Errorf("text =\n%swant\n%s", r.Text, want)
+	}
+
+	for _, args := range [][]string{{"192.0.2.1"}, {""}} {
+		if _, err := runRedGrantList(call{rest: args, agent: true}); errText(err) != "USAGE: list takes no target" {
+			t.Errorf("%q: err = %q, want a usage error", args, errText(err))
+		}
+	}
+}
+
+// Remove takes one permission away, for a person only.
+func TestGrantRemove(t *testing.T) {
+	grantsFile(t, twoGrants)
+	asked := false
+	_, err := runRedGrantRemove(call{rest: []string{"192.0.2.1"}, agent: true, confirm: func(string, string) bool { asked = true; return true }})
+	if want := "NEEDS_PERSON: removing a permission is a person's decision; an agent cannot do it. Run this at a terminal"; errText(err) != want || asked {
+		t.Errorf("an agent: err = %q, asked %v; want %q and no question", errText(err), asked, want)
+	}
+	if _, found, _ := grantFor("192.0.2.1"); !found {
+		t.Fatal("an agent removed a permission")
+	}
+
+	r, err := runRedGrantRemove(call{rest: []string{"--", "192.0.2.1"}, confirm: yes})
+	if err != nil || r.Text != "removed the saved permission for 192.0.2.1\n" {
+		t.Errorf("a person: text = %q, err = %q", r.Text, errText(err))
+	}
+	if _, found, _ := grantFor("192.0.2.1"); found {
+		t.Error("the permission is still there")
+	}
+	if _, found, _ := grantFor("192.0.2.2"); !found {
+		t.Error("the permission of another host is gone")
+	}
+
+	_, err = runRedGrantRemove(call{rest: []string{"192.0.2.1"}, confirm: yes})
+	if want := "NOT_FOUND: there is no saved permission for 192.0.2.1"; errText(err) != want {
+		t.Fatalf("a second time: err = %q, want %q", errText(err), want)
+	}
+	if err.Exit != out.ExitNotFound || err.Hint != "run cops red grant list to see the saved permissions" {
+		t.Errorf("a second time: exit %d, hint %q", err.Exit, err.Hint)
+	}
+}
+
+// Package flag prints its errors with the word that was typed, which may be a
+// secret in the wrong place. It prints nothing here.
+func TestGrantFlagErrorsPrintNothing(t *testing.T) {
+	var printed bytes.Buffer
+	set := flag.NewFlagSet("remove", flag.ContinueOnError)
+	set.SetOutput(&printed)
+	if _, err := targetThenFlags(set, []string{testHost, "--hunter2hunter2"}, "remove"); err == nil || err.Code != "USAGE" {
+		t.Errorf("err = %q, want a usage error", errText(err))
+	}
+	if printed.Len() != 0 {
+		t.Errorf("printed %q", printed.String())
 	}
 }

@@ -6,7 +6,9 @@
 # internal/grant/lock_windows.go is not in the list: it is built on Windows
 # only, so no change to it can be tested on Linux or macOS.
 
-# the saved permissions
+# the saved permissions; the first line writes once, as a second write would
+# wait for ever on a lock that is never released
+internal/grant/grant.go|internal/grant|^TestLevellessGrantReadsAsPassive$
 internal/grant/grant.go|internal/grant|.
 internal/grant/grant.go|internal/cli|^Test(Active|AgentCannot|Person|Grant)
 internal/grant/lock_unix.go|internal/grant|.
@@ -22,15 +24,17 @@ internal/ratebudget/ratebudget.go|internal/ratebudget|.
 # what needs a person, and who is asked
 cmd/cops/main.go|cmd/cops|^Test(Run|StampedBuild)
 cmd/cops/confirm.go|cmd/cops|^TestTyped
-internal/cli/run.go|internal/cli|^Test(TheRouter|Run|HelpFlag|HelpForAn|HelpSays|EveryLeaf|ComingSoon|Synonym|Version|Schema|UnknownCommandIs|TypedWords|ErrorAnswer|ErrorCodes|AnAgent|AgentCannot|Person|Grant|BlueCheckFailsOnASecret)
-internal/cli/builtin.go|internal/cli|^Test(TheRouter|Run|HelpFlag|HelpForAn|HelpSays|EveryLeaf|ComingSoon|Synonym|Version|Schema|UnknownCommandIs|TypedWords|ErrorAnswer|ErrorCodes|AnAgent|AgentCannot|Person|Grant|BlueCheckFailsOnASecret)
+internal/cli/run.go|internal/cli|^Test(TheRouter|Run|HelpFlag|HelpWord|HelpLists|HelpForAn|HelpSays|EveryLeaf|ComingSoon|Synonym|Version|Schema|UnknownCommandIs|TypedWords|ErrorAnswer|ErrorCodes|AnAgent|AgentCannot|Person|Grant|BlueCheckFailsOnASecret)
+internal/cli/builtin.go|internal/cli|^Test(TheRouter|Run|RedCheckOfThisMachine|FlagErrors|HelpFlag|HelpForAn|HelpSays|EveryLeaf|ComingSoon|Synonym|Version|Schema|UnknownCommandIs|TypedWords|ErrorAnswer|ErrorCodes|AnAgent|AgentCannot|Person|Grant|BlueCheckFailsOnASecret)
 internal/cli/tiers.go|internal/cli|^Test(EveryLeafHasATier|EveryTierRow|WriteVerbs|RemoveIs|LookingVerbs|CredentialLeaves|OnlyAllowed|ImportIs|WaiverWrites|TierNames|RemovingACheck|AnAgentCannotGive|RunStops|TheRouter|Schema)
 internal/cli/red.go|internal/cli|^Test(Red|Active|AgentCannot|AnAgent|Person|Grant|UnknownMode|ParseHost|CheckUsageErrors|FlagErrors|ErrorCodes|SkipNames|TemplateNotes|AStopped)
 internal/cli/red_grant.go|internal/cli|^Test(Red|Active|AgentCannot|AnAgent|Person|Grant|UnknownMode|ParseHost|CheckUsageErrors|FlagErrors|ErrorCodes|SkipNames)
 internal/cli/red_discover.go|internal/cli|^Test(Red|Active|AgentCannot|AnAgent|Person|Grant|UnknownMode|ParseHost|CheckUsageErrors|FlagErrors|ErrorCodes|SkipNames)
 
-# what passes the gate
-internal/cli/check.go|internal/cli|^Test(BlueCheck(Says|Passes|Fails|Answer|Explains|Reads|Uses)|Unrated|AskingFor|CheckUsageErrors|FlagErrors|AFailed|ALinked|TheNote|TextSays|TextNames|CleanTakes|ASkipped|SkipNames|UTF16|Installed|VirtualEnvironment|AllowedValue|AnAllowed|Red|CountNotes|StopNotes|NotesOf|TemplateNotes|AStopped|ErrorCodes|Words)
+# what passes the gate; the first line ends a run that would read the flags
+# of a check for ever
+internal/cli/check.go|internal/cli|^TestCheckFlagsEnd$
+internal/cli/check.go|internal/cli|^Test(CheckFlags|APassedGate|TwoRules|OtherPlaces|BlueCheck(Says|Passes|Fails|Answer|Explains|Reads|Uses)|Unrated|AskingFor|CheckUsageErrors|FlagErrors|AFailed|ALinked|TheNote|TextSays|TextNames|CleanTakes|ASkipped|SkipNames|UTF16|Installed|VirtualEnvironment|AllowedValue|AnAllowed|Red|CountNotes|StopNotes|NotesOf|TemplateNotes|AStopped|ErrorCodes|Words)
 internal/gate/gate.go|internal/gate|.
 
 # the active checks

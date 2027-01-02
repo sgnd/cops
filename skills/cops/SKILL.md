@@ -74,6 +74,11 @@ and `meta`.
   confidence `low`; a secret of a named rule has `medium`. Two secret
   findings of different rules with the same place may be one secret: say so
   when you count them.
+  The rule `go-release` is about Go itself, one finding for each `go.mod`,
+  with confidence `low`: it is the Go release `go.mod` lets a build use, not
+  the Go that is installed. Say that to the human, with the release its `fix`
+  names. In a library, prefer the `toolchain` line: a higher `go` line is
+  asked of every project that uses it.
 - `data.kinds[]`: per kind its `status` (`ok`, `failed`, `skipped`) and
   `reason`. A kind that failed or was skipped was not checked, whatever the
   finding list says. A kind can read `ok` and still be incomplete: decide by
@@ -95,6 +100,11 @@ failed, a check that had to leave something out (a lockfile Cops cannot
 read, a host that does not answer) and a kind the run asked for and
 skipped. `unresolved` in a package list means Cops could not tell the
 version, so it was not looked up and the gate fails on purpose.
+
+Two counts of the package check do not fail the gate, and a note explains
+each; pass it on. `go_unknown`: a `go.mod` names no Go release, so the
+standard library and the toolchain were not checked. `no_end`: an advisory
+may be about another Go module, so it was not reported.
 
 Fixes: read `fix` of each finding and tell the human, or apply a fix to
 the code when the task asks for it. A found malicious package also means
@@ -145,7 +155,9 @@ over by Cops itself, counted as `installed` and named in
    does not yet stop one that opens a terminal of its own and answers; an
    OS-level person check is coming. Never work around it, and never check a host
    the person does not own or may not test in writing. Where there is no
-   permission, ask the human to save one or to run it themselves.
+   permission, ask the human to save one or to run it themselves. Where the
+   answer says that a saved permission cannot be used, or `cops red grant list`
+   shows a `problem` for it, tell the human what is wrong; do not edit the file.
 5. **Do not fetch on your own.** `cops update --data` is allowed when the
    gate fails for lack of data or the human asks. A check never fetches by
    itself.

@@ -25,7 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -177,11 +177,32 @@ func (s *Store) List() ([]Grant, error) {
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(gs, func(i, j int) bool { return gs[i].Target < gs[j].Target })
+	sortByTarget(gs)
 	return gs, nil
 }
 
-// For returns the grant for target, if there is one.
+// sortByTarget keeps the order of entries with the same target: For gives the
+// first of them.
+func sortByTarget(gs []Grant) {
+	slices.SortStableFunc(gs, func(a, b Grant) int { return strings.Compare(a.Target, b.Target) })
+}
+
+// EntryError says that the grants file has an entry for a target that
+// [Validate] refuses, such as one edited by hand.
+type EntryError struct {
+	Grant Grant // the entry as it is in the file
+	Err   error // what is wrong with it
+}
+
+func (e *EntryError) Error() string {
+	return fmt.Sprintf("the saved grant for %q cannot be used: %v", e.Grant.Target, e.Err)
+}
+
+func (e *EntryError) Unwrap() error { return e.Err }
+
+// For returns the grant for target, if there is one. An entry that Validate
+// refuses is an [*EntryError], never a grant. List and Remove still read such
+// an entry, so a person can see it and take it away.
 func (s *Store) For(target string) (Grant, bool, error) {
 	gs, err := s.load()
 	if err != nil {
@@ -189,28 +210,21 @@ func (s *Store) For(target string) (Grant, bool, error) {
 	}
 	for _, g := range gs {
 		if g.Target == target {
+			if err := Validate(g); err != nil {
+				return Grant{}, false, &EntryError{Grant: g, Err: err}
+			}
 			return g, true, nil
 		}
 	}
 	return Grant{}, false, nil
 }
 
-// Put saves g, replacing any grant with the same target. It refuses a grant
-// that no person stands behind, and one that allows nothing: both would be a
-// scope that is not a scope. The file is written in one step with
-// owner-only permissions, so a reader never sees half a file and no other
-// user can read or change the egress scope.
+// Put saves g in the place of every grant with the same target, so no older
+// scope stays. It refuses a grant that [Validate] refuses. The file is written
+// in one step with owner-only permissions, so a reader never sees half a file
+// and no other user can read or change the egress scope.
 func (s *Store) Put(g Grant) error {
-	if g.By != Person {
-		return errNotPerson
-	}
-	if len(g.Scope) == 0 {
-		return errNoScope
-	}
-	if !validLevel(g.Level) {
-		return errLevel
-	}
-	if _, err := g.Prefixes(); err != nil {
+	if err := Validate(g); err != nil {
 		return err
 	}
 	return s.locked(func() error {
@@ -218,18 +232,8 @@ func (s *Store) Put(g Grant) error {
 		if err != nil {
 			return err
 		}
-		replaced := false
-		for i := range gs {
-			if gs[i].Target == g.Target {
-				gs[i] = g
-				replaced = true
-				break
-			}
-		}
-		if !replaced {
-			gs = append(gs, g)
-		}
-		return s.write(gs)
+		gs = slices.DeleteFunc(gs, func(old Grant) bool { return old.Target == g.Target })
+		return s.write(append(gs, g))
 	})
 }
 
@@ -294,7 +298,7 @@ func (s *Store) load() ([]Grant, error) {
 // beside the target, then a rename, so two runs at once end with one whole
 // file.
 func (s *Store) write(gs []Grant) error {
-	sort.Slice(gs, func(i, j int) bool { return gs[i].Target < gs[j].Target })
+	sortByTarget(gs)
 	b, err := json.MarshalIndent(gs, "", "  ")
 	if err != nil {
 		return err
@@ -322,9 +326,9 @@ func (s *Store) write(gs []Grant) error {
 	return os.Rename(tmp, s.path())
 }
 
-// Validate checks that a grant is well formed before it is saved: a target,
-// a basis with the field its basis needs, a usable scope, and a person
-// behind it. It returns a message fit for a person.
+// Validate checks that a grant is well formed, before it is saved and before
+// a check uses it: a target, a basis with the field its basis needs, a usable
+// scope, and a person behind it. It returns a message fit for a person.
 func Validate(g Grant) error {
 	if strings.TrimSpace(g.Target) == "" {
 		return errors.New("a grant needs a target")

@@ -125,7 +125,8 @@ func ageNote(fetched, now time.Time) string {
 	return "dependency: the advisory data was fetched on " + fetched.UTC().Format(time.DateOnly)
 }
 
-// homeErr passes on an error of package home, whose texts are fixed.
+// homeErr passes on an error of the cops folder or of a file in it (packages
+// home and grant). None of them repeats what was typed.
 func homeErr(err error) *out.Error {
 	return out.Errf(out.ExitError, "HOME", "look at the cops folder (~/.cops, or COPS_HOME), then run it again", "%v", err)
 }

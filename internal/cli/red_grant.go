@@ -66,6 +66,9 @@ func runRedGrantAdd(c call) (Result, *out.Error) {
 		if err != nil {
 			return Result{}, out.Usage("--until is not a date of the form YYYY-MM-DD")
 		}
+		if end.Year() > 9999 { // the stored form has four digits for the year
+			return Result{}, out.Usage("--until is too late; the last date it takes is 9999-12-30")
+		}
 		g.Basis, g.Until, g.Ref = grant.Authorised, end.Format(time.RFC3339), strings.TrimSpace(f.ref)
 	} else {
 		g.Basis = grant.Owned
@@ -86,7 +89,7 @@ func runRedGrantAdd(c call) (Result, *out.Error) {
 		return Result{}, herr
 	}
 	if err := grant.Open(dir).Put(g); err != nil {
-		return Result{}, internalErr(err)
+		return Result{}, homeErr(err)
 	}
 	return Result{Data: g, Text: addText(g)}, nil
 }
@@ -103,12 +106,24 @@ func runRedGrantList(c call) (Result, *out.Error) {
 	}
 	gs, err := grant.Open(dir).List()
 	if err != nil {
-		return Result{}, internalErr(err)
+		return Result{}, homeErr(err)
 	}
-	if gs == nil {
-		gs = []grant.Grant{}
+	ls := make([]listedGrant, len(gs))
+	for i, g := range gs {
+		ls[i].Grant = g
+		if err := grant.Validate(g); err != nil {
+			ls[i].Problem = err.Error()
+		}
 	}
-	return Result{Data: map[string]any{"grants": gs}, Text: listText(gs)}, nil
+	return Result{Data: map[string]any{"grants": ls}, Text: listText(ls)}, nil
+}
+
+// listedGrant is a saved permission as list shows it.
+type listedGrant struct {
+	grant.Grant
+	// Problem is why no check can use it; empty when one can. It does not say
+	// that the permission has ended.
+	Problem string `json:"problem,omitempty"`
 }
 
 // runRedGrantRemove deletes the saved permission for a target. Removing it
@@ -134,7 +149,7 @@ func runRedGrantRemove(c call) (Result, *out.Error) {
 	}
 	removed, err := grant.Open(dir).Remove(host)
 	if err != nil {
-		return Result{}, internalErr(err)
+		return Result{}, homeErr(err)
 	}
 	if !removed {
 		return Result{}, out.Errf(out.ExitNotFound, "NOT_FOUND", "run cops red grant list to see the saved permissions", "there is no saved permission for %s", host)
@@ -270,21 +285,24 @@ func levelText(g grant.Grant) string {
 	return "passive"
 }
 
-func listText(gs []grant.Grant) string {
+func listText(gs []listedGrant) string {
 	if len(gs) == 0 {
 		return "no saved permissions\n"
 	}
 	var b strings.Builder
 	for _, g := range gs {
 		until := "owned"
-		if g.Basis == grant.Authorised {
+		switch {
+		case g.Problem != "":
+			until = "cannot be used: " + g.Problem
+		case g.Basis == grant.Authorised:
 			until = "until " + g.Until
 		}
 		level := "passive"
 		if g.AllowsActive() {
 			level = "active"
 		}
-		fmt.Fprintf(&b, "%-30s %-8s %-20s %s\n", clean(g.Target), level, until, strings.Join(g.Scope, ", "))
+		fmt.Fprintf(&b, "%-30s %-8s %-20s %s\n", clean(g.Target), level, clean(until), clean(strings.Join(g.Scope, ", ")))
 	}
 	return b.String()
 }
