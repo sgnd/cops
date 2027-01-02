@@ -41,8 +41,11 @@ internal/gate/gate.go|internal/gate|.
 internal/engine/webactive/webactive.go|internal/engine/webactive|.
 
 # the templates that are refused
+internal/engine/template/engine.go|internal/engine/template|^Test[^LP]
 internal/engine/template/engine.go|internal/engine/template|.
 internal/engine/template/keys.go|internal/engine/template|^TestParse
 internal/engine/template/keys.go|internal/engine/template|.
+internal/engine/template/load.go|internal/engine/template|^TestLoadDir
 internal/engine/template/load.go|internal/engine/template|.
+internal/engine/template/template.go|internal/engine/template|^Test(Parse|Template)
 internal/engine/template/template.go|internal/engine/template|.

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -94,5 +95,105 @@ func TestLoadDirRunsAgainstFixture(t *testing.T) {
 	}
 	if f.Kind != finding.KindWeb {
 		t.Errorf("finding kind = %s, want web", f.Kind)
+	}
+}
+
+// Only files with the name of a template are read. A folder with such a name
+// is none, but what is in it is read.
+func TestLoadDirTakesTemplateFilesOnly(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "folder.yaml"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a.yaml", "b.yml", "C.YAML", "folder.yaml/d.yaml", "e.json", "f.zip", "yaml"} {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), []byte(httpTmpl), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tmpls, loaded, err := LoadDir(dir)
+	if err != nil || len(tmpls) != 4 || loaded.Files != 4 || loaded.Refused != 0 {
+		t.Errorf("LoadDir = %d templates, %+v, %v; want 4 files, none refused", len(tmpls), loaded, err)
+	}
+}
+
+// A link to a template is not followed and not counted.
+func TestLoadDirFollowsNoLink(t *testing.T) {
+	outside, dir := filepath.Join(t.TempDir(), "outside.yaml"), t.TempDir()
+	if err := os.WriteFile(outside, []byte(httpTmpl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "link.yaml")); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skip("this Windows makes no links")
+		}
+		t.Fatal(err)
+	}
+	tmpls, loaded, err := LoadDir(dir)
+	if err != nil || len(tmpls) != 0 || loaded.Files != 0 || loaded.Refused != 0 {
+		t.Errorf("LoadDir = %d templates, %+v, %v; want nothing read", len(tmpls), loaded, err)
+	}
+}
+
+// A folder or a file that cannot be read is named, and the rest is still read.
+func TestLoadDirNamesWhatItCannotRead(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("a mode stops neither Windows nor root")
+	}
+	dir := t.TempDir()
+	for _, name := range []string{"closed.yaml", "open.yaml"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(httpTmpl), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, "a-folder"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"closed.yaml", "a-folder"} {
+		p := filepath.Join(dir, name)
+		if err := os.Chmod(p, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(p, 0o755) })
+	}
+	tmpls, loaded, err := LoadDir(dir)
+	if err != nil || len(tmpls) != 1 || loaded.Files != 2 || loaded.Refused != 2 {
+		t.Errorf("LoadDir = %d templates, %+v, %v; want the open one, and two refused", len(tmpls), loaded, err)
+	}
+	if want := []Refusal{{"a-folder", "it cannot be read"}, {"closed.yaml", "it cannot be read"}}; !slices.Equal(loaded.RefusedFiles, want) {
+		t.Errorf("refused = %q, want %q", loaded.RefusedFiles, want)
+	}
+}
+
+// Only the folder itself ends the load when it cannot be read. One below it
+// whose path sorts before "." does not.
+func TestLoadDirGoesOnAfterAFolderBelowTheCurrentOne(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("a mode stops neither Windows nor root")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "open.yaml"), []byte(httpTmpl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	closed := filepath.Join(dir, "-folder")
+	if err := os.Mkdir(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o755) })
+	t.Chdir(dir)
+	tmpls, loaded, err := LoadDir(".")
+	if err != nil || len(tmpls) != 1 || !slices.Equal(loaded.RefusedFiles, []Refusal{{"-folder", "it cannot be read"}}) {
+		t.Errorf("LoadDir = %d templates, %+v, %v; want one, and -folder refused", len(tmpls), loaded, err)
+	}
+}
+
+// The reason for a file that is no YAML holds no text of the file.
+func TestLoadDirRepeatsNoTextOfAFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "bad.yaml"), []byte("id: [some text\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, loaded, err := LoadDir(dir)
+	if err != nil || !slices.Equal(loaded.RefusedFiles, []Refusal{{"bad.yaml", "it does not parse"}}) {
+		t.Errorf("refused = %q, %v", loaded.RefusedFiles, err)
 	}
 }

@@ -2,11 +2,15 @@ package webactive
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sgnd/cops/internal/egress"
 	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/finding"
 	"github.com/sgnd/cops/internal/ratebudget"
@@ -23,9 +28,12 @@ import (
 // it holds its own small numbers so the engine can be tested with a tiny cap.
 // The engine itself defines none; it takes whatever the budget hands it. Its
 // Acquire has the same signature as *ratebudget.Budget's.
+// As the real one does, it ends the context of a request when its slot is given
+// back.
 type testBudget struct {
-	max   int
-	count atomic.Int64
+	max      int
+	count    atomic.Int64 // how often it was asked
+	released atomic.Int64 // how many slots were given back
 }
 
 var errTestSpent = errors.New("test budget spent")
@@ -36,7 +44,8 @@ func (b *testBudget) Acquire(ctx context.Context, _ string) (context.Context, fu
 	if int(b.count.Add(1)) > b.max {
 		return nil, func() {}, errTestSpent
 	}
-	return ctx, func() {}, nil
+	ctx, cancel := context.WithTimeout(ctx, b.Limits().RequestTimeout)
+	return ctx, func() { cancel(); b.released.Add(1) }, nil
 }
 
 func (b *testBudget) Limits() ratebudget.Limits {
@@ -84,9 +93,14 @@ func TestActiveRunRefusesUngrantedHost(t *testing.T) {
 	defer srv.Close()
 	// The scope allows a documentation range, not loopback, so 127.0.0.1 is out.
 	e := newEngine(t, Config{Allow: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}, Active: true}, newTestBudget(100), port)
-	res, _ := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
+	res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
 	if len(res.Findings) != 0 {
 		t.Errorf("findings against an ungranted host: %v", res.Findings)
+	}
+	// One connection that fails does not end the run: each probe is tried, and
+	// counted as not seen.
+	if want := len(probeParams) + 1; err != nil || res.Stopped != "" || res.Counts[engine.CountRequests] != want || res.Counts[engine.CountNotSeen] != want {
+		t.Errorf("counts %v, stopped %q, %v; want %d requests, all not_seen", res.Counts, res.Stopped, err, want)
 	}
 	if n := accepted.Load(); n != 0 {
 		t.Errorf("the ungranted host was reached %d times", n)
@@ -100,13 +114,24 @@ func TestActiveRunRefusesUngrantedHost(t *testing.T) {
 func TestReflectedXSSProven(t *testing.T) {
 	srv, port, _ := tlsServer(t, reflectHandler)
 	defer srv.Close()
-	e := newEngine(t, Config{OnlyLoopback: true, Active: true}, newTestBudget(100), port)
+	b := newTestBudget(100)
+	e := newEngine(t, Config{OnlyLoopback: true, Active: true}, b, port)
 	res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if !has(res, "web-xss-reflected") {
-		t.Errorf("a reflecting page was not proven as reflected XSS: %v", rules(res))
+		t.Fatalf("a reflecting page was not proven as reflected XSS: %v", rules(res))
+	}
+	if asked, released := b.count.Load(), b.released.Load(); asked != int64(len(probeParams)+1) || released != asked {
+		t.Errorf("%d slots taken and %d given back, want %d of each", asked, released, len(probeParams)+1)
+	}
+	id, err := finding.ID(finding.KindWeb, "web-xss-reflected", "127.0.0.1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := res.Findings[0]; f.ID != id || len(f.Locations) != 1 || f.Locations[0].URL != "https://127.0.0.1:"+strconv.Itoa(port) {
+		t.Errorf("finding %s at %+v, want %s at the host and port", f.ID, f.Locations, id)
 	}
 	for _, f := range res.Findings {
 		if f.Kind != finding.KindWeb || f.Confidence != finding.ConfidenceHigh || f.CWE == "" || f.OWASP == "" ||
@@ -167,6 +192,9 @@ func TestBudgetStopsTheRun(t *testing.T) {
 	if !has(res, "web-xss-reflected") || res.Stopped != engine.StopBudget || res.Counts[engine.CountRequests] != 1 {
 		t.Errorf("findings %v, stopped %q, counts %v", rules(res), res.Stopped, res.Counts)
 	}
+	if n := b.count.Load(); n != 2 {
+		t.Errorf("the budget was asked %d times, want 2: a run that was refused does not ask again", n)
+	}
 	// Six probes and one OPTIONS request: a budget of exactly that is no stop.
 	e = newEngine(t, Config{OnlyLoopback: true, Active: true}, newTestBudget(len(probeParams)+1), port)
 	if res, err = e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind}); err != nil || res.Stopped != "" {
@@ -183,6 +211,9 @@ func TestACanceledActiveRunSaysSo(t *testing.T) {
 	res, err := e.Run(ctx, engine.Target{Root: "127.0.0.1", Kinds: webKind})
 	if err != nil || res.Stopped != engine.StopCanceled {
 		t.Errorf("stopped %q, %v; want %q", res.Stopped, err, engine.StopCanceled)
+	}
+	if n := b.count.Load(); n != 1 || res.Counts[engine.CountNotSeen] != 0 {
+		t.Errorf("the budget was asked %d times, counts %v; want one request, and none not_seen", n, res.Counts)
 	}
 }
 
@@ -400,8 +431,8 @@ func TestDroppedProbesAreNotSeen(t *testing.T) {
 	})
 	e := newEngine(t, Config{OnlyLoopback: true, Active: true}, newTestBudget(100), port)
 	res, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind})
-	if want := len(probeParams) + 1; err != nil || res.Counts[engine.CountNotSeen] != want || res.Counts[engine.CountRequests] != want {
-		t.Errorf("counts = %v, %v; want %d requests, all not_seen", res.Counts, err, want)
+	if want := len(probeParams) + 1; err != nil || res.Stopped != "" || res.Counts[engine.CountNotSeen] != want || res.Counts[engine.CountRequests] != want {
+		t.Errorf("counts = %v, stopped %q, %v; want %d requests, all not_seen", res.Counts, res.Stopped, err, want)
 	}
 }
 
@@ -517,5 +548,220 @@ func TestACompressedPageIsNotSeen(t *testing.T) {
 	}
 	if n := other.Load(); n != 0 {
 		t.Errorf("%d requests do not ask for a plain page", n)
+	}
+}
+
+// The engine checks the web kind, over the network.
+func TestSpec(t *testing.T) {
+	s := New(Config{}, newTestBudget(1)).Spec()
+	if s.Name != Name || !s.Network || !slices.Equal(s.Kinds, webKind) {
+		t.Errorf("spec = %+v", s)
+	}
+}
+
+// An address is taken as it is. No name is an error, and not the address zero.
+func TestResolveAnAddressOrNothing(t *testing.T) {
+	resolve := New(Config{}, newTestBudget(1)).resolve
+	for _, host := range []string{"127.0.0.1", "::1"} {
+		addrs, err := resolve(context.Background(), host)
+		if err != nil || !slices.Equal(addrs, []netip.Addr{netip.MustParseAddr(host)}) {
+			t.Errorf("resolve(%s) = %v, %v", host, addrs, err)
+		}
+	}
+	addrs, err := resolve(context.Background(), "")
+	var notFound *net.DNSError
+	if len(addrs) != 0 || !errors.As(err, &notFound) {
+		t.Errorf("resolve of no name = %v, %v; want no address and a DNS error", addrs, err)
+	}
+}
+
+// A run that cannot start says why and sends nothing.
+func TestARunThatCannotStartSendsNothing(t *testing.T) {
+	here, public := netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("203.0.113.9")
+	errOther := errors.New("other")
+	for _, tt := range []struct {
+		name   string
+		addrs  []netip.Addr
+		lookup error
+		want   error
+	}{
+		{"the lookup fails", nil, errOther, errResolve},
+		{"the lookup fails and gives an address", []netip.Addr{here}, errOther, errResolve},
+		{"no address", []netip.Addr{}, nil, errResolve},
+		{"a second address that is not this machine", []netip.Addr{here, public}, nil, errLoopback},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, port, accepted := tlsServer(t, reflectHandler)
+			b := newTestBudget(100)
+			e := newEngine(t, Config{OnlyLoopback: true, Active: true}, b, port)
+			e.resolve = func(context.Context, string) ([]netip.Addr, error) { return tt.addrs, tt.lookup }
+			res, err := e.Run(context.Background(), engine.Target{Root: "host.example", Kinds: webKind})
+			if err != tt.want || b.count.Load() != 0 || accepted.Load() != 0 || res.Counts != nil {
+				t.Errorf("Run = %+v, %v, asked the budget %d times; want %v and never", res, err, b.count.Load(), tt.want)
+			}
+		})
+	}
+}
+
+// Every request names the host and Cops and asks for the connection to be
+// closed. Only the script probes have a query.
+func TestTheRequestsAsTheyAreSent(t *testing.T) {
+	var mu sync.Mutex
+	var got []string
+	_, port, _ := tlsServer(t, func(_ http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		// The marker is another one in every run.
+		uri, _, _ := strings.Cut(r.RequestURI, "%3Ccops")
+		got = append(got, strings.Join([]string{r.Method, uri, r.Host, r.UserAgent(), strconv.FormatBool(r.Close)}, " "))
+	})
+	e := newEngine(t, Config{OnlyLoopback: true, Active: true}, newTestBudget(100), port)
+	if _, err := e.Run(context.Background(), engine.Target{Root: "127.0.0.1", Kinds: webKind}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	var want []string
+	for _, p := range probeParams {
+		want = append(want, "GET /?"+p+"= 127.0.0.1 cops true")
+	}
+	want = append(want, "OPTIONS / 127.0.0.1 cops true")
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(got, want) {
+		t.Errorf("requests = %q, want %q", got, want)
+	}
+}
+
+// A host name that makes no URL is an error of the run, and no clean result.
+func TestAHostThatMakesNoURLIsAnError(t *testing.T) {
+	_, port, _ := tlsServer(t, reflectHandler)
+	e := newEngine(t, Config{OnlyLoopback: true, Active: true}, newTestBudget(100), port)
+	e.resolve = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	}
+	res, err := e.Run(context.Background(), engine.Target{Root: "bad host", Kinds: webKind})
+	var bad *url.Error
+	if !errors.As(err, &bad) || res.Counts != nil {
+		t.Errorf("Run = %+v, %v; want the error of the URL alone", res, err)
+	}
+}
+
+// endedConn is a connection whose other side has closed it.
+type endedConn struct {
+	net.Conn // nil: a method that is not below is not expected
+	deadline time.Time
+	closed   bool
+}
+
+func (c *endedConn) Read([]byte) (int, error)      { return 0, io.EOF }
+func (c *endedConn) Write(p []byte) (int, error)   { return len(p), nil }
+func (c *endedConn) SetDeadline(t time.Time) error { c.deadline = t; return nil }
+func (c *endedConn) Close() error                  { c.closed = true; return nil }
+
+// checkerWith is a checker whose connections come from dial.
+func checkerWith(ctx context.Context, host string, dial egress.DialFunc) *checker {
+	return &checker{ctx: ctx, dial: dial, host: host, addr: netip.MustParseAddr("127.0.0.1"), port: httpsPort, counts: map[engine.Count]int{}}
+}
+
+// A connection has the deadline of its request and is closed. One that ends
+// in the handshake is no answer and no error, whatever the host is called.
+func TestAnEndedConnectionIsNoAnswer(t *testing.T) {
+	deadline := time.Now().Add(time.Hour)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	conn := &endedConn{}
+	c := checkerWith(ctx, "bad host", func(context.Context, string, string) (net.Conn, error) { return conn, nil })
+	resp, err := c.exchange(ctx, http.MethodGet, "/", "")
+	if resp != nil || err != nil {
+		t.Errorf("exchange = %+v, %v; want no answer and no error", resp, err)
+	}
+	if !conn.closed || !conn.deadline.Equal(deadline) {
+		t.Errorf("closed %v, deadline %v; want it closed, and %v", conn.closed, conn.deadline, deadline)
+	}
+}
+
+// silentConn takes what is written and never answers.
+type silentConn struct {
+	net.Conn // nil: a method that is not below is not expected
+	wrote    func()
+	closed   chan struct{}
+	once     sync.Once
+}
+
+func (c *silentConn) Read([]byte) (int, error)    { <-c.closed; return 0, net.ErrClosed }
+func (c *silentConn) Write(p []byte) (int, error) { c.wrote(); return len(p), nil }
+func (c *silentConn) Close() error                { c.once.Do(func() { close(c.closed) }); return nil }
+
+// A request that is canceled while a host is silent in the handshake ends at
+// once: it has no deadline here.
+func TestACanceledHandshakeEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	conn := &silentConn{wrote: cancel, closed: make(chan struct{})}
+	t.Cleanup(func() { _ = conn.Close() })
+	c := checkerWith(ctx, "127.0.0.1", func(context.Context, string, string) (net.Conn, error) { return conn, nil })
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if resp, err := c.exchange(ctx, http.MethodGet, "/", ""); resp != nil || err != nil {
+			t.Errorf("exchange = %+v, %v; want no answer and no error", resp, err)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the request still waits for the host")
+	}
+}
+
+// muteConn fails to write a record of application data, after a handshake
+// that went well. With TLS 1.2 the type of a record can be seen.
+type muteConn struct{ net.Conn }
+
+func (c muteConn) Write(p []byte) (int, error) {
+	const applicationData = 23
+	if len(p) > 0 && p[0] == applicationData {
+		return 0, errors.New("closed")
+	}
+	return c.Conn.Write(p)
+}
+
+// What a host says before the request could be sent is no answer to it.
+func TestAnAnswerToNoRequestIsNone(t *testing.T) {
+	srv, _, _ := tlsServer(t, reflectHandler) // for its certificate
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	conf := &tls.Config{Certificates: srv.TLS.Certificates, MaxVersion: tls.VersionTLS12}
+	go func() {
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		_, _ = io.WriteString(tls.Server(conn, conf), "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx")
+		_ = conn.Close()
+	}()
+	c := checkerWith(context.Background(), "127.0.0.1", func(ctx context.Context, network, _ string) (net.Conn, error) {
+		conn, err := egress.Dialer(5*time.Second)(ctx, network, l.Addr().String())
+		return muteConn{conn}, err
+	})
+	if resp, err := c.exchange(context.Background(), http.MethodGet, "/", ""); resp != nil || err != nil {
+		t.Errorf("exchange = %+v, %v; want no answer and no error", resp, err)
+	}
+}
+
+// The port stands in a URL only when it is not the one of HTTPS.
+func TestHostURL(t *testing.T) {
+	for _, tt := range []struct {
+		host string
+		port int
+		want string
+	}{
+		{"h.example", 443, "h.example"}, {"h.example", 80, "h.example:80"}, {"h.example", 8443, "h.example:8443"}, {"::1", 8443, "[::1]:8443"},
+	} {
+		if got := hostURL(tt.host, tt.port); got != tt.want {
+			t.Errorf("hostURL(%s, %d) = %s, want %s", tt.host, tt.port, got, tt.want)
+		}
 	}
 }
