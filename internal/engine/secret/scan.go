@@ -23,6 +23,7 @@ import (
 	"github.com/sgnd/cops/internal/engine/dependency"
 	"github.com/sgnd/cops/internal/finding"
 	"github.com/sgnd/cops/internal/githistory"
+	"github.com/sgnd/cops/internal/openfile"
 )
 
 // binaryWindow is how many leading bytes are read for a NUL byte, as git
@@ -558,7 +559,7 @@ func readRegular(p string, info fs.FileInfo, max int64) ([]byte, bool, error) {
 	if again, err := os.Lstat(p); err != nil || !again.Mode().IsRegular() || !os.SameFile(info, again) {
 		return nil, false, errRead
 	}
-	f, err := os.Open(p)
+	f, err := openfile.Open(p)
 	if err != nil {
 		return nil, false, errRead
 	}

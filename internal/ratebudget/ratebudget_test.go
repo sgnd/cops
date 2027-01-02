@@ -334,15 +334,26 @@ func TestAcquireRefusesWithoutALimit(t *testing.T) {
 
 // TestAcquireRefusesACanceledContextEveryTime: a free slot never wins over a
 // context that is done. A select between the two picks by chance, so one try
-// proves nothing.
+// proves nothing. A limit that is reached as well is not the reason given.
 func TestAcquireRefusesACanceledContextEveryTime(t *testing.T) {
-	b := newBudget(Limits{Rate: 1e6, Concurrency: 1, PerTarget: 100, RunTotal: 100, RequestTimeout: time.Second, RunWallClock: time.Minute}, time.Now)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	for i := range 64 {
-		if _, _, err := b.Acquire(ctx, "host"); !errors.Is(err, context.Canceled) {
-			t.Fatalf("try %d: err = %v, want context.Canceled", i, err)
-		}
+	for _, tt := range []struct {
+		name                string
+		perTarget, runTotal int
+	}{
+		{"no limit reached", 100, 100},
+		{"the limit of the host reached", 0, 100},
+		{"the limit of the run reached", 100, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := newBudget(Limits{Rate: 1e6, Concurrency: 1, PerTarget: tt.perTarget, RunTotal: tt.runTotal, RequestTimeout: time.Second, RunWallClock: time.Minute}, time.Now)
+			for i := range 64 {
+				if _, _, err := b.Acquire(ctx, "host"); !errors.Is(err, context.Canceled) {
+					t.Fatalf("try %d: err = %v, want context.Canceled", i, err)
+				}
+			}
+		})
 	}
 }
 
@@ -364,6 +375,72 @@ func TestAcquireAtTheRunDeadline(t *testing.T) {
 			defer rel()
 			if !errors.Is(err, tt.want) {
 				t.Errorf("err = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+// TestAcquireChecksAgainAroundTheToken: the run or the context may end after
+// the count is reserved: before the token is taken, or while the request waits
+// for it. The request is refused then, and holds no count and no slot. Acquire
+// reads the clock when it reserves the count, before the token and after the
+// wait; at the read named here the run or the context is over.
+func TestAcquireChecksAgainAroundTheToken(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		tokens float64 // at the start; with none the request waits a millisecond
+		read   int
+		cancel bool // the context ends, not the run
+		want   error
+		left   float64 // the tokens after it
+	}{
+		{"the run ends before the token", 1, 2, false, ErrRunDeadline, 1},
+		{"the context is canceled before the token", 1, 2, true, context.Canceled, 1},
+		{"the run ends right after the token", 1, 3, false, ErrRunDeadline, 0},
+		{"the run ends during the wait", 0, 3, false, ErrRunDeadline, -1},
+		{"the context is canceled during the wait", 0, 3, true, context.Canceled, -1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := newBudget(Limits{Rate: 1000, Concurrency: 1, PerTarget: 10, RunTotal: 10, RequestTimeout: time.Second, RunWallClock: time.Minute}, time.Now)
+			b.tokens = tt.tokens
+			start := b.lastFill
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			reads, open := 0, false
+			b.now = func() time.Time {
+				if b.mu.TryLock() { // stays locked: Acquire unlocks it
+					open = true
+				}
+				reads++
+				switch {
+				case reads != tt.read:
+				case tt.cancel:
+					cancel()
+				default:
+					return b.deadline
+				}
+				return start
+			}
+			var reqCtx context.Context
+			var err error
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				reqCtx, _, err = b.Acquire(ctx, "host")
+			}()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("Acquire did not end: the lock or the token never came")
+			}
+			if !errors.Is(err, tt.want) || reqCtx != nil {
+				t.Fatalf("context %v, err = %v, want none and %v", reqCtx, err, tt.want)
+			}
+			if b.runTotal != 0 || b.perTarget["host"] != 0 || len(b.sem) != 0 || b.tokens != tt.left {
+				t.Errorf("counted %d for the run and %d for the host, %d slots in use, %v tokens left; want 0, 0, 0 and %v", b.runTotal, b.perTarget["host"], len(b.sem), b.tokens, tt.left)
+			}
+			if open {
+				t.Error("the clock was read without the lock")
 			}
 		})
 	}

@@ -15,6 +15,16 @@
 //     line is older than 1.17, or that has none, every version the go.sum
 //     next to it holds is checked as well as go.mod's: a go.sum line the
 //     build does not use can only add a finding, never hide one.
+//     Go itself counts as two packages, the standard library and the
+//     toolchain, at the later of the go line and the toolchain line. That is
+//     the lowest Go a build uses by what the file says: a machine may have a
+//     newer one, and GOTOOLCHAIN=local ignores the toolchain line. Everything
+//     known of that release is one finding (gorelease.go), of confidence low.
+//     A go line without a third number (1.22), from Go 1.21 on, names no
+//     release: with no toolchain line
+//     Go itself is not checked, and the file is counted (go_unknown). An
+//     advisory that begins with a later Go than the file names is not
+//     reported.
 //   - npm: package-lock.json and npm-shrinkwrap.json, lockfile version 2
 //     and 3 from "packages", version 1 from "dependencies". Links, folders
 //     and git sources are not from a registry: counted, not matched. A
@@ -50,9 +60,12 @@
 //     registry. The lock is read as the part of TOML Cargo writes it in; any
 //     other form is an error. A Cargo.toml is covered by the Cargo.lock
 //     beside it; or, when it declares no [workspace] itself, by the lock
-//     beside the nearest Cargo.toml above it that declares [workspace] with
-//     no "exclude". That is the one fact read from a manifest
-//     (cargoWorkspace); one where it cannot be told for sure covers nothing.
+//     beside the nearest Cargo.toml above it that declares [workspace], when
+//     it is a member there: "exclude" does not leave it out, and "members"
+//     lists it or the lock names its package. Nothing else is read from
+//     a manifest (cargoWorkspace); one where this cannot be told for sure
+//     covers nothing. A .cargo/config.toml that may make Cargo use other
+//     crates than the lock gives (cargoConfigPlain) counts as unresolved.
 //     Every other Cargo.toml is counted as unsupported.
 //
 // The yarn, pnpm and npm readers are read line by line, in the form their
@@ -120,7 +133,9 @@
 // it is the last affected one. A link, to a file or a folder, is counted as
 // not regular and not followed. A pack folder that is missing, cannot be
 // read, or holds no advisory that parses fails the engine, and so does a
-// pack with no advisory for the ecosystem of a lockfile that was read. Without a pack the engine would need the network to fetch the
+// pack with no advisory for the ecosystem of a lockfile that was read. In the
+// data cops fetched, a file where fewer than half of the entries name its
+// ecosystem fails the engine as well. Without a pack the engine would need the network to fetch the
 // data, so its Spec says so: an offline run skips the kind, and any
 // other run fails it.
 //
@@ -136,7 +151,13 @@
 // +incompatible, is not part of the order), and in the order of their own
 // for the others: Maven's ComparableVersion, PEP 440 for PyPI, and Composer's
 // for Packagist (extversion.go). A PyPI name is compared as PEP 503 writes it,
-// and a Packagist name in lower case. In a range, introduced "0" is the lowest
+// and a Packagist name in lower case. A Go advisory that names a package below
+// a module (example.com/mod/pkg) is about the module read with the longest
+// path the package is below; the finding has confidence medium. A path the
+// lockfiles or the Go database know as a module, or that goes on with another
+// major version (/v2), is not taken for a package. Where the path may as well
+// be a module, the advisory counts as unreadable instead (loader.place), and a
+// range without an end is left out and counted (no_end). In a range, introduced "0" is the lowest
 // version, fixed is exclusive and last_affected inclusive.
 //
 // A finding's severity is the highest CVSS 3 base score of the advisory,
@@ -156,8 +177,7 @@
 //
 // Licences, an SBOM in or out, other
 // ecosystems (Gradle and the rest, and the lockfiles of Python
-// other than requirements files), the Go standard library
-// and toolchain, reachability and the store are later changes. The engine makes no network call and starts no other
+// other than requirements files), reachability and the store are later changes. The engine makes no network call and starts no other
 // program; a test reads its imports to keep it so.
 package dependency
 
@@ -185,8 +205,9 @@ type Config struct {
 	Pack string
 	// Ecosystems are those Pack is known to be whole for; a lockfile of
 	// another one fails the engine. Entries alone do not tell: an advisory
-	// about several ecosystems is in the file of each. Nil means it is not
-	// known, and one entry for the ecosystem is enough.
+	// about several ecosystems is in the file of each. A zip file with the
+	// name of one (npm.zip) must be about it by half of its entries. Nil means
+	// it is not known, and one entry for the ecosystem is enough.
 	Ecosystems []string
 	// KEV is the file of CISA's known exploited vulnerabilities, and EPSS
 	// the file of FIRST's exploit scores. Empty means not used. One that is
@@ -263,6 +284,8 @@ func reasonOf(err error, file string) engine.Reason {
 		return engine.ReasonDataLink
 	case errPackRead, errKEV, errEPSS:
 		return engine.ReasonDataDamaged
+	case ErrPackMixed:
+		return engine.ReasonDataMixed
 	case errPackNone:
 		return engine.ReasonDataEmpty
 	case errPackEcosystem:
@@ -277,7 +300,7 @@ func reasonOf(err error, file string) engine.Reason {
 // Package is one package a lockfile names.
 type Package struct {
 	Ecosystem string // "Go", "npm", "Maven", "PyPI", "Packagist" or "crates.io", as OSV names them
-	Name      string // the module path, the npm name, group:artifact, the PEP 503 name, vendor/name or the crate name
+	Name      string // the module path (or stdlib and toolchain, for Go itself), the npm name, group:artifact, the PEP 503 name, vendor/name or the crate name
 	Version   string // as the lockfile gives it
 	PURL      string // the package URL
 	File      string // the lockfile, relative to the scan root, with forward slashes
@@ -296,6 +319,8 @@ type Summary struct {
 	Unreadable  int `json:"unreadable"`   // advisories that did not parse and are, or may be, about a package read
 	Unsupported int `json:"unsupported"`  // manifests and lockfiles not read yet
 	Unresolved  int `json:"unresolved"`   // dependencies named without a version cops can tell, so not matched
+	NoEnd       int `json:"no_end"`       // advisories that name a package below a module read, left out as their range has no end
+	GoUnknown   int `json:"go_unknown"`   // go.mod files that name no Go release, so Go itself was not checked for them
 }
 
 // counts are the Summary as the run report's counts; a zero is left out.
@@ -305,7 +330,7 @@ func (s Summary) counts() map[engine.Count]int {
 		engine.CountNotRegular: s.NotRegular, engine.CountPackages: s.Packages,
 		engine.CountNotRegistry: s.NotRegistry, engine.CountAdvisories: s.Advisories,
 		engine.CountUnreadable: s.Unreadable, engine.CountUnsupported: s.Unsupported,
-		engine.CountUnresolved: s.Unresolved,
+		engine.CountUnresolved: s.Unresolved, engine.CountGoUnknown: s.GoUnknown, engine.CountNoEnd: s.NoEnd,
 	}
 	out := map[engine.Count]int{}
 	for c, n := range all {

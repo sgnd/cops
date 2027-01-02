@@ -378,8 +378,8 @@ func TestCargoVersion(t *testing.T) {
 	}
 }
 
-// From a Cargo.toml the reader takes one fact: whether it declares a
-// [workspace] table, and whether that table has an "exclude" key. A manifest
+// From a Cargo.toml the reader takes whether it declares a [workspace] table,
+// and the "members" and "exclude" of that table. A manifest
 // where that cannot be told for sure is not known.
 func TestCargoWorkspace(t *testing.T) {
 	const (
@@ -434,25 +434,122 @@ func TestCargoWorkspace(t *testing.T) {
 		"a key with no value":                {"a =\n[workspace]\n", unknown},
 		"a line that is no key":              {"workspace\n", unknown},
 		"not UTF-8":                          {"a = \"\xff\"\n", unknown},
-		"a byte order mark":                  {"\ufeff[workspace]\n", unknown},
+		"a byte order mark":                  {"\ufeff[workspace]\n", workspace},
+		"two byte order marks":               {"\ufeff\ufeff[workspace]\n", unknown},
 		"a control character":                {"a = \"\x01\"\n", unknown},
 		"a lone carriage return":             {"[workspace]\rmembers = []\n", unknown},
 		"a header of too many keys":          {"[" + strings.Repeat("a.", 100) + "a]\n", unknown},
 		"arrays nested too deep":             {"a = " + strings.Repeat("[", 100) + strings.Repeat("]", 100) + "\n", unknown},
 	} {
-		declared, exclude, ok := cargoWorkspace([]byte(c.src))
+		m := cargoWorkspace([]byte(c.src))
+		exclude := len(m.exclude) > 0 || m.odd
 		got := unknown
 		switch {
-		case !ok:
-		case exclude && declared:
+		case !m.known:
+		case exclude && m.declared:
 			got = excluded
-		case declared:
+		case m.declared:
 			got = workspace
 		case !exclude:
 			got = none
 		}
 		if got != c.want {
-			t.Errorf("%s: declared %v, exclude %v, ok %v; want %d", name, declared, exclude, ok, c.want)
+			t.Errorf("%s: %+v; want %d", name, m, c.want)
+		}
+	}
+}
+
+// A workspace leaves out the folders its "exclude" starts the path of, but
+// none that "members" starts the path of; and it lists those that "members"
+// names, by a path or a pattern.
+func TestCargoWorkspaceMembers(t *testing.T) {
+	const excluded, listed, neither = "excluded", "listed", "neither"
+	for _, c := range []struct{ keys, rel, want string }{
+		{`exclude = ["x"]`, "a", neither},
+		{`exclude = ["x"]`, "x", excluded},
+		{`exclude = ["x"]`, "x/b", excluded},
+		{`exclude = ["x"]`, "xy", neither},
+		{`exclude = ["x"]`, "a/x", neither},
+		{`exclude = ["./x/"]`, "x/b", excluded},
+		{`exclude = []`, "x", neither},
+		{`exclude = [""]`, "a", excluded},
+		{"exclude = [\n  'x', # one\n  'y',\n]", "y", excluded},
+		{"members = ['x/a']\nexclude = ['x']", "x/a", listed},
+		{"members = ['x/a']\nexclude = ['x']", "x/b", excluded},
+		{"members = ['x/*']\nexclude = ['x/b']", "x/b", excluded},
+		{"members = ['a']\nexclude = ['a/b']", "a/b", neither},
+		{"members = ['a']", "a/b", neither},
+		{"members = ['./a/']", "a", listed},
+		{"members = ['x/*']", "x/b", listed},
+		{"members = ['x/*']", "x/b/c", neither},
+		{"members = ['x/*']", "xy/b", neither},
+		{"members = ['x/**']", "x/b/c", listed},
+		{"members = ['**/c']", "x/b/c", listed},
+		{"members = ['x/[!a]']", "x/b", listed},
+		{"members = ['x/[!a]']", "x/a", neither},
+		{"members = ['x/[']", "x/[", neither},
+		{"members = ['../a']", "a", neither},
+		// What cannot be placed may leave out all but the listed members.
+		{`exclude = ["x/*"]`, "a", excluded},
+		{`exclude = ["../x"]`, "a", excluded},
+		{`exclude = ["/x"]`, "a", excluded},
+		{`exclude = ["\u0078"]`, "a", excluded},
+		{`exclude = "x"`, "a", excluded},
+		{`exclude.x = ["x"]`, "a", excluded},
+		{"members = ['a']\nexclude = ['x/*']", "a", listed},
+	} {
+		m := cargoWorkspace([]byte("[workspace]\n" + c.keys + "\n"))
+		got := neither
+		switch {
+		case m.excludes(c.rel):
+			got = excluded
+		case m.lists(c.rel):
+			got = listed
+		}
+		if !m.known || !m.declared || got != c.want {
+			t.Errorf("%s: %s is %s in %+v, want %s", c.keys, c.rel, got, m, c.want)
+		}
+	}
+}
+
+// The name of a package is read where it is a plain string.
+func TestCargoManifestName(t *testing.T) {
+	for src, want := range map[string]string{
+		"[package]\nname = \"fake-app\"\n": "fake-app", "package.name = 'fake-app'\n": "fake-app", "[workspace]\n": "",
+		"[package]\nname.workspace = true\n": "", "[lib]\nname = \"fake-lib\"\n": "", "[package]\nname = \"fake\\u002dapp\"\n": "",
+	} {
+		if m := cargoWorkspace([]byte(src)); !m.known || m.name != want {
+			t.Errorf("%q: %+v, want the name %q", src, m, want)
+		}
+	}
+}
+
+// Only settings that make Cargo use other crates than the lock gives, or that
+// may, make a settings file one that is not plain.
+func TestCargoConfigPlain(t *testing.T) {
+	for src, want := range map[string]bool{
+		"": true,
+		"[build]\njobs = 4\nrustflags = [\"-C\", \"link-arg=-s\"]\n":                                                     true,
+		"[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"vendor\"\n": true,
+		"[registries.crates-io]\nprotocol = \"sparse\"\n":                                                                true,
+		"[patch.crates-io]\nfake-crate = { path = \"../fake\" }\n":                                                       true,
+		"[resolver]\nincompatible-rust-versions = \"fallback\"\n":                                                        true,
+		"[alias]\npaths = \"run\"\n":                                                                                     true,
+		"\ufeff[build]\njobs = 4\n":                                                                                      true,
+		"paths = [\"../fake\"]\n":                                                                                        false,
+		"\ufeffpaths = [\"../fake\"]\n":                                                                                  false,
+		"\"paths\" = [\"../fake\"]\n":                                                                                    false,
+		"include = \"more.toml\"\n":                                                                                      false,
+		"[[include]]\npath = \"more.toml\"\n":                                                                            false,
+		"[resolver]\nlockfile-path = \"x/Cargo.lock\"\n":                                                                 false,
+		"resolver.lockfile-path = \"x/Cargo.lock\"\n":                                                                    false,
+		"resolver = { lockfile-path = \"x/Cargo.lock\" }\n":                                                              false,
+		"\"p\\u0061ths\" = [\"../fake\"]\n":                                                                              false,
+		"[build\n":                                                                                                       false,
+		"a = \"\xff\"\n":                                                                                                 false,
+	} {
+		if got := cargoConfigPlain([]byte(src)); got != want {
+			t.Errorf("%q: %v, want %v", src, got, want)
 		}
 	}
 }
@@ -464,9 +561,10 @@ func FuzzCargoWorkspace(f *testing.F) {
 	f.Add([]byte("a = { b = [1, { c = '''x'''}], d = \"\"\"e\\\n\"\"\" }\n"))
 	f.Add([]byte("workspace.members = []\n"))
 	f.Fuzz(func(t *testing.T, src []byte) {
-		declared, exclude, ok := cargoWorkspace(src)
-		if !ok && (declared || exclude) || exclude && !declared {
-			t.Fatalf("declared %v, exclude %v, ok %v", declared, exclude, ok)
+		m := cargoWorkspace(src)
+		exclude := len(m.exclude) > 0 || m.odd
+		if !m.known && (m.declared || exclude) || exclude && !m.declared {
+			t.Fatalf("%+v", m)
 		}
 	})
 }

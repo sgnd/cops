@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/sgnd/cops/internal/finding"
+	"github.com/sgnd/cops/internal/openfile"
 )
 
 // The scan's errors. They are fixed text: no path, no name, no content.
@@ -312,7 +313,7 @@ func readFile(p string, info fs.FileInfo, n int64) ([]byte, error) {
 	if again, err := os.Lstat(p); err != nil || !again.Mode().IsRegular() || !os.SameFile(info, again) {
 		return nil, errRead
 	}
-	f, err := os.Open(p)
+	f, err := openfile.Open(p)
 	if err != nil {
 		return nil, errRead
 	}
