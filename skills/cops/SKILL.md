@@ -133,7 +133,10 @@ skip the kind and do not change the files on your own. Tell the human:
 The folders of installed packages (a `node_modules` beside a `package.json`
 or a lockfile, and what Composer installed in its vendor-dir) are passed
 over by Cops itself, counted as `installed` and named in
-`installed_folders` of the kind; they need nothing from the human.
+`installed_folders` of the kind; they need nothing from the human. For the
+package check `installed` counts vendored crates, vendored Go modules and
+Python virtual environments. The packages in such an environment are checked
+only as far as a requirements file pins them: tell the human that.
 
 ## Rules
 

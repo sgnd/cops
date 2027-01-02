@@ -159,6 +159,7 @@ func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summ
 type leftOut struct {
 	noEnd       []string // the advisories Summary.NoEnd counts, at most engine.MaxNoEnd
 	unsupported []string // the files Summary.Unsupported counts, at most engine.MaxUnsupported
+	installed   []string // the folders Summary.Installed counts, at most engine.MaxInstalled: virtual environments first, as no lockfile gives what is in them
 }
 
 // firstFiles are the first engine.MaxUnsupported of files, sorted. One whose
@@ -183,6 +184,9 @@ func (e *Engine) scan(ctx context.Context, root string, left *leftOut) (_ []find
 	if err != nil {
 		return nil, Summary{}, met.failed, err
 	}
+	left.unsupported = firstFiles(met.unsupported)
+	left.installed = append(firstFiles(met.envs), firstFiles(met.copies)...)
+	left.installed = left.installed[:min(len(left.installed), engine.MaxInstalled)]
 	// Nothing read while something was found is not a clean scan.
 	if sum.Files == 0 && sum.TooLarge+sum.NotRegular > 0 {
 		return nil, Summary{}, met.skipped, errSkipped
@@ -193,7 +197,6 @@ func (e *Engine) scan(ctx context.Context, root string, left *leftOut) (_ []find
 	if sum.Files == 0 {
 		return nil, sum, "", nil // no package to look up
 	}
-	left.unsupported = firstFiles(met.unsupported)
 	p, err := e.load(ctx, pkgs, met.goMods, &sum)
 	if err != nil {
 		return nil, Summary{}, "", err
@@ -356,6 +359,8 @@ type met struct {
 	skipped     string            // a lockfile that is a link or over the size limit
 	unsupported []string          // the manifests and lockfiles that are not read, all of them
 	goMods      map[string]bool   // the Go modules the go.mod files name
+	copies      []string          // the folders of packages that are passed over and counted (copies), without the virtual environments
+	envs        []string          // the virtual environments
 }
 
 // first sets at to rel when it names nothing yet.
@@ -386,6 +391,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 	m.goMods = sib.goMods
 	var pkgs []Package
 	installed := newInstalled(sib)
+	copied := &copies{sib: sib, modules: map[string]bool{}}
 	lockDirs := map[string]bool{}     // folders, relative to root, with an npm lockfile
 	var manifests []string            // folders, relative to root, with a package.json
 	composerDirs := map[string]bool{} // folders, relative to root, with a composer.lock
@@ -440,10 +446,9 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 			// may hold real manifests, so their lockfiles give findings and
 			// their package.json files count as unsupported. That fails
 			// closed; a list of folders to leave out is a later change.
-			// A vendor folder made by go mod vendor holds no go.mod (only
-			// the packages and modules.txt, which is not read; the go.mod
-			// at the root lists the same versions). A go.mod copied into
-			// vendor by hand is read like any other and can only add
+			// What cargo vendor and go mod vendor write, and a Python virtual
+			// environment, are passed over and counted (copies). Anything else
+			// in a vendor folder is read like the rest, and can only add
 			// findings.
 			// What composer install puts in its vendor-dir is passed over
 			// too: the composer.lock gives the version of every package in
@@ -466,6 +471,15 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 				}
 				return fs.SkipDir
 			case installed.Folder(p, rel):
+				return fs.SkipDir
+			}
+			if is, env := copied.folder(p, rel); is {
+				sum.Installed++
+				if env {
+					m.envs = append(m.envs, rel)
+				} else {
+					m.copies = append(m.copies, rel)
+				}
 				return fs.SkipDir
 			}
 			return nil
@@ -558,44 +572,8 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		}
 		return m
 	}
-	cargoLocks := map[string]cargoLock{} // by the folder of a Cargo.lock
-	lockOf := func(dir string) cargoLock {
-		l, seen := cargoLocks[dir]
-		if !seen {
-			var counted Summary // the walk has counted the lock
-			src, _ := sib.read(path.Join(dir, "Cargo.lock"), &counted)
-			l = readCargoLock(src)
-			cargoLocks[dir] = l
-		}
-		return l
-	}
-	// vendored says whether cargo vendor wrote the crate in dir, and a lock above
-	// gives that crate, at that version, with a source: its advisories are then
-	// looked up through the lock. Such a crate is no member of a workspace.
-	vendored := func(dir string) bool {
-		if sib.kindOf(path.Join(dir, ".cargo-checksum.json")) != kindFile {
-			return false
-		}
-		var counted Summary
-		src, _ := sib.read(path.Join(dir, "Cargo.toml"), &counted)
-		name, version := cargoPackage(src)
-		if name == "" || version == "" {
-			return false
-		}
-		for dir != "." {
-			if dir = path.Dir(dir); cargoDirs[dir] && lockOf(dir).sourced[cargoAt(name, version)] {
-				return true
-			}
-		}
-		return false
-	}
-	var own []string               // the folders of the manifests that are not vendored
-	named := map[string][]string{} // of those, by the name of their package
+	named := map[string][]string{} // the folders of the manifests, by the name of their package
 	for _, dir := range cargoManifests {
-		if vendored(dir) {
-			continue
-		}
-		own = append(own, dir)
 		if name := workspaceOf(dir).name; name != "" {
 			named[name] = append(named[name], dir)
 		}
@@ -605,12 +583,12 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		// The name says nothing when another manifest there has it too: one of
 		// the two is a copy. One with its own lock, or one that is excluded, is
 		// not there.
-		return lockOf(lock).local[name] && !slices.ContainsFunc(named[name], func(dir string) bool {
+		return sib.cargoLock(lock).local[name] && !slices.ContainsFunc(named[name], func(dir string) bool {
 			return dir != from && pathUnder(dir, lock) &&
 				(dir == lock || !cargoDirs[dir] && !workspaceOf(lock).excludes(cargoBelow(dir, lock)))
 		})
 	}
-	for _, dir := range own {
+	for _, dir := range cargoManifests {
 		if !cargoCovered(dir, cargoDirs, manifestDirs, workspaceOf, local) {
 			sum.Unsupported++
 			m.unsupported = append(m.unsupported, path.Join(dir, "Cargo.toml"))

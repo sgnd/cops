@@ -5,7 +5,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -228,7 +230,13 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, co
 			d.Notes = append(d.Notes, noEndNote(n, k.NoEnd))
 		}
 		if n := k.Counts[engine.CountUnsupported]; k.Kind == finding.KindDependency && n > 0 {
-			d.Notes = append(d.Notes, unsupportedNote(n, k.Unsupported))
+			d.Notes = append(d.Notes, unsupportedNote(n, k.Unsupported, func(file string) bool {
+				info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(path.Dir(file)), ".cargo-checksum.json"))
+				return err == nil && info.Mode().IsRegular()
+			}))
+		}
+		if n := k.Counts[engine.CountInstalled]; k.Kind == finding.KindDependency && n > 0 {
+			d.Notes = append(d.Notes, copiesNote(n, k.Installed))
 		}
 		if k.Kind == finding.KindSecret && k.Counts[engine.CountUnreadable] > 0 {
 			d.Notes = append(d.Notes, "secret: some text files have a NUL byte, so they were not checked")
@@ -442,18 +450,22 @@ func listed(n int, names []string) string {
 
 // unsupportedNote says that the packages of n files were not checked, names
 // the first of them, and says what a person can do for each sort that is
-// named. The names are text from the scanned folder; the text answer cleans
-// them.
-func unsupportedNote(n int, files []string) string {
+// named; vendored says whether cargo vendor wrote the crate of a Cargo.toml. The
+// names are text from the scanned folder; the text answer cleans them.
+func unsupportedNote(n int, files []string, vendored func(file string) bool) string {
 	what := "the packages of 1 file were"
 	if n != 1 {
 		what = fmt.Sprintf("the packages of %d files were", n)
 	}
-	var cargo, lockless, other bool
+	var cargo, vendor, lockless, other bool
 	for _, f := range files {
 		switch path.Base(f) {
 		case "Cargo.toml":
-			cargo = true
+			if vendored(f) {
+				vendor = true
+			} else {
+				cargo = true
+			}
 		case "package.json", "composer.json", "node_modules":
 			lockless = true
 		default:
@@ -464,6 +476,9 @@ func unsupportedNote(n int, files []string) string {
 	if cargo {
 		s += "; a Cargo.toml is checked through a Cargo.lock: list the crate in the members of its workspace, or, when it stands by itself, put it in exclude and give it a Cargo.lock of its own; where two crates of one workspace have the same name, rename or remove the copy"
 	}
+	if vendor {
+		s += "; a crate with a .cargo-checksum.json beside its Cargo.toml was written by cargo vendor, and no Cargo.lock in a folder above it gives that version: run cargo vendor again, or remove the folder"
+	}
 	if lockless {
 		s += "; a package.json, a composer.json or a node_modules folder needs the lockfile of its package manager beside it"
 	}
@@ -471,6 +486,19 @@ func unsupportedNote(n int, files []string) string {
 		s += "; files of another sort, or in another form than their package manager writes, cops does not read yet"
 	}
 	return s
+}
+
+// copiesNote says how many folders of installed packages the package check
+// passed over, names the first of them, and says what is known of the packages
+// in them. The names are text from the scanned folder; the text answer cleans
+// them.
+func copiesNote(n int, folders []string) string {
+	what := "1 folder of installed packages was"
+	if n != 1 {
+		what = fmt.Sprintf("%d folders of installed packages were", n)
+	}
+	return "dependency: " + what + " passed over" + listed(n, folders) +
+		"; crates of cargo vendor and modules of go mod vendor are checked through the Cargo.lock or go.mod of the project, and the packages in a Python virtual environment only as far as a requirements file of the project pins them"
 }
 
 // noEndNote says that n advisories were left out, names the first of them, and

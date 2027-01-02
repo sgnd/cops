@@ -1012,10 +1012,46 @@ func TestUnsupportedFilesAreSaid(t *testing.T) {
 			}
 		}
 	}
-	if got := unsupportedNote(12, []string{"a/uv.lock"}); !strings.Contains(got, "12 files were not checked: a/uv.lock and 11 more;") {
+	if got := unsupportedNote(12, []string{"a/uv.lock"}, nil); !strings.Contains(got, "12 files were not checked: a/uv.lock and 11 more;") {
 		t.Errorf("note = %q", got)
 	}
-	if got := unsupportedNote(1, nil); !strings.Contains(got, "1 file were not checked; ") || !strings.Contains(got, other) {
+	if got := unsupportedNote(1, nil, nil); !strings.Contains(got, "1 file were not checked; ") || !strings.Contains(got, other) {
 		t.Errorf("a file that is not named: %q", got)
+	}
+}
+
+// A crate of cargo vendor that no lock gives has an advice of its own, not the
+// one for a member of a workspace.
+func TestAVendoredCrateThatIsNotCheckedHasItsOwnAdvice(t *testing.T) {
+	const vendor, member = "run cargo vendor again, or remove the folder", "list the crate in the members"
+	files := map[string]string{
+		"go.mod":                        "module example.com/m\n\ngo 1.27.5\n",
+		"vendor/x/Cargo.toml":           "[package]\nname = \"fake\"\nversion = \"1.0.0\"\n",
+		"vendor/x/.cargo-checksum.json": "{}",
+	}
+	args := []string{"blue", "check", "--only", "dependency", "--advisories", advisories(t)}
+	if code, _, stdout := check(t, append(args, tree(t, files))...); code != out.ExitGateFailed || !strings.Contains(stdout, vendor) || strings.Contains(stdout, member) {
+		t.Errorf("a vendored crate: exit %d, %s", code, stdout)
+	}
+	files["own/Cargo.toml"] = "[package]\nname = \"fake-own\"\n"
+	if _, _, stdout := check(t, append(args, tree(t, files))...); !strings.Contains(stdout, vendor) || !strings.Contains(stdout, member) {
+		t.Errorf("both sorts: %s", stdout)
+	}
+}
+
+// Installed packages that the package check passed over are counted and named,
+// and do not fail the gate.
+func TestInstalledPackagesArePassedOverAndSaid(t *testing.T) {
+	root := tree(t, map[string]string{
+		"go.mod":           "module example.com/m\n\ngo 1.27.5\n",
+		".venv/pyvenv.cfg": "home = /usr/bin\n",
+		".venv/lib/python3.12/site-packages/fake/package.json": "{}",
+	})
+	code, a, stdout := check(t, "blue", "check", root, "--only", "dependency", "--advisories", advisories(t))
+	if code != out.ExitOK || !a.Gate.Passed || !strings.Contains(stdout, `"installed":1`) || !strings.Contains(stdout, "dependency: 1 folder of installed packages was passed over: .venv;") {
+		t.Errorf("exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
+	if got := copiesNote(12, []string{".venv", "vendor/a"}); !strings.Contains(got, "12 folders of installed packages were passed over: .venv, vendor/a and 10 more;") {
+		t.Errorf("note = %q", got)
 	}
 }

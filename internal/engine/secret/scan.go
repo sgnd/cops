@@ -140,10 +140,6 @@ func (e *Engine) scan(ctx context.Context, root string) ([]finding.Finding, Summ
 	return s.set.List(), sum, s.installed(), nil
 }
 
-// venvMarkerMax is the largest pyvenv.cfg that marks a virtual environment;
-// the one Python writes is a few lines.
-const venvMarkerMax = 4 << 10
-
 // venvs keeps, per folder (a slash path under the scan root), whether it is
 // a Python virtual environment, so each pyvenv.cfg is read once.
 type venvs map[string]bool
@@ -174,7 +170,7 @@ func (v venvs) interpreter(root, rel string) bool {
 	}
 	is, asked := v[env]
 	if !asked {
-		is = isVenv(filepath.Join(root, filepath.FromSlash(env)))
+		is = dependency.VirtualEnvironment(filepath.Join(root, filepath.FromSlash(env)))
 		v[env] = is
 	}
 	return is
@@ -191,28 +187,6 @@ func digits(s string) bool {
 func isGitDir(dir string) bool {
 	info, err := os.Lstat(filepath.Join(dir, "HEAD"))
 	return err == nil && info.Mode().IsRegular()
-}
-
-// isVenv says whether the folder dir is a Python virtual environment: it
-// holds a regular file pyvenv.cfg of at most venvMarkerMax bytes with a
-// home line that names a folder. Its name does not decide.
-func isVenv(dir string) bool {
-	p := filepath.Join(dir, "pyvenv.cfg")
-	info, err := os.Lstat(p)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > venvMarkerMax {
-		return false
-	}
-	b, whole, err := readRegular(p, info, venvMarkerMax)
-	if err != nil || !whole {
-		return false
-	}
-	for line := range strings.Lines(string(b)) {
-		key, value, ok := strings.Cut(line, "=")
-		if ok && strings.TrimSpace(key) == "home" && strings.TrimSpace(value) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // roots is the scan root as given and with its links resolved, each

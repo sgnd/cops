@@ -63,9 +63,7 @@
 //     beside the nearest Cargo.toml above it that declares [workspace], when
 //     it is a member there: "exclude" does not leave it out, and "members"
 //     lists it or the lock names its package and no other manifest there has
-//     that name. A crate cargo vendor wrote, with a .cargo-checksum.json
-//     beside its Cargo.toml, is covered by a lock above it that gives it, at
-//     that version, with a source. Nothing else is read from
+//     that name. Nothing else is read from
 //     a manifest (cargoWorkspace); one where this cannot be told for sure
 //     covers nothing. A .cargo/config.toml that may make Cargo use other
 //     crates than the lock gives (cargoConfigPlain) counts as unresolved.
@@ -109,7 +107,8 @@
 //
 // The walk does not follow symbolic links (a scan root that is a link is
 // refused), skips the .git folder at the root and every node_modules
-// folder, and counts lockfiles over the size limit and lockfiles that
+// folder, passes over and counts the copies of packages that cargo vendor and
+// go mod vendor write and Python virtual environments (copies), and counts lockfiles over the size limit and lockfiles that
 // are not regular files. When no lockfile was read and some were skipped
 // so, the engine fails.
 //
@@ -269,7 +268,7 @@ func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error
 	if err != nil {
 		return engine.Result{}, &engine.Failure{Err: err, Reason: reasonOf(err, file), File: file}
 	}
-	return engine.Result{Findings: fs, Counts: sum.counts(), NoEnd: left.noEnd, Unsupported: left.unsupported}, nil
+	return engine.Result{Findings: fs, Counts: sum.counts(), NoEnd: left.noEnd, Unsupported: left.unsupported, Installed: left.installed}, nil
 }
 
 // reasonOf says why a scan ended with err. file is the one it is about, "" for
@@ -324,6 +323,7 @@ type Summary struct {
 	Unsupported int `json:"unsupported"`  // manifests and lockfiles not read yet
 	Unresolved  int `json:"unresolved"`   // dependencies named without a version cops can tell, so not matched
 	NoEnd       int `json:"no_end"`       // advisories that name a package below a module read, left out as their range has no end
+	Installed   int `json:"installed"`    // folders of vendored crates and modules and virtual environments, not walked (copies)
 	GoUnknown   int `json:"go_unknown"`   // go.mod files that name no Go release, so Go itself was not checked for them
 }
 
@@ -335,6 +335,7 @@ func (s Summary) counts() map[engine.Count]int {
 		engine.CountNotRegistry: s.NotRegistry, engine.CountAdvisories: s.Advisories,
 		engine.CountUnreadable: s.Unreadable, engine.CountUnsupported: s.Unsupported,
 		engine.CountUnresolved: s.Unresolved, engine.CountGoUnknown: s.GoUnknown, engine.CountNoEnd: s.NoEnd,
+		engine.CountInstalled: s.Installed,
 	}
 	out := map[engine.Count]int{}
 	for c, n := range all {

@@ -885,8 +885,8 @@ func TestVendoredCratesAreCoveredByTheLock(t *testing.T) {
 			write(t, dir, rel, content)
 		}
 		fs, sum := scan(t, New(Config{Pack: cratesPack(t)}), dir)
-		if len(fs) != 1 || sum.Unsupported != c.want {
-			t.Errorf("%s: %d findings, %d unsupported; want the one of the lock and %d", name, len(fs), sum.Unsupported, c.want)
+		if len(fs) != 1 || sum.Unsupported != c.want || sum.Installed != 1-c.want {
+			t.Errorf("%s: %d findings, %d unsupported, %d installed; want the one of the lock, %d and %d", name, len(fs), sum.Unsupported, sum.Installed, c.want, 1-c.want)
 		}
 	}
 	// A lock beside the folder, and none above it, covers nothing.
@@ -897,6 +897,98 @@ func TestVendoredCratesAreCoveredByTheLock(t *testing.T) {
 	write(t, dir, "vendor/x/.cargo-checksum.json", checksum)
 	if _, sum := scan(t, New(Config{Pack: cratesPack(t)}), dir); sum.Unsupported != 1 {
 		t.Errorf("a lock that is not above: %d unsupported, want 1", sum.Unsupported)
+	}
+}
+
+// The usual layout of cargo vendor: a crate ships a Cargo.lock of its own, and
+// other files. Cargo uses none of them, so they say nothing of the project. In
+// a crate that no lock above it gives they are read, as anywhere else.
+func TestTheLockAVendoredCrateShipsIsNotRead(t *testing.T) {
+	shipped := "[[package]]\nname = \"fake-crate\"\nversion = \"1.0.0\"\nsource = \"" + cratesSparse + "\"\n" // advCrates covers it
+	for name, c := range map[string]struct {
+		version                       string
+		findings, files, installed, n int // n: unsupported
+	}{
+		"given by the lock above":     {"1.4.1", 1, 1, 1, 0},
+		"not given by the lock above": {"1.4.0", 2, 2, 0, 1},
+	} {
+		root := t.TempDir()
+		write(t, root, "Cargo.toml", "[package]\nname = \"fake-app\"\nversion = \"0.1.0\"\n")
+		write(t, root, "Cargo.lock", cratesLock)
+		write(t, root, "vendor/fake-crate/Cargo.toml", "[package]\nname = \"fake-crate\"\nversion = \""+c.version+"\"\n")
+		write(t, root, "vendor/fake-crate/.cargo-checksum.json", `{"files": {}, "package": null}`)
+		write(t, root, "vendor/fake-crate/Cargo.lock", shipped)
+		write(t, root, "vendor/fake-crate/site/package.json", "{}")
+		res, err := New(Config{Pack: cratesPack(t)}).Run(context.Background(), engine.Target{Root: root})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Findings) != c.findings || res.Counts[engine.CountFiles] != c.files || res.Counts[engine.CountInstalled] != c.installed || res.Counts[engine.CountUnsupported] != c.n {
+			t.Errorf("%s: %d findings, counts %v; want %+v", name, len(res.Findings), res.Counts, c)
+		}
+		if want := []string{"vendor/fake-crate"}; c.installed == 1 && !slices.Equal(res.Installed, want) {
+			t.Errorf("%s: named %v, want %v", name, res.Installed, want)
+		}
+	}
+}
+
+// go mod vendor copies every file beside a package, and below Go 1.17 the
+// go.mod of each module. A module that modules.txt and the go.mod of the project
+// both name is passed over; anything else in vendor is read.
+func TestVendoredGoModulesArePassedOver(t *testing.T) {
+	const modules = "# example.invalid/fake/mod v1.4.0\n## explicit\nexample.invalid/fake/mod\n# example.invalid/fake/other v1.0.0\nexample.invalid/fake/other\n"
+	files := map[string]string{
+		"go.mod":                                         modApp,
+		"vendor/modules.txt":                             modules,
+		"vendor/example.invalid/fake/mod/go.mod":         "module example.invalid/fake/mod\n\ngo 1.22\n\nrequire example.invalid/fake/deep v1.0.0\n",
+		"vendor/example.invalid/fake/mod/package.json":   "{}",
+		"vendor/example.invalid/fake/other/package.json": "{}", // go.mod does not name it
+	}
+	for name, c := range map[string]struct {
+		without                string
+		pkgs                   []string
+		unsupported, installed int
+	}{
+		"vendored":            {"", []string{"example.invalid/fake/mod@v1.4.0"}, 1, 1},
+		"no modules.txt":      {"vendor/modules.txt", []string{"example.invalid/fake/mod@v1.4.0", "example.invalid/fake/deep@v1.0.0"}, 2, 0},
+		"no go.mod beside it": {"go.mod", []string{"example.invalid/fake/deep@v1.0.0"}, 2, 0},
+	} {
+		root := t.TempDir()
+		for rel, content := range files {
+			if rel != c.without {
+				write(t, root, rel, content)
+			}
+		}
+		var sum Summary
+		pkgs, m, err := readLockfiles(context.Background(), root, 1<<20, &sum)
+		if err != nil || !slices.Equal(names(pkgs), c.pkgs) || sum.Unsupported != c.unsupported || sum.Installed != c.installed || len(m.copies) != c.installed {
+			t.Errorf("%s: %v, %+v, passed over %v, %v; want %v, %d unsupported, %d installed", name, names(pkgs), sum, m.copies, err, c.pkgs, c.unsupported, c.installed)
+		}
+	}
+}
+
+// What the packages in a Python virtual environment ship says nothing of the
+// project. A folder without the marker Python writes is read, and so is a scan
+// root that has one.
+func TestVirtualEnvironmentsArePassedOver(t *testing.T) {
+	for name, c := range map[string]struct {
+		marker, at             string
+		unsupported, installed int
+	}{
+		"an environment": {"home = /usr/bin\n", ".venv/", 0, 1},
+		"without a home": {"version = 3.12\n", ".venv/", 2, 0},
+		"the scan root":  {"home = /usr/bin\n", "", 2, 0},
+	} {
+		root := t.TempDir()
+		write(t, root, "requirements.txt", "fake-py==1.0\n")
+		write(t, root, c.at+"pyvenv.cfg", c.marker)
+		write(t, root, c.at+"lib/python3.12/site-packages/fake_lab/package.json", "{}")
+		write(t, root, c.at+"lib/python3.12/site-packages/fake_lab/uv.lock", "")
+		var sum Summary
+		pkgs, m, err := readLockfiles(context.Background(), root, 1<<20, &sum)
+		if err != nil || !slices.Equal(names(pkgs), []string{"fake-py@1.0"}) || sum.Unsupported != c.unsupported || sum.Installed != c.installed || len(m.envs) != c.installed {
+			t.Errorf("%s: %v, %+v, environments %v, %v; want %d unsupported and %d installed", name, names(pkgs), sum, m.envs, err, c.unsupported, c.installed)
+		}
 	}
 }
 
