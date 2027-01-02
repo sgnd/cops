@@ -108,16 +108,18 @@
 // The walk does not follow symbolic links (a scan root that is a link is
 // refused), skips the .git folder at the root and every node_modules
 // folder, passes over and counts the copies of packages that cargo vendor and
-// go mod vendor write and Python virtual environments (copies), and counts lockfiles over the size limit and lockfiles that
-// are not regular files. When no lockfile was read and some were skipped
-// so, the engine fails.
+// go mod vendor write and that pip puts in a Python virtual environment
+// (copies), and counts lockfiles over the size limit and lockfiles that are
+// not regular files. When no lockfile was read and some were skipped so, the
+// engine fails.
 //
 // Manifests and lockfiles the engine does not read yet (bun.lock, poetry.lock,
 // Gemfile.lock, build.gradle, *.csproj and the like, matched
 // without case, and a lockfile it reads named in another case), each
 // package.json with no npm lockfile in its folder or a folder above it, each
-// Cargo.toml that no Cargo.lock covers (as above), and
-// each composer.json with no composer.lock beside it,
+// Cargo.toml that no Cargo.lock covers (as above),
+// each composer.json with no composer.lock beside it, and each virtual
+// environment with no requirements file in it, beside it or above it
 // are counted as unsupported. When no lockfile was read and some are
 // unsupported, the engine fails: zero findings there would look clean. A
 // requirements file that is not UTF-8 is counted as unsupported too.
@@ -323,7 +325,7 @@ type Summary struct {
 	Unsupported int `json:"unsupported"`  // manifests and lockfiles not read yet
 	Unresolved  int `json:"unresolved"`   // dependencies named without a version cops can tell, so not matched
 	NoEnd       int `json:"no_end"`       // advisories that name a package below a module read, left out as their range has no end
-	Installed   int `json:"installed"`    // folders of vendored crates and modules and virtual environments, not walked (copies)
+	Installed   int `json:"installed"`    // vendored crates and modules, and virtual environments, whose packages were not walked (copies)
 	GoUnknown   int `json:"go_unknown"`   // go.mod files that name no Go release, so Go itself was not checked for them
 }
 

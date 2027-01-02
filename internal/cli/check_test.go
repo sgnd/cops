@@ -1012,10 +1012,10 @@ func TestUnsupportedFilesAreSaid(t *testing.T) {
 			}
 		}
 	}
-	if got := unsupportedNote(12, []string{"a/uv.lock"}, nil); !strings.Contains(got, "12 files were not checked: a/uv.lock and 11 more;") {
+	if got := unsupportedNote(12, []string{"a/uv.lock"}, t.TempDir()); !strings.Contains(got, "12 files were not checked: a/uv.lock and 11 more;") {
 		t.Errorf("note = %q", got)
 	}
-	if got := unsupportedNote(1, nil, nil); !strings.Contains(got, "1 file were not checked; ") || !strings.Contains(got, other) {
+	if got := unsupportedNote(1, nil, t.TempDir()); !strings.Contains(got, "1 file were not checked; ") || !strings.Contains(got, other) {
 		t.Errorf("a file that is not named: %q", got)
 	}
 }
@@ -1023,7 +1023,7 @@ func TestUnsupportedFilesAreSaid(t *testing.T) {
 // A crate of cargo vendor that no lock gives has an advice of its own, not the
 // one for a member of a workspace.
 func TestAVendoredCrateThatIsNotCheckedHasItsOwnAdvice(t *testing.T) {
-	const vendor, member = "run cargo vendor again, or remove the folder", "list the crate in the members"
+	const vendor, member = "put the vendor folder below the folder that holds the Cargo.lock and run cargo vendor again", "list the crate in the members"
 	files := map[string]string{
 		"go.mod":                        "module example.com/m\n\ngo 1.27.5\n",
 		"vendor/x/Cargo.toml":           "[package]\nname = \"fake\"\nversion = \"1.0.0\"\n",
@@ -1040,18 +1040,35 @@ func TestAVendoredCrateThatIsNotCheckedHasItsOwnAdvice(t *testing.T) {
 }
 
 // Installed packages that the package check passed over are counted and named,
-// and do not fail the gate.
+// and do not fail the gate. An environment that no requirements file speaks for
+// does, with what to do. Its name is text of the project.
 func TestInstalledPackagesArePassedOverAndSaid(t *testing.T) {
-	root := tree(t, map[string]string{
+	files := map[string]string{
 		"go.mod":           "module example.com/m\n\ngo 1.27.5\n",
+		"requirements.txt": "fake-py==1.0\n",
 		".venv/pyvenv.cfg": "home = /usr/bin\n",
 		".venv/lib/python3.12/site-packages/fake/package.json": "{}",
-	})
-	code, a, stdout := check(t, "blue", "check", root, "--only", "dependency", "--advisories", advisories(t))
+	}
+	pack := advisories(t)
+	if err := os.WriteFile(filepath.Join(pack, "py.json"), []byte(`{"id":"GHSA-py","affected":[{"package":{"ecosystem":"PyPI","name":"fake-other"},"versions":["1.0"]}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"blue", "check", "--only", "dependency", "--advisories", pack}
+	code, a, stdout := check(t, append(args, tree(t, files))...)
 	if code != out.ExitOK || !a.Gate.Passed || !strings.Contains(stdout, `"installed":1`) || !strings.Contains(stdout, "dependency: 1 folder of installed packages was passed over: .venv;") {
 		t.Errorf("exit %d, gate %+v: %s", code, a.Gate, stdout)
 	}
+	delete(files, "requirements.txt")
+	code, a, stdout = check(t, append(args, tree(t, files))...)
+	if code != out.ExitGateFailed || !slices.Equal(a.Gate.FailedRules, []string{"kind-incomplete"}) || strings.Contains(stdout, `"installed":`) ||
+		!strings.Contains(stdout, "1 file were not checked: .venv; the packages in a Python virtual environment") || !strings.Contains(stdout, "requirements.txt in that environment, and check again") || strings.Contains(stdout, "does not read yet") {
+		t.Errorf("no requirements file: exit %d, gate %+v: %s", code, a.Gate, stdout)
+	}
 	if got := copiesNote(12, []string{".venv", "vendor/a"}); !strings.Contains(got, "12 folders of installed packages were passed over: .venv, vendor/a and 10 more;") {
 		t.Errorf("note = %q", got)
+	}
+	odd := []string{"n\x1b[2Jenv"}
+	if text := (checkData{Notes: []string{copiesNote(1, odd), unsupportedNote(1, odd, t.TempDir())}}).text(); strings.Contains(text, "\x1b") || strings.Count(text, "n?[2Jenv") != 2 {
+		t.Errorf("the text answer does not clean the names: %q", text)
 	}
 }

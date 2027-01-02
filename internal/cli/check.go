@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/sgnd/cops/internal/engine"
+	"github.com/sgnd/cops/internal/engine/dependency"
 	"github.com/sgnd/cops/internal/finding"
 	"github.com/sgnd/cops/internal/gate"
 	"github.com/sgnd/cops/internal/out"
@@ -230,10 +231,7 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, co
 			d.Notes = append(d.Notes, noEndNote(n, k.NoEnd))
 		}
 		if n := k.Counts[engine.CountUnsupported]; k.Kind == finding.KindDependency && n > 0 {
-			d.Notes = append(d.Notes, unsupportedNote(n, k.Unsupported, func(file string) bool {
-				info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(path.Dir(file)), ".cargo-checksum.json"))
-				return err == nil && info.Mode().IsRegular()
-			}))
+			d.Notes = append(d.Notes, unsupportedNote(n, k.Unsupported, root))
 		}
 		if n := k.Counts[engine.CountInstalled]; k.Kind == finding.KindDependency && n > 0 {
 			d.Notes = append(d.Notes, copiesNote(n, k.Installed))
@@ -450,26 +448,33 @@ func listed(n int, names []string) string {
 
 // unsupportedNote says that the packages of n files were not checked, names
 // the first of them, and says what a person can do for each sort that is
-// named; vendored says whether cargo vendor wrote the crate of a Cargo.toml. The
-// names are text from the scanned folder; the text answer cleans them.
-func unsupportedNote(n int, files []string, vendored func(file string) bool) string {
+// named, as the folder root shows it. The names are text from the scanned
+// folder; the text answer cleans them.
+func unsupportedNote(n int, files []string, root string) string {
 	what := "the packages of 1 file were"
 	if n != 1 {
 		what = fmt.Sprintf("the packages of %d files were", n)
 	}
-	var cargo, vendor, lockless, other bool
+	var cargo, vendor, lockless, env, other bool
 	for _, f := range files {
+		at := filepath.Join(root, filepath.FromSlash(f))
 		switch path.Base(f) {
 		case "Cargo.toml":
-			if vendored(f) {
+			if info, err := os.Lstat(filepath.Join(filepath.Dir(at), ".cargo-checksum.json")); err == nil && info.Mode().IsRegular() {
 				vendor = true
 			} else {
 				cargo = true
 			}
 		case "package.json", "composer.json", "node_modules":
 			lockless = true
+		case "site-packages": // of a scan root that is an environment
+			env = true
 		default:
-			other = true
+			if dependency.VirtualEnvironment(at) {
+				env = true
+			} else {
+				other = true
+			}
 		}
 	}
 	s := "dependency: " + what + " not checked" + listed(n, files)
@@ -477,7 +482,10 @@ func unsupportedNote(n int, files []string, vendored func(file string) bool) str
 		s += "; a Cargo.toml is checked through a Cargo.lock: list the crate in the members of its workspace, or, when it stands by itself, put it in exclude and give it a Cargo.lock of its own; where two crates of one workspace have the same name, rename or remove the copy"
 	}
 	if vendor {
-		s += "; a crate with a .cargo-checksum.json beside its Cargo.toml was written by cargo vendor, and no Cargo.lock in a folder above it gives that version: run cargo vendor again, or remove the folder"
+		s += "; a crate with a .cargo-checksum.json beside its Cargo.toml was written by cargo vendor, and no Cargo.lock in a folder above it gives that version: put the vendor folder below the folder that holds the Cargo.lock and run cargo vendor again, or remove the vendor folder when no project uses it"
+	}
+	if env {
+		s += "; the packages in a Python virtual environment are checked through a requirements file in it, beside it or in a folder above it: write one with pip freeze > requirements.txt in that environment, and check again"
 	}
 	if lockless {
 		s += "; a package.json, a composer.json or a node_modules folder needs the lockfile of its package manager beside it"

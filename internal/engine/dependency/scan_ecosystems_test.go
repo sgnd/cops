@@ -968,27 +968,87 @@ func TestVendoredGoModulesArePassedOver(t *testing.T) {
 }
 
 // What the packages in a Python virtual environment ship says nothing of the
-// project. A folder without the marker Python writes is read, and so is a scan
-// root that has one.
-func TestVirtualEnvironmentsArePassedOver(t *testing.T) {
+// project, and is passed over where pip puts it. Everything else in the folder
+// of the environment is read, as a project may keep its own files there.
+func TestVirtualEnvironments(t *testing.T) {
+	const (
+		home  = "home = /usr/bin\n"
+		lock  = `{"lockfileVersion": 3, "packages": {"node_modules/fake-a": {"version": "1.2.3"}}}`
+		pin   = "fake-py==1.0\n"
+		fills = "lib/python3.12/site-packages/fake_lab/package.json"
+	)
 	for name, c := range map[string]struct {
-		marker, at             string
-		unsupported, installed int
+		files       map[string]string
+		pkgs        []string
+		envs        []string // passed over, and a requirements file speaks for it
+		unsupported []string
 	}{
-		"an environment": {"home = /usr/bin\n", ".venv/", 0, 1},
-		"without a home": {"version = 3.12\n", ".venv/", 2, 0},
-		"the scan root":  {"home = /usr/bin\n", "", 2, 0},
+		"requirements beside it":          {map[string]string{"requirements.txt": pin, ".venv/pyvenv.cfg": home, ".venv/" + fills: "{}"}, []string{"fake-py@1.0"}, []string{".venv"}, nil},
+		"requirements above it":           {map[string]string{"requirements.txt": pin, "a/b/env/pyvenv.cfg": home, "a/b/env/" + fills: "{}"}, []string{"fake-py@1.0"}, []string{"a/b/env"}, nil},
+		"a requirements folder beside it": {map[string]string{"requirements/dev.txt": pin, ".venv/pyvenv.cfg": home, ".venv/" + fills: "{}"}, []string{"fake-py@1.0"}, []string{".venv"}, nil},
+		"every folder pip fills, once": {map[string]string{"requirements.txt": pin, "e/pyvenv.cfg": home, "e/" + fills: "{}", "e/lib64/pypy3.10/site-packages/x/uv.lock": "",
+			"e/share/jupyter/lab/staging/package.json": "{}", "e/share/jupyter/lab/staging/yarn.lock": "x"}, []string{"fake-py@1.0"}, []string{"e"}, nil},
+		"the layout of Windows": {map[string]string{"requirements.txt": pin, "e/pyvenv.cfg": home, "e/Lib/site-packages/x/package.json": "{}"}, []string{"fake-py@1.0"}, []string{"e"}, nil},
+		"made in the folder of the project": {map[string]string{"backend/pyvenv.cfg": home, "backend/" + fills: "{}", "backend/requirements.txt": pin, "backend/package-lock.json": lock,
+			"backend/lib/own/uv.lock": "", "backend/share/own/package-lock.json": lock}, []string{"fake-a@1.2.3", "fake-py@1.0", "fake-a@1.2.3"}, []string{"backend"}, []string{"backend/lib/own/uv.lock"}},
+		"the scan root": {map[string]string{"pyvenv.cfg": home, fills: "{}", "requirements.txt": pin}, []string{"fake-py@1.0"}, []string{"lib/python3.12/site-packages"}, nil},
+		"no requirements file": {map[string]string{"go.mod": modApp, ".venv/pyvenv.cfg": home, ".venv/" + fills: "{}", ".venv/share/jupyter/x/package.json": "{}"},
+			[]string{"example.invalid/fake/mod@v1.4.0"}, nil, []string{".venv"}},
+		"requirements in another folder":  {map[string]string{"web/requirements.txt": pin, "api/env/pyvenv.cfg": home, "api/env/" + fills: "{}"}, []string{"fake-py@1.0"}, nil, []string{"api/env"}},
+		"requirements of a package in it": {map[string]string{"go.mod": modApp, "e/pyvenv.cfg": home, "e/lib/python3.12/site-packages/x/requirements.txt": pin}, []string{"example.invalid/fake/mod@v1.4.0"}, nil, []string{"e"}},
+		"the scan root, no requirements":  {map[string]string{"go.mod": modApp, "pyvenv.cfg": home, fills: "{}"}, []string{"example.invalid/fake/mod@v1.4.0"}, nil, []string{"lib/python3.12/site-packages"}},
+		"a marker without a home":         {map[string]string{"requirements.txt": pin, "e/pyvenv.cfg": "version = 3.12\n", "e/" + fills: "{}"}, []string{"fake-py@1.0"}, nil, []string{"e/" + fills}},
+		"an environment with no packages": {map[string]string{"go.mod": modApp, "e/pyvenv.cfg": home}, []string{"example.invalid/fake/mod@v1.4.0"}, nil, nil},
+		"site-packages in another place":  {map[string]string{"requirements.txt": pin, "e/pyvenv.cfg": home, "e/site-packages/package.json": "{}"}, []string{"fake-py@1.0"}, nil, []string{"e/site-packages/package.json"}},
 	} {
 		root := t.TempDir()
-		write(t, root, "requirements.txt", "fake-py==1.0\n")
-		write(t, root, c.at+"pyvenv.cfg", c.marker)
-		write(t, root, c.at+"lib/python3.12/site-packages/fake_lab/package.json", "{}")
-		write(t, root, c.at+"lib/python3.12/site-packages/fake_lab/uv.lock", "")
+		for rel, content := range c.files {
+			write(t, root, rel, content)
+		}
 		var sum Summary
 		pkgs, m, err := readLockfiles(context.Background(), root, 1<<20, &sum)
-		if err != nil || !slices.Equal(names(pkgs), []string{"fake-py@1.0"}) || sum.Unsupported != c.unsupported || sum.Installed != c.installed || len(m.envs) != c.installed {
-			t.Errorf("%s: %v, %+v, environments %v, %v; want %d unsupported and %d installed", name, names(pkgs), sum, m.envs, err, c.unsupported, c.installed)
+		if err != nil || !slices.Equal(names(pkgs), c.pkgs) || !slices.Equal(m.envs, c.envs) || sum.Installed != len(c.envs) || !slices.Equal(m.unsupported, c.unsupported) || sum.Unsupported != len(c.unsupported) {
+			t.Errorf("%s: %v, %+v, environments %v, unsupported %v, %v; want %+v", name, names(pkgs), sum, m.envs, m.unsupported, err, c)
 		}
+	}
+}
+
+// At most ten folders that were passed over are named, and environments are
+// named before the others, as no lockfile gives what is in them.
+func TestEnvironmentsAreNamedFirst(t *testing.T) {
+	root, pack := t.TempDir(), cratesPack(t)
+	write(t, pack, "py.json", `{"id": "GHSA-fake-py", "affected": [{"package": {"ecosystem": "PyPI", "name": "fake-other"}, "versions": ["1.0"]}]}`)
+	write(t, root, "Cargo.lock", cratesLock)
+	write(t, root, "requirements.txt", "fake-py==1.0\n")
+	want := []string{"z1", "z2"}
+	for _, env := range want {
+		write(t, root, env+"/pyvenv.cfg", "home = /usr/bin\n")
+		write(t, root, env+"/lib/python3.12/site-packages/x/package.json", "{}")
+	}
+	for i := range 11 {
+		dir := fmt.Sprintf("vendor/c%02d", i)
+		write(t, root, dir+"/Cargo.toml", "[package]\nname = \"fake-crate\"\nversion = \"1.4.1\"\n")
+		write(t, root, dir+"/.cargo-checksum.json", "{}")
+		if len(want) < engine.MaxInstalled {
+			want = append(want, dir)
+		}
+	}
+	res, err := New(Config{Pack: pack}).Run(context.Background(), engine.Target{Root: root})
+	if err != nil || res.Counts[engine.CountInstalled] != 13 || !slices.Equal(res.Installed, want) {
+		t.Errorf("%d passed over, named %v, %v; want 13 and %v", res.Counts[engine.CountInstalled], res.Installed, err, want)
+	}
+}
+
+// The go.mod beside a vendor folder speaks for it, and no other.
+func TestAnotherModuleDoesNotSpeakForAVendorFolder(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "a/go.mod", modApp)
+	write(t, root, "b/go.mod", "module example.invalid/fake/b\n\ngo 1.22\n")
+	write(t, root, "b/vendor/modules.txt", "# example.invalid/fake/mod v1.4.0\n")
+	write(t, root, "b/vendor/example.invalid/fake/mod/package.json", "{}")
+	var sum Summary
+	if _, m, err := readLockfiles(context.Background(), root, 1<<20, &sum); err != nil || sum.Installed != 0 || !slices.Equal(m.unsupported, []string{"b/vendor/example.invalid/fake/mod/package.json"}) {
+		t.Errorf("%+v, unsupported %v, %v; want the package.json read", sum, m.unsupported, err)
 	}
 }
 

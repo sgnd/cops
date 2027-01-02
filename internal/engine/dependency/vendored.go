@@ -19,30 +19,116 @@ import (
 //   - a module go mod vendor wrote: a folder that vendor/modules.txt names, for
 //     a module that the go.mod or go.sum beside vendor names. Every file beside
 //     a package is copied, and below Go 1.17 the go.mod and go.sum as well;
-//   - a Python virtual environment (VirtualEnvironment).
+//   - the folders of a Python virtual environment that pip fills (envOf). The
+//     environment may be a folder of the project, so the rest of it is read.
 //
 // Any other copy is read like the rest of the folder.
 type copies struct {
 	sib     *siblings
+	root    string          // the scan root
 	modules map[string]bool // the folders of the modules in a vendor folder of Go
+	passed  []string        // the crates and modules that were passed over
+
+	isEnv    map[string]bool   // by folder: whether it is a virtual environment
+	envs     map[string]string // the environments of which a folder was passed over, and the name each has in a report
+	required map[string]bool   // the folders whose environments a requirements file speaks for
 }
 
-// folder says whether the folder at p holds such a copy, and whether that is a
-// virtual environment; rel is its path below the scan root. Call it for every
-// folder in the order filepath.WalkDir meets them: the go.mod beside a vendor
-// folder has then been read. The scan root itself is never such a folder.
-func (c *copies) folder(p, rel string) (is, env bool) {
+func newCopies(sib *siblings, root string) *copies {
+	return &copies{sib: sib, root: root, modules: map[string]bool{}, isEnv: map[string]bool{}, envs: map[string]string{}, required: map[string]bool{}}
+}
+
+// folder says whether to pass over the folder at p, and keeps it; rel is its
+// path below the scan root. Call it for every folder in the order
+// filepath.WalkDir meets them: the go.mod beside a vendor folder has then been
+// read. The scan root itself is never such a folder.
+func (c *copies) folder(p, rel string) bool {
 	if rel == "." {
-		return false, false
+		return false
 	}
 	if path.Base(rel) == "vendor" {
 		c.goVendor(rel)
 	}
 	if c.modules[rel] || c.crate(p, rel) {
-		return true, false
+		c.passed = append(c.passed, rel)
+		return true
 	}
-	env = VirtualEnvironment(p)
-	return env, env
+	env, ok := envOf(rel)
+	if !ok || !c.environment(env) {
+		return false
+	}
+	if _, seen := c.envs[env]; !seen {
+		c.envs[env] = env
+		if env == "." {
+			c.envs[env] = rel // the scan root has no name
+		}
+	}
+	return true
+}
+
+// requirements keeps that there is a requirements file at rel: it speaks for
+// the environments in its folder and below. One in a folder named requirements
+// speaks for the folder that holds that one.
+func (c *copies) requirements(rel string) {
+	dir := path.Dir(rel)
+	for d := dir; d != "."; d = path.Dir(d) {
+		if strings.EqualFold(path.Base(d), "requirements") {
+			dir = path.Dir(d)
+		}
+	}
+	c.required[dir] = true
+}
+
+// count adds to sum and m what was passed over. An environment without a
+// requirements file beside it, in it or above it holds packages that nothing
+// gives, and counts as unsupported, as a node_modules folder does.
+func (c *copies) count(sum *Summary, m *met) {
+	m.copies = c.passed
+	for _, env := range sortedKeys(c.envs) {
+		given := c.required["."]
+		for d := env; d != "." && !given; d = path.Dir(d) {
+			given = c.required[d]
+		}
+		if given {
+			m.envs = append(m.envs, c.envs[env])
+		} else {
+			sum.Unsupported++
+			m.unsupported = append(m.unsupported, c.envs[env])
+		}
+	}
+	sum.Installed += len(m.copies) + len(m.envs)
+}
+
+// envOf is the folder that is a virtual environment when rel is one of those
+// pip fills there: lib/python3.N/site-packages (lib64 and PyPy too),
+// Lib/site-packages on Windows, and share/jupyter, where packages put the
+// sources of their extensions.
+func envOf(rel string) (string, bool) {
+	e := strings.Split(rel, "/")
+	n := len(e)
+	up := 0
+	switch {
+	case n > 2 && e[n-1] == "site-packages" && (e[n-3] == "lib" || e[n-3] == "lib64") && (strings.HasPrefix(e[n-2], "python") || strings.HasPrefix(e[n-2], "pypy")):
+		up = 3
+	case n > 1 && e[n-1] == "site-packages" && strings.EqualFold(e[n-2], "lib"):
+		up = 2
+	case n > 1 && e[n-1] == "jupyter" && e[n-2] == "share":
+		up = 2
+	default:
+		return "", false
+	}
+	return path.Join(".", path.Join(e[:n-up]...)), true
+}
+
+// environment says whether the folder at dir, a path below the scan root or
+// ".", is a virtual environment, looked at once a scan.
+func (c *copies) environment(dir string) bool {
+	is, seen := c.isEnv[dir]
+	if !seen {
+		is = VirtualEnvironment(filepath.Join(c.root, filepath.FromSlash(dir)))
+		c.isEnv[dir] = is
+	}
+	return is
 }
 
 // goVendor keeps the folders of the modules in the vendor folder at rel.
@@ -51,13 +137,14 @@ func (c *copies) goVendor(rel string) {
 	if c.sib.kindOf(path.Join(path.Dir(rel), "go.mod")) != kindFile || c.sib.kindOf(list) != kindFile {
 		return
 	}
+	given := c.sib.goBeside[path.Dir(rel)]
 	var counted Summary // not a lockfile: one that is not read passes nothing over
 	src, _ := c.sib.read(list, &counted)
 	for line := range strings.Lines(string(src)) {
 		// "# example.com/mod v1.2.3", with "=> ..." after it for a replaced one.
 		rest, ok := strings.CutPrefix(line, "# ")
 		f := strings.Fields(rest)
-		if ok && len(f) > 1 && goPath(f[0]) && c.sib.goMods[f[0]] {
+		if ok && len(f) > 1 && goPath(f[0]) && given[f[0]] {
 			c.modules[path.Join(rel, f[0])] = true
 		}
 	}

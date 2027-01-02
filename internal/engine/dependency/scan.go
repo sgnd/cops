@@ -360,7 +360,7 @@ type met struct {
 	unsupported []string          // the manifests and lockfiles that are not read, all of them
 	goMods      map[string]bool   // the Go modules the go.mod files name
 	copies      []string          // the folders of packages that are passed over and counted (copies), without the virtual environments
-	envs        []string          // the virtual environments
+	envs        []string          // the virtual environments a requirements file speaks for
 }
 
 // first sets at to rel when it names nothing yet.
@@ -391,7 +391,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 	m.goMods = sib.goMods
 	var pkgs []Package
 	installed := newInstalled(sib)
-	copied := &copies{sib: sib, modules: map[string]bool{}}
+	copied := newCopies(sib, clean)
 	lockDirs := map[string]bool{}     // folders, relative to root, with an npm lockfile
 	var manifests []string            // folders, relative to root, with a package.json
 	composerDirs := map[string]bool{} // folders, relative to root, with a composer.lock
@@ -446,10 +446,10 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 			// may hold real manifests, so their lockfiles give findings and
 			// their package.json files count as unsupported. That fails
 			// closed; a list of folders to leave out is a later change.
-			// What cargo vendor and go mod vendor write, and a Python virtual
-			// environment, are passed over and counted (copies). Anything else
-			// in a vendor folder is read like the rest, and can only add
-			// findings.
+			// What cargo vendor and go mod vendor write, and what pip puts in a
+			// Python virtual environment, is passed over and counted (copies).
+			// Anything else in such a folder is read like the rest, and can
+			// only add findings.
 			// What composer install puts in its vendor-dir is passed over
 			// too: the composer.lock gives the version of every package in
 			// it. The vendor-dir is the folder below it that the
@@ -473,13 +473,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 			case installed.Folder(p, rel):
 				return fs.SkipDir
 			}
-			if is, env := copied.folder(p, rel); is {
-				sum.Installed++
-				if env {
-					m.envs = append(m.envs, rel)
-				} else {
-					m.copies = append(m.copies, rel)
-				}
+			if copied.folder(p, rel) {
 				return fs.SkipDir
 			}
 			return nil
@@ -488,6 +482,9 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		eco, known := lockfileEcosystem(rel)
 		if !known && name != "package.json" && name != "composer.json" && name != "Cargo.toml" && !unsupportedFile(rel) {
 			return nil
+		}
+		if eco == ecosystemPyPI {
+			copied.requirements(rel)
 		}
 		if npmLockNames[name] {
 			lockDirs[path.Dir(rel)] = true
@@ -544,6 +541,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		}
 		return nil, m, walkErr
 	}
+	copied.count(sum, &m)
 	for _, dir := range manifests {
 		if !locked(dir, lockDirs) {
 			sum.Unsupported++
@@ -779,9 +777,11 @@ func readLockfile(p, rel, eco string, d fs.DirEntry, max int64, sib *siblings, s
 			return nil, errGoSum
 		}
 	}
+	beside := map[string]bool{}
 	for _, p := range goModules(mf, goSum) {
-		sib.goMods[p] = true
+		sib.goMods[p], beside[p] = true, true
 	}
+	sib.goBeside[path.Dir(rel)] = beside
 	return append(goPackages(mf, goSum, rel, sum), goItself(mf, rel, sum)...), nil
 }
 
