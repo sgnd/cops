@@ -11,6 +11,7 @@ import (
 
 	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/engine/reply"
+	"github.com/sgnd/cops/internal/engine/weburl"
 )
 
 // userAgent names the client in the one request the header check sends. It is
@@ -77,7 +78,7 @@ func (c *checker) dialAddr() string {
 // headers. It reads at most maxResponse bytes and never reads the body, which
 // is closed, so no content of the page is kept; a redirect response is read for its headers and not followed.
 func fetchHeaders(ctx context.Context, conn net.Conn, host string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+weburl.Host(host)+"/", nil)
 	if err != nil {
 		return nil, err
 	}

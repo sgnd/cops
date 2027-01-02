@@ -316,7 +316,7 @@ func (t *Template) checkRequests() error {
 			if !ok {
 				return ErrUnknownVar
 			}
-			if dnsQuery(name) == nil {
+			if dnsQuery(0, name) == nil {
 				return ErrNothingToSend
 			}
 		}

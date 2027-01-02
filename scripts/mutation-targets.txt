@@ -40,6 +40,9 @@ internal/gate/gate.go|internal/gate|.
 # the active checks
 internal/engine/webactive/webactive.go|internal/engine/webactive|.
 
+# the address in a URL, which decides what a template may ask
+internal/engine/weburl/weburl.go|internal/engine/weburl|.
+
 # the templates that are refused
 internal/engine/template/engine.go|internal/engine/template|^Test[^LP]
 internal/engine/template/engine.go|internal/engine/template|.

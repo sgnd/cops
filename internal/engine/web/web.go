@@ -35,6 +35,7 @@ import (
 	"github.com/sgnd/cops/internal/egress"
 	"github.com/sgnd/cops/internal/engine"
 	"github.com/sgnd/cops/internal/engine/reply"
+	"github.com/sgnd/cops/internal/engine/weburl"
 	"github.com/sgnd/cops/internal/finding"
 )
 
@@ -196,7 +197,7 @@ func (c *checker) countUnreached(err error) {
 
 // add appends a finding, building its ID from the host.
 func (c *checker) add(kind finding.Kind, rule, title, fix string, sev finding.Severity, cwe, owasp string) error {
-	loc := "https://" + hostURL(c.host, c.port)
+	loc := "https://" + weburl.HostPort(c.host, c.port)
 	id, err := finding.ID(kind, rule, c.host, "")
 	if err != nil {
 		return err
@@ -208,12 +209,4 @@ func (c *checker) add(kind finding.Kind, rule, title, fix string, sev finding.Se
 		Title:     title, Fix: fix, Reachable: finding.ReachableYes, Status: finding.StatusNew,
 	})
 	return nil
-}
-
-// hostURL is the host for a location, with the port only when it is not 443.
-func hostURL(host string, port int) string {
-	if port == httpsPort {
-		return host
-	}
-	return net.JoinHostPort(host, fmt.Sprint(port))
 }

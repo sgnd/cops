@@ -363,6 +363,11 @@ func serve(t *testing.T, cfg *tls.Config, h http.Handler) (int, *atomic.Int32) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return serveOn(t, base, cfg, h)
+}
+
+func serveOn(t *testing.T, base net.Listener, cfg *tls.Config, h http.Handler) (int, *atomic.Int32) {
+	t.Helper()
 	n := &atomic.Int32{}
 	l := tls.NewListener(countingListener{base, n}, cfg)
 	srv := &http.Server{Handler: h}
@@ -498,5 +503,36 @@ func TestABrokenHandshakeIsNotSeen(t *testing.T) {
 				t.Errorf("counts = %v, want %s 1", res.Counts, tt.want)
 			}
 		})
+	}
+}
+
+// The page of an IPv6 address is read as any other, and a finding names the
+// address as a URL does.
+func TestThePageOfAnIPv6AddressIsRead(t *testing.T) {
+	l, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Skipf("this system has no address ::1: %v", err)
+	}
+	hosts := make(chan string, 1)
+	serveOn(t, l, baseConfig(t, validCert(t)), http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { hosts <- r.Host }))
+	e := New(Config{OnlyLoopback: true})
+	dial := e.dial
+	e.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address != "[::1]:443" {
+			t.Errorf("connects to %s, want [::1]:443", address)
+		}
+		return dial(ctx, network, l.Addr().String()) // a test cannot listen on 443
+	}
+	res := run(t, e, "::1", 443)
+	if res.Counts[engine.CountUnreadable] != 0 || !has(res, "web-missing-csp") || !has(res, "tls-cert-untrusted") {
+		t.Fatalf("findings %v, counts %v; want those of the page and of the certificate", rules(res), res.Counts)
+	}
+	if host := <-hosts; host != "[::1]" {
+		t.Errorf("the page was asked of %s, want [::1]", host)
+	}
+	for _, f := range res.Findings {
+		if f.Locations[0].URL != "https://[::1]" {
+			t.Errorf("%s is at %s, want https://[::1]", f.Rule, f.Locations[0].URL)
+		}
 	}
 }
