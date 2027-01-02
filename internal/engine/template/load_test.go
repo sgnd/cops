@@ -164,6 +164,28 @@ func TestLoadDirNamesWhatItCannotRead(t *testing.T) {
 	}
 }
 
+// Only the folder itself ends the load when it cannot be read. One below it
+// whose path sorts before "." does not.
+func TestLoadDirGoesOnAfterAFolderBelowTheCurrentOne(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("a mode stops neither Windows nor root")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "open.yaml"), []byte(httpTmpl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	closed := filepath.Join(dir, "-folder")
+	if err := os.Mkdir(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o755) })
+	t.Chdir(dir)
+	tmpls, loaded, err := LoadDir(".")
+	if err != nil || len(tmpls) != 1 || !slices.Equal(loaded.RefusedFiles, []Refusal{{"-folder", "it cannot be read"}}) {
+		t.Errorf("LoadDir = %d templates, %+v, %v; want one, and -folder refused", len(tmpls), loaded, err)
+	}
+}
+
 // The reason for a file that is no YAML holds no text of the file.
 func TestLoadDirRepeatsNoTextOfAFile(t *testing.T) {
 	dir := t.TempDir()

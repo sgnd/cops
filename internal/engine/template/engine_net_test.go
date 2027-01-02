@@ -5,8 +5,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"io"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -68,8 +68,8 @@ func TestSSLMatchAgainstCertificate(t *testing.T) {
 	}
 }
 
-// oneReply ends after the first reply. A UDP connection has no end, so the
-// engine reads on until the deadline of the request, which takes ten seconds.
+// oneReply is a UDP connection whose deadline passes right after the first
+// reply, so that a test does not wait for it.
 type oneReply struct {
 	net.Conn
 	read bool
@@ -77,7 +77,7 @@ type oneReply struct {
 
 func (c *oneReply) Read(p []byte) (int, error) {
 	if c.read {
-		return 0, io.EOF
+		return 0, os.ErrDeadlineExceeded
 	}
 	c.read = true
 	return c.Conn.Read(p)
