@@ -1,0 +1,141 @@
+name: soak
+
+# A daily soak of the newest published release. It downloads the newest
+# release's linux/amd64 archive (a prerelease counts), checks its SHA-256
+# against checksums.txt and its build provenance against release.yml, then
+# runs two checks against that verified binary:
+#   - blue check on a fixed clean fixture committed in the repo
+#     (testdata/soak-fixture); its gate must pass (exit 0).
+#   - red check on 127.0.0.1 (loopback, no grant, no cost); it must pass.
+# The result is the run itself: its id, the tagged commit it tested, the
+# date and the conclusion. A failed download, a wrong sum, an unverified
+# attestation or a failing check turns the run red, and that red run is the
+# signal. The workflow is read-only: it never commits and holds no secret.
+# Nothing depends on it; it runs once a day and by hand.
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 05:17 Asia/Jakarta (WIB, UTC+7) every day.
+    - cron: "17 22 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    # A fork's schedule does nothing; a fork may still run it by hand.
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'sgnd/cops'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SIGNER: sgnd/cops/.github/workflows/release.yml
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Find the newest release (a prerelease counts)
+        id: rel
+        run: |
+          # /releases/latest skips prereleases, so list and take the newest
+          # non-draft by creation date instead.
+          tag=$(gh release list --repo "$GH_REPO" --limit 30 \
+            --json tagName,isDraft,createdAt \
+            --jq 'map(select(.isDraft | not)) | sort_by(.createdAt) | reverse | .[0].tagName')
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "::error::no release tag of the form vX.Y.Z or vX.Y.Z-rc.N"; exit 1; }
+          commit=$(gh api "repos/${GH_REPO}/commits/${tag}" --jq .sha)
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+          echo "commit=$commit" >>"$GITHUB_OUTPUT"
+          echo "Newest release: $tag ($commit)"
+
+      - name: Download the linux/amd64 archive and its sums
+        env:
+          TAG: ${{ steps.rel.outputs.tag }}
+        run: |
+          gh release download "$TAG" --repo "$GH_REPO" --dir dist \
+            --pattern cops_linux_amd64.tar.gz --pattern checksums.txt
+          ls -l dist
+
+      - name: Check the archive against checksums.txt
+        working-directory: dist
+        run: |
+          grep -q "  cops_linux_amd64.tar.gz\$" checksums.txt || { echo "::error::checksums.txt has no line for cops_linux_amd64.tar.gz"; exit 1; }
+          sha256sum -c --strict --ignore-missing checksums.txt
+          sha=$(sha256sum cops_linux_amd64.tar.gz | awk '{ print $1 }')
+          echo "sha256=$sha" >>"$GITHUB_ENV"
+          echo "Verified SHA-256: $sha"
+
+      - name: Check the build provenance of the archive
+        working-directory: dist
+        run: |
+          gh attestation verify cops_linux_amd64.tar.gz --repo "$GH_REPO" --signer-workflow "$SIGNER"
+
+      - name: Extract the binary
+        run: |
+          mkdir -p bin
+          tar -xzf dist/cops_linux_amd64.tar.gz -C bin
+          bin/cops version
+
+      - name: Run blue (clean fixture) and red (loopback)
+        id: checks
+        run: |
+          set +e
+          bin/cops blue check testdata/soak-fixture >blue.json
+          blue=$?
+          bin/cops red check 127.0.0.1 >red.json
+          red=$?
+          set -e
+          echo "blue_exit=$blue" >>"$GITHUB_OUTPUT"
+          echo "red_exit=$red" >>"$GITHUB_OUTPUT"
+          verdict() { [ "$1" -eq 0 ] && echo "pass" || echo "FAIL (exit $1)"; }
+          echo "blue_verdict=$(verdict "$blue")" >>"$GITHUB_OUTPUT"
+          echo "red_verdict=$(verdict "$red")" >>"$GITHUB_OUTPUT"
+          echo "blue: $(verdict "$blue"), red(service): $(verdict "$red")"
+
+      - name: Write the evidence (job summary and artifact)
+        if: always()
+        env:
+          TAG: ${{ steps.rel.outputs.tag }}
+          COMMIT: ${{ steps.rel.outputs.commit }}
+          BLUE: ${{ steps.checks.outputs.blue_verdict }}
+          RED: ${{ steps.checks.outputs.red_verdict }}
+        run: |
+          date_wib=$(TZ=Asia/Jakarta date '+%Y-%m-%d %H:%M %Z')
+          blue=${BLUE:-not run}
+          red=${RED:-not run}
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          {
+            echo "# Soak evidence"
+            echo
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Date (WIB) | $date_wib |"
+            echo "| Release | ${TAG:-unknown} |"
+            echo "| Commit | ${COMMIT:-unknown} |"
+            echo "| Archive SHA-256 | ${sha256:-not verified} |"
+            echo "| blue (clean fixture) | $blue |"
+            echo "| red (service, 127.0.0.1) | $red |"
+            echo "| Run | $run_url |"
+          } | tee soak-evidence.md >>"$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: soak-evidence
+          path: soak-evidence.md
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Turn the run red if a check failed
+        run: |
+          blue='${{ steps.checks.outputs.blue_exit }}'
+          red='${{ steps.checks.outputs.red_exit }}'
+          [ "$blue" = "0" ] || { echo "::error::blue check did not pass (exit $blue)"; exit 1; }
+          [ "$red" = "0" ] || { echo "::error::red check did not pass (exit $red)"; exit 1; }
+          echo "Both checks passed."
