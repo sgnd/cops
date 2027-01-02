@@ -151,14 +151,27 @@ var npmLockNames = map[string]bool{
 // findings, merged by ID and sorted, and the summary. An error means the
 // scan did not finish: it returns no findings.
 func (e *Engine) Scan(ctx context.Context, root string) ([]finding.Finding, Summary, error) {
-	fs, sum, _, err := e.scan(ctx, root, new([]string))
+	fs, sum, _, err := e.scan(ctx, root, new(leftOut))
 	return fs, sum, err
 }
 
+// leftOut names what a scan left out, the first of each sort, sorted.
+type leftOut struct {
+	noEnd       []string // the advisories Summary.NoEnd counts, at most engine.MaxNoEnd
+	unsupported []string // the files Summary.Unsupported counts, at most engine.MaxUnsupported
+}
+
+// firstFiles are the first engine.MaxUnsupported of files, sorted. One whose
+// name the report cannot hold is counted and not named.
+func firstFiles(files []string) []string {
+	out := slices.DeleteFunc(slices.Clone(files), func(f string) bool { return !engine.InstalledFolder(f) })
+	slices.Sort(out)
+	return out[:min(len(out), engine.MaxUnsupported)]
+}
+
 // scan is Scan, and names the file or folder an error is about, relative to
-// root, or "" when it is about none. It puts the first engine.MaxNoEnd IDs of
-// the advisories Summary.NoEnd counts in noEnd.
-func (e *Engine) scan(ctx context.Context, root string, noEnd *[]string) (_ []finding.Finding, _ Summary, file string, _ error) {
+// root, or "" when it is about none. It names in left what it left out.
+func (e *Engine) scan(ctx context.Context, root string, left *leftOut) (_ []finding.Finding, _ Summary, file string, _ error) {
 	if e.err != nil {
 		return nil, Summary{}, "", e.err
 	}
@@ -175,11 +188,12 @@ func (e *Engine) scan(ctx context.Context, root string, noEnd *[]string) (_ []fi
 		return nil, Summary{}, met.skipped, errSkipped
 	}
 	if sum.Files == 0 && sum.Unsupported > 0 {
-		return nil, Summary{}, met.unsupported, errUnsupported
+		return nil, Summary{}, met.unsupported[0], errUnsupported // what counts one names it
 	}
 	if sum.Files == 0 {
 		return nil, sum, "", nil // no package to look up
 	}
+	left.unsupported = firstFiles(met.unsupported)
 	p, err := e.load(ctx, pkgs, met.goMods, &sum)
 	if err != nil {
 		return nil, Summary{}, "", err
@@ -207,7 +221,7 @@ func (e *Engine) scan(ctx context.Context, root string, noEnd *[]string) (_ []fi
 	}
 	sum.Unreadable += len(p.unclear)
 	sum.NoEnd = len(p.endless)
-	*noEnd = sortedKeys(p.endless)[:min(len(p.endless), engine.MaxNoEnd)]
+	left.noEnd = sortedKeys(p.endless)[:min(len(p.endless), engine.MaxNoEnd)]
 	return set.List(), sum, "", nil
 }
 
@@ -335,12 +349,12 @@ func (d *pack) newFinding(p Package, a *advisory, fix string) (finding.Finding, 
 }
 
 // met names files the walk met, relative to the root, so an error can say
-// which one it is about. Each is the first of its sort.
+// which one it is about. Each is the first of its sort, where it is not a list.
 type met struct {
 	read        map[string]string // a lockfile that was read, by ecosystem
 	failed      string            // the lockfile or folder that stopped the walk
 	skipped     string            // a lockfile that is a link or over the size limit
-	unsupported string            // a manifest or lockfile that is not read
+	unsupported []string          // the manifests and lockfiles that are not read, all of them
 	goMods      map[string]bool   // the Go modules the go.mod files name
 }
 
@@ -399,7 +413,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		case sum.TooLarge > before.TooLarge:
 			first(&m.skipped, w.rel)
 		default:
-			first(&m.unsupported, w.rel)
+			m.unsupported = append(m.unsupported, w.rel)
 		}
 		pkgs = append(pkgs, got...)
 		return nil
@@ -448,7 +462,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 			case d.Name() == "node_modules":
 				if !npmLockAbove(path.Dir(rel), sib) {
 					sum.Unsupported++
-					first(&m.unsupported, rel)
+					m.unsupported = append(m.unsupported, rel)
 				}
 				return fs.SkipDir
 			case installed.Folder(p, rel):
@@ -482,7 +496,7 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 			return nil
 		case !known:
 			sum.Unsupported++
-			first(&m.unsupported, rel)
+			m.unsupported = append(m.unsupported, rel)
 			return nil
 		}
 		if name == "pom.xml" {
@@ -519,13 +533,13 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 	for _, dir := range manifests {
 		if !locked(dir, lockDirs) {
 			sum.Unsupported++
-			first(&m.unsupported, path.Join(dir, "package.json"))
+			m.unsupported = append(m.unsupported, path.Join(dir, "package.json"))
 		}
 	}
 	for _, dir := range composerManifests {
 		if !composerDirs[dir] { // composer.lock is in the folder of its composer.json
 			sum.Unsupported++
-			first(&m.unsupported, path.Join(dir, "composer.json"))
+			m.unsupported = append(m.unsupported, path.Join(dir, "composer.json"))
 		}
 	}
 	manifestDirs := make(map[string]bool, len(cargoManifests))
@@ -544,34 +558,62 @@ func readLockfiles(ctx context.Context, root string, max int64, sum *Summary) ([
 		}
 		return m
 	}
-	locals := map[string]map[string]bool{} // by the folder of a Cargo.lock
-	named := map[string][]string{}         // the folders of the manifests, by the name of their package
+	cargoLocks := map[string]cargoLock{} // by the folder of a Cargo.lock
+	lockOf := func(dir string) cargoLock {
+		l, seen := cargoLocks[dir]
+		if !seen {
+			var counted Summary // the walk has counted the lock
+			src, _ := sib.read(path.Join(dir, "Cargo.lock"), &counted)
+			l = readCargoLock(src)
+			cargoLocks[dir] = l
+		}
+		return l
+	}
+	// vendored says whether cargo vendor wrote the crate in dir, and a lock above
+	// gives that crate, at that version, with a source: its advisories are then
+	// looked up through the lock. Such a crate is no member of a workspace.
+	vendored := func(dir string) bool {
+		if sib.kindOf(path.Join(dir, ".cargo-checksum.json")) != kindFile {
+			return false
+		}
+		var counted Summary
+		src, _ := sib.read(path.Join(dir, "Cargo.toml"), &counted)
+		name, version := cargoPackage(src)
+		if name == "" || version == "" {
+			return false
+		}
+		for dir != "." {
+			if dir = path.Dir(dir); cargoDirs[dir] && lockOf(dir).sourced[cargoAt(name, version)] {
+				return true
+			}
+		}
+		return false
+	}
+	var own []string               // the folders of the manifests that are not vendored
+	named := map[string][]string{} // of those, by the name of their package
 	for _, dir := range cargoManifests {
+		if vendored(dir) {
+			continue
+		}
+		own = append(own, dir)
 		if name := workspaceOf(dir).name; name != "" {
 			named[name] = append(named[name], dir)
 		}
 	}
 	local := func(lock, from string) bool {
 		name := workspaceOf(from).name
-		names, seen := locals[lock]
-		if !seen {
-			var counted Summary // the walk has counted the lock
-			src, _ := sib.read(path.Join(lock, "Cargo.lock"), &counted)
-			names = cargoLocal(src)
-			locals[lock] = names
-		}
 		// The name says nothing when another manifest there has it too: one of
 		// the two is a copy. One with its own lock, or one that is excluded, is
 		// not there.
-		return names[name] && !slices.ContainsFunc(named[name], func(dir string) bool {
+		return lockOf(lock).local[name] && !slices.ContainsFunc(named[name], func(dir string) bool {
 			return dir != from && pathUnder(dir, lock) &&
 				(dir == lock || !cargoDirs[dir] && !workspaceOf(lock).excludes(cargoBelow(dir, lock)))
 		})
 	}
-	for _, dir := range cargoManifests {
+	for _, dir := range own {
 		if !cargoCovered(dir, cargoDirs, manifestDirs, workspaceOf, local) {
 			sum.Unsupported++
-			first(&m.unsupported, path.Join(dir, "Cargo.toml"))
+			m.unsupported = append(m.unsupported, path.Join(dir, "Cargo.toml"))
 		}
 	}
 	for _, dir := range cargoConfigs {

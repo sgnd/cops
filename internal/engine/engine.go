@@ -75,6 +75,10 @@ type Target struct {
 // MaxNoEnd of them, each once. They are text from the advisory data. A longer
 // list, or an ID of another shape, fails the engine as a bad count.
 //
+// Unsupported are files and folders the engine does not read or has no lockfile
+// for (CountUnsupported), at most MaxUnsupported of them, under the rules of
+// Installed.
+//
 // Stopped is set by an engine that stopped at a limit before its checks were
 // done, with a nil error. Its findings are kept, also when the limit was its
 // timeout, and the runner counts it as capped, so its kinds are incomplete. So
@@ -85,17 +89,22 @@ type Target struct {
 // all of it. The report decides: with no page of the application from another
 // engine of the run, it is StopRefused.
 type Result struct {
-	Findings  []finding.Finding
-	Counts    map[Count]int
-	Installed []string
-	NoEnd     []string
-	Stopped   Stop
-	Forbidden bool
+	Findings    []finding.Finding
+	Counts      map[Count]int
+	Installed   []string
+	NoEnd       []string
+	Unsupported []string
+	Stopped     Stop
+	Forbidden   bool
 }
 
 // MaxInstalled is how many folders passed over as installed an engine, and
 // a kind, name at most. The count says how many there were.
 const MaxInstalled = 10
+
+// MaxUnsupported is how many unsupported files an engine, and a kind, name at
+// most. The count says how many there were.
+const MaxUnsupported = MaxInstalled
 
 // MaxNoEnd is how many advisories left out an engine, and a kind, name at most.
 // The count says how many there were.

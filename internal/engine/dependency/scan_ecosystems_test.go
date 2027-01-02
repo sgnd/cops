@@ -850,6 +850,85 @@ func TestCargoManifestIsCoveredByALock(t *testing.T) {
 	}
 }
 
+// A crate that cargo vendor wrote is no member of the workspace. It is covered
+// when a lock above it gives it, at that version, with a source.
+func TestVendoredCratesAreCoveredByTheLock(t *testing.T) {
+	const (
+		root     = "[package]\nname = \"fake-app\"\nversion = \"0.1.0\"\n\n[workspace]\nmembers = [\"a\"]\n"
+		checksum = `{"files": {}, "package": null}`
+	)
+	crate := func(name, version string) string {
+		return "[package]\nedition = \"2021\"\nname = \"" + name + "\"\nversion = \"" + version + "\"\n"
+	}
+	for name, c := range map[string]struct {
+		files map[string]string // beside the manifest and the lock of the workspace
+		want  int
+	}{
+		"a crate of the lock":               {map[string]string{"vendor/fake-crate/Cargo.toml": crate("fake-crate", "1.4.1"), "vendor/fake-crate/.cargo-checksum.json": checksum}, 0},
+		"a crate from git":                  {map[string]string{"vendor/fake-git/Cargo.toml": crate("fake-git", "1.0.0"), "vendor/fake-git/.cargo-checksum.json": checksum}, 0},
+		"in another folder, further down":   {map[string]string{"third/party/x/Cargo.toml": crate("fake-crate", "1.4.1"), "third/party/x/.cargo-checksum.json": checksum}, 0},
+		"vendor excluded":                   {map[string]string{"Cargo.toml": root + "exclude = [\"vendor\"]\n", "vendor/x/Cargo.toml": crate("fake-crate", "1.4.1"), "vendor/x/.cargo-checksum.json": checksum}, 0},
+		"a workspace of its own":            {map[string]string{"vendor/x/Cargo.toml": crate("fake-crate", "1.4.1") + "[workspace]\n", "vendor/x/.cargo-checksum.json": checksum}, 0},
+		"a key with an escape further down": {map[string]string{"vendor/x/Cargo.toml": crate("fake-crate", "1.4.1") + "[target.\"cfg(target_os = \\\"windows\\\")\".dependencies]\nfake-a = \"1\"\n", "vendor/x/.cargo-checksum.json": checksum}, 0},
+		"another version":                   {map[string]string{"vendor/x/Cargo.toml": crate("fake-crate", "1.4.0"), "vendor/x/.cargo-checksum.json": checksum}, 1},
+		"not in the lock":                   {map[string]string{"vendor/x/Cargo.toml": crate("fake-other", "1.4.1"), "vendor/x/.cargo-checksum.json": checksum}, 1},
+		"no version":                        {map[string]string{"vendor/x/Cargo.toml": "[package]\nname = \"fake-crate\"\n", "vendor/x/.cargo-checksum.json": checksum}, 1},
+		"no checksum file":                  {map[string]string{"vendor/x/Cargo.toml": crate("fake-crate", "1.4.1")}, 1},
+		"without a source in the lock":      {map[string]string{"vendor/x/Cargo.toml": crate("fake-app", "0.1.0"), "vendor/x/.cargo-checksum.json": checksum}, 1},
+		"beside a path crate of that name": {map[string]string{"Cargo.lock": cratesLock + "\n[[package]]\nname = \"fake-crate\"\nversion = \"0.1.0\"\n",
+			"z/Cargo.toml": crate("fake-crate", "0.1.0"), "vendor/x/Cargo.toml": crate("fake-crate", "1.4.1"), "vendor/x/.cargo-checksum.json": checksum}, 0},
+	} {
+		dir := t.TempDir()
+		write(t, dir, "Cargo.toml", root)
+		write(t, dir, "Cargo.lock", cratesLock)
+		for rel, content := range c.files {
+			write(t, dir, rel, content)
+		}
+		fs, sum := scan(t, New(Config{Pack: cratesPack(t)}), dir)
+		if len(fs) != 1 || sum.Unsupported != c.want {
+			t.Errorf("%s: %d findings, %d unsupported; want the one of the lock and %d", name, len(fs), sum.Unsupported, c.want)
+		}
+	}
+	// A lock beside the folder, and none above it, covers nothing.
+	dir := t.TempDir()
+	write(t, dir, "app/Cargo.toml", root)
+	write(t, dir, "app/Cargo.lock", cratesLock)
+	write(t, dir, "vendor/x/Cargo.toml", crate("fake-crate", "1.4.1"))
+	write(t, dir, "vendor/x/.cargo-checksum.json", checksum)
+	if _, sum := scan(t, New(Config{Pack: cratesPack(t)}), dir); sum.Unsupported != 1 {
+		t.Errorf("a lock that is not above: %d unsupported, want 1", sum.Unsupported)
+	}
+}
+
+// What was not read is named, sorted, and at most ten are.
+func TestUnsupportedFilesAreNamed(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "go.mod", modApp)
+	write(t, root, "web/package.json", "{}")
+	write(t, root, "rust/Cargo.toml", "[package]\nname = \"fake-app\"\n")
+	write(t, root, "php/composer.json", "{}")
+	write(t, root, "b/yarn.lock", "\n")
+	pack := t.TempDir()
+	write(t, pack, "go.json", advGo)
+	names := func() ([]string, int) {
+		t.Helper()
+		res, err := New(Config{Pack: pack}).Run(context.Background(), engine.Target{Root: root})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Unsupported, res.Counts[engine.CountUnsupported]
+	}
+	if got, n := names(); n != 4 || !slices.Equal(got, []string{"b/yarn.lock", "php/composer.json", "rust/Cargo.toml", "web/package.json"}) {
+		t.Errorf("%d unsupported, named %v", n, got)
+	}
+	for i := range 11 {
+		write(t, root, fmt.Sprintf("a%02d/uv.lock", i), "")
+	}
+	if got, n := names(); n != 15 || len(got) != engine.MaxUnsupported || got[0] != "a00/uv.lock" || got[9] != "a09/uv.lock" {
+		t.Errorf("%d unsupported, named %v; want 15 and the first ten", n, got)
+	}
+}
+
 // A settings file of Cargo that may make it use other crates than the lock
 // gives is counted once, wherever Cargo may be started to read it. The lock
 // is read all the same.

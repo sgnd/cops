@@ -127,17 +127,18 @@ func asked(opt Options) (map[finding.Kind]bool, error) {
 
 // job is one engine's part of a run.
 type job struct {
-	reg       registered
-	target    Target
-	status    Status
-	reason    Reason
-	file      string // what the engine stopped at, if it said (Failure)
-	findings  []finding.Finding
-	counts    map[Count]int // set for an engine that returned valid counts
-	installed []string      // the folders passed over as installed, sorted
-	noEnd     []string      // the advisories left out, sorted
-	stopped   Stop          // the limit the engine stopped at, if it did
-	forbidden bool          // only 403 pages answered its checks (Result.Forbidden)
+	reg         registered
+	target      Target
+	status      Status
+	reason      Reason
+	file        string // what the engine stopped at, if it said (Failure)
+	findings    []finding.Finding
+	counts      map[Count]int // set for an engine that returned valid counts
+	installed   []string      // the folders passed over as installed, sorted
+	noEnd       []string      // the advisories left out, sorted
+	unsupported []string      // the files not read, sorted
+	stopped     Stop          // the limit the engine stopped at, if it did
+	forbidden   bool          // only 403 pages answered its checks (Result.Forbidden)
 }
 
 // Run runs the engines that cover the kinds asked for and reports every
@@ -300,6 +301,11 @@ func (ru *job) runEngine(parent context.Context) {
 			ru.status, ru.reason = StatusFailed, ReasonBadCount
 			return
 		}
+		unsupported, ok := ownInstalled(o.res.Unsupported) // the same rules
+		if !ok {
+			ru.status, ru.reason = StatusFailed, ReasonBadCount
+			return
+		}
 		if saidStopped {
 			if !slices.Contains(stops, o.res.Stopped) {
 				ru.status, ru.reason = StatusFailed, ReasonBadCount
@@ -307,7 +313,7 @@ func (ru *job) runEngine(parent context.Context) {
 			}
 		}
 		ru.status, ru.findings, ru.counts, ru.installed, ru.stopped = StatusOK, fs, cs, in, o.res.Stopped
-		ru.forbidden, ru.noEnd = o.res.Forbidden, noEnd
+		ru.forbidden, ru.noEnd, ru.unsupported = o.res.Forbidden, noEnd, unsupported
 	}
 }
 
@@ -485,12 +491,16 @@ func report(want map[finding.Kind]bool, runs []*job, set *finding.Set) Report {
 				}
 				kr.Installed = append(kr.Installed, ru.installed...)
 				kr.NoEnd = append(kr.NoEnd, ru.noEnd...)
+				kr.Unsupported = append(kr.Unsupported, ru.unsupported...)
 				kr.Engines = append(kr.Engines, er)
 			}
 		}
 		slices.Sort(kr.Installed)
 		kr.Installed = slices.Compact(kr.Installed)
 		kr.Installed = kr.Installed[:min(len(kr.Installed), MaxInstalled):min(len(kr.Installed), MaxInstalled)]
+		slices.Sort(kr.Unsupported)
+		kr.Unsupported = slices.Compact(kr.Unsupported)
+		kr.Unsupported = kr.Unsupported[:min(len(kr.Unsupported), MaxUnsupported):min(len(kr.Unsupported), MaxUnsupported)]
 		slices.Sort(kr.NoEnd)
 		kr.NoEnd = slices.Compact(kr.NoEnd)
 		kr.NoEnd = kr.NoEnd[:min(len(kr.NoEnd), MaxNoEnd):min(len(kr.NoEnd), MaxNoEnd)]

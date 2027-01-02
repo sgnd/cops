@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -226,6 +227,9 @@ func runCheck(team, root string, offline bool, f *checkFlags, kinds, leftOut, co
 		if n := k.Counts[engine.CountNoEnd]; k.Kind == finding.KindDependency && n > 0 {
 			d.Notes = append(d.Notes, noEndNote(n, k.NoEnd))
 		}
+		if n := k.Counts[engine.CountUnsupported]; k.Kind == finding.KindDependency && n > 0 {
+			d.Notes = append(d.Notes, unsupportedNote(n, k.Unsupported))
+		}
 		if k.Kind == finding.KindSecret && k.Counts[engine.CountUnreadable] > 0 {
 			d.Notes = append(d.Notes, "secret: some text files have a NUL byte, so they were not checked")
 		}
@@ -423,6 +427,52 @@ func unresolvedNote(n int) string {
 		" not checked: a requirement that is not pinned with ==, a version range, a branch, a property that is not defined, a file that a requirements file or a pom names and that is not in this folder, or a settings file that may make the package manager use other packages than its lockfile gives; pin the version to check it"
 }
 
+// listed names the first of n things: ": a, b and 3 more", or nothing when none
+// is named.
+func listed(n int, names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	s := ": " + strings.Join(names, ", ")
+	if more := n - len(names); more > 0 {
+		s += fmt.Sprintf(" and %d more", more)
+	}
+	return s
+}
+
+// unsupportedNote says that the packages of n files were not checked, names
+// the first of them, and says what a person can do for each sort that is
+// named. The names are text from the scanned folder; the text answer cleans
+// them.
+func unsupportedNote(n int, files []string) string {
+	what := "the packages of 1 file were"
+	if n != 1 {
+		what = fmt.Sprintf("the packages of %d files were", n)
+	}
+	var cargo, lockless, other bool
+	for _, f := range files {
+		switch path.Base(f) {
+		case "Cargo.toml":
+			cargo = true
+		case "package.json", "composer.json", "node_modules":
+			lockless = true
+		default:
+			other = true
+		}
+	}
+	s := "dependency: " + what + " not checked" + listed(n, files)
+	if cargo {
+		s += "; a Cargo.toml is checked through a Cargo.lock: list the crate in the members of its workspace, or, when it stands by itself, put it in exclude and give it a Cargo.lock of its own; where two crates of one workspace have the same name, rename or remove the copy"
+	}
+	if lockless {
+		s += "; a package.json, a composer.json or a node_modules folder needs the lockfile of its package manager beside it"
+	}
+	if other || len(files) == 0 {
+		s += "; files of another sort, or in another form than their package manager writes, cops does not read yet"
+	}
+	return s
+}
+
 // noEndNote says that n advisories were left out, names the first of them, and
 // says why. The IDs are text from the advisory data, in the shape of an ID.
 func noEndNote(n int, ids []string) string {
@@ -430,14 +480,7 @@ func noEndNote(n int, ids []string) string {
 	if n != 1 {
 		what = fmt.Sprintf("%d advisories name", n)
 	}
-	named := ""
-	if len(ids) > 0 {
-		named = ": " + strings.Join(ids, ", ")
-		if more := n - len(ids); more > 0 {
-			named += fmt.Sprintf(" and %d more", more)
-		}
-	}
-	return "dependency: " + what + " a path below a Go module used here, and no version that fixes the flaw" + named +
+	return "dependency: " + what + " a path below a Go module used here, and no version that fixes the flaw" + listed(n, ids) +
 		"; cops cannot tell whether that is a package of the module or another module, so this is not reported as a finding"
 }
 
@@ -467,14 +510,7 @@ func installedNote(n int, folders []string) string {
 	if n != 1 {
 		what = fmt.Sprintf("%d folders of installed packages (node_modules beside a package.json or a lockfile, or what Composer installed in its vendor-dir) were", n)
 	}
-	named := ""
-	if len(folders) > 0 {
-		named = ": " + strings.Join(folders, ", ")
-		if more := n - len(folders); more > 0 {
-			named += fmt.Sprintf(" and %d more", more)
-		}
-	}
-	return "secret: " + what + " passed over" + named + "; a package manager fills them from a lockfile, and cops does not look for secrets there"
+	return "secret: " + what + " passed over" + listed(n, folders) + "; a package manager fills them from a lockfile, and cops does not look for secrets there"
 }
 
 func place(l finding.Location) string {

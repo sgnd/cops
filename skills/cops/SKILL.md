@@ -101,6 +101,8 @@ failed, a check that had to leave something out (a lockfile Cops cannot
 read, a host that does not answer) and a kind the run asked for and
 skipped. `unresolved` in a package list means Cops could not tell the
 version, so it was not looked up and the gate fails on purpose.
+`unsupported` there is files whose packages were not checked: a note names
+the first ten and says what to do. Pass it on.
 
 Two counts of the package check do not fail the gate, and a note explains
 each; pass it on. `go_unknown`: a `go.mod` names no Go release, so the

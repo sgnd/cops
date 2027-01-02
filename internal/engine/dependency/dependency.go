@@ -63,7 +63,9 @@
 //     beside the nearest Cargo.toml above it that declares [workspace], when
 //     it is a member there: "exclude" does not leave it out, and "members"
 //     lists it or the lock names its package and no other manifest there has
-//     that name. Nothing else is read from
+//     that name. A crate cargo vendor wrote, with a .cargo-checksum.json
+//     beside its Cargo.toml, is covered by a lock above it that gives it, at
+//     that version, with a source. Nothing else is read from
 //     a manifest (cargoWorkspace); one where this cannot be told for sure
 //     covers nothing. A .cargo/config.toml that may make Cargo use other
 //     crates than the lock gives (cargoConfigPlain) counts as unresolved.
@@ -262,12 +264,12 @@ func (e *Engine) Spec() engine.Spec {
 
 // Run scans t.Root and returns the findings and the Summary as counts.
 func (e *Engine) Run(ctx context.Context, t engine.Target) (engine.Result, error) {
-	var noEnd []string
-	fs, sum, file, err := e.scan(ctx, t.Root, &noEnd)
+	var left leftOut
+	fs, sum, file, err := e.scan(ctx, t.Root, &left)
 	if err != nil {
 		return engine.Result{}, &engine.Failure{Err: err, Reason: reasonOf(err, file), File: file}
 	}
-	return engine.Result{Findings: fs, Counts: sum.counts(), NoEnd: noEnd}, nil
+	return engine.Result{Findings: fs, Counts: sum.counts(), NoEnd: left.noEnd, Unsupported: left.unsupported}, nil
 }
 
 // reasonOf says why a scan ended with err. file is the one it is about, "" for
