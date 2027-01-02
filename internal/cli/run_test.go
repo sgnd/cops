@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -725,5 +726,151 @@ func TestRunStopsALeafWithoutATier(t *testing.T) {
 			t.Fatalf("agent=%v: with a tier exit = %d, ran = %d; want 0 and 1", agent, code, ran)
 		}
 		ran = 0
+	}
+}
+
+// --version is the whole command: with a word after it, it is no command.
+func TestRunVersionFlagStandsAlone(t *testing.T) {
+	r := run(t, true, "--version", "blue")
+	if e := decode(t, r.stdout); r.code != out.ExitUsage || e.Error == nil || e.Error.Code != "USAGE" {
+		t.Errorf("got %+v, want a usage error", r)
+	}
+}
+
+// oneCommand is a router with the one command "fake", of the tier and with the
+// handler given.
+func oneCommand(tier Tier, h handler) router {
+	k := Key{Verb: "fake"}
+	return router{
+		tree:     buildTree([]Leaf{{Path: []string{"fake"}, Key: k}}),
+		tierOf:   func(Key) (Tier, bool) { return tier, tier != 0 },
+		handlers: map[Key]handler{k: h},
+	}
+}
+
+// A command gets the words after its name and what it needs from the process.
+// What it says goes to stderr, its answer to stdout, and its exit code stays.
+func TestRunHandsTheCallToItsCommand(t *testing.T) {
+	for _, agent := range []bool{false, true} {
+		var got call
+		rt := oneCommand(TierRead, func(c call) (Result, *out.Error) {
+			got = c
+			c.say("please wait")
+			return Result{Data: "answer", Text: "answer\n", Exit: out.ExitGateFailed}, nil
+		})
+		var stdout, stderr bytes.Buffer
+		code := rt.run([]string{"fake", "name", "--flag"}, Env{Stdout: &stdout, Stderr: &stderr, Version: "v1.2.3", Commit: "c1", Agent: agent,
+			Confirm: func(host, question string) bool { return host == "h" && question == "q" }})
+		if code != out.ExitGateFailed || stderr.String() != "please wait\n" {
+			t.Errorf("agent %v: exit %d, stderr %q", agent, code, stderr.String())
+		}
+		if got.leaf.Command() != "fake" || !slices.Equal(got.rest, []string{"name", "--flag"}) || got.version != "v1.2.3" || got.commit != "c1" || got.agent != agent {
+			t.Errorf("agent %v: the command got %+v", agent, got)
+		}
+		if !got.confirm("h", "q") || !got.built(got.leaf) || got.built(Leaf{Key: Key{Verb: "other"}}) {
+			t.Errorf("agent %v: the command cannot ask, or is told wrongly what is built", agent)
+		}
+		if agent {
+			if e := decode(t, stdout.String()); !e.OK || string(e.Data) != `"answer"` || strings.Count(stdout.String(), "\n") != 1 {
+				t.Errorf("stdout = %q, want the answer on one line", stdout.String())
+			}
+		} else if stdout.String() != "answer\n" {
+			t.Errorf("stdout = %q, want the text", stdout.String())
+		}
+	}
+}
+
+// fullDisk takes no byte.
+type fullDisk struct{}
+
+func (fullDisk) Write([]byte) (int, error) { return 0, errors.New("the disk is full") }
+
+// An answer that could not be written is an error, also when the command
+// ended well.
+func TestRunFailsWhenTheAnswerIsNotWritten(t *testing.T) {
+	var stderr bytes.Buffer
+	code := Run([]string{"version"}, Env{Stdout: fullDisk{}, Stderr: &stderr, Version: "9.9.9", Agent: true})
+	if want := "cops: writing the result: the disk is full\n"; code != out.ExitError || stderr.String() != want {
+		t.Errorf("exit %d, stderr %q; want exit %d and %q", code, stderr.String(), out.ExitError, want)
+	}
+}
+
+// A person reads the code, the message and a hint on stderr: the hint of the
+// error, or that of its exit code when it has none.
+func TestErrorAnswerForAPerson(t *testing.T) {
+	never := func(call) (Result, *out.Error) {
+		t.Error("the command ran")
+		return Result{}, nil
+	}
+	for _, tt := range []struct {
+		name string
+		rt   router
+		args []string
+		code int
+		want string
+	}{
+		{"a hint of its own", tableRouter, []string{"policy", "check"}, out.ExitError,
+			"cops: COMING_SOON: policy check is coming soon\nhint: the command exists and is coming soon\n"},
+		{"no hint of its own", oneCommand(TierDangerous, never), []string{"fake"}, out.ExitPolicy,
+			"cops: NEEDS_PERSON: fake needs a person, and cannot ask for one yet\nhint: stop and tell the user what you want to do and why; no flag lifts this stop for an agent\n"},
+		{"no tier", oneCommand(0, never), []string{"fake"}, out.ExitPolicy,
+			"cops: POLICY: fake has no safety tier, so it does not run\nhint: this is a bug in cops: the command has no safety tier; report it, no flag lifts this stop\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := tt.rt.run(tt.args, Env{Stdout: &stdout, Stderr: &stderr})
+			if code != tt.code || stdout.Len() != 0 || stderr.String() != tt.want {
+				t.Errorf("exit %d, stdout %q, stderr %q; want exit %d and %q", code, stdout.String(), stderr.String(), tt.code, tt.want)
+			}
+		})
+	}
+}
+
+// A command for a person needs both: a caller that is no agent, and a terminal
+// to ask at. An agent with a terminal is refused and nobody is asked.
+func TestAgentCannotUseAPersonsTerminal(t *testing.T) {
+	const want = "NEEDS_PERSON: saving a permission to test a target is a person's decision; an agent cannot do it. Run this at a terminal"
+	add := Key{Scope: "grant", Verb: "add"}
+	for _, tt := range []struct {
+		name string
+		c    call
+	}{
+		{"an agent", call{agent: true}}, {"an agent at a terminal", call{agent: true, confirm: yes}}, {"no terminal", call{}},
+	} {
+		if err := refuseAgent(tt.c, add); err == nil || err.Error() != want {
+			t.Errorf("%s: err = %v, want %s", tt.name, err, want)
+		}
+	}
+	if err := refuseAgent(call{confirm: yes}, add); err != nil {
+		t.Errorf("a person at a terminal: %v", err)
+	}
+
+	t.Setenv("COPS_HOME", t.TempDir())
+	asked := false
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"red", "grant", "add", "host.example"}, Env{Stdout: &stdout, Stderr: &stderr, Agent: true,
+		Confirm: func(string, string) bool { asked = true; return true }})
+	if _, found, err := grantFor("host.example"); code != out.ExitPolicy || asked || found || err != nil {
+		t.Errorf("exit %d, asked %v, saved %v (%v); want exit %d and nothing saved", code, asked, found, err, out.ExitPolicy)
+	}
+}
+
+// Each command of the schema has its own words in the right fields, and one
+// line in the text.
+func TestSchemaNamesThePartsOfACommand(t *testing.T) {
+	data := run(t, true, "schema", "--coming-soon").stdout
+	for _, want := range []string{
+		`{"command":"red grant list","scope":"grant","verb":"list","tier":"read","built":true}`,
+		`{"command":"blue project git hook uninstall","scope":"project","area":"hook","verb":"uninstall","tier":"safety","built":false}`,
+	} {
+		if !strings.Contains(data, want) {
+			t.Errorf("the schema lacks %s", want)
+		}
+	}
+	text := run(t, false, "schema", "--coming-soon").stdout
+	for _, want := range []string{"\nread       red grant list\n", "\nsafety     blue project git hook uninstall  (coming soon)\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the text lacks the line %q:\n%s", want, text)
+		}
 	}
 }
